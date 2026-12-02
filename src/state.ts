@@ -18,6 +18,7 @@ export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiK
     phase?: 'preflight';
     handoff?: boolean;
     handoffText?: string;
+    claudeUsageDiagnostic?: string;
     alarm?: boolean;
     started?: string;
     ended?: string;

@@ -171,6 +171,32 @@ test('Claude preflight refusals skip the account and fall through the saved rout
   ]);
 });
 
+test('Claude logs a redacted get_usage payload when the overage guard refuses', async t => {
+  for (const [mode, phase, outcome] of [
+    ['usage-unverified', 'preflight', 'skipped'],
+    ['policy-overage', undefined, 'other'],
+  ]) {
+    await t.test(mode, async t => {
+      const f = claudePolicyFixture(t, mode);
+      const result = await f.shim();
+      assert.equal(result.code, phase === 'preflight' ? 0 : 1, result.stdout || result.stderr);
+      const stored = await f.command('log', '--last', '1', '--json');
+      const [attempt, backup] = JSON.parse(stored.stdout)[0].attempts;
+      assert.equal(attempt.phase, phase);
+      assert.equal(attempt.outcome, outcome);
+      const payload = JSON.parse(attempt.claudeUsageDiagnostic);
+      assert.equal(payload.rate_limits_available, phase !== 'preflight');
+      assert.equal(payload.rate_limits.extra_usage.is_enabled, phase !== 'preflight');
+      assert.deepEqual(payload.details, { status: '[redacted]', accessToken: '[redacted]', retired: null });
+      if (backup) assert.equal(backup.claudeUsageDiagnostic, undefined);
+      const humanLog = await f.command('log', '--last', '1');
+      assert.match(humanLog.stdout, /Claude get_usage: .*"rate_limits_available"/);
+      assert.doesNotMatch(stored.stdout + humanLog.stdout, /fixture private/);
+      assert.doesNotMatch(result.stdout + result.stderr, /rate_limits_available|fixture private/);
+    });
+  }
+});
+
 test('changing one Manual group order takes effect on the next run without editing the class', async t => {
   const accounts = [account('a'), account('b')];
   const classes = coding({ group: 'g', model: 'haiku', effort: 'low' });

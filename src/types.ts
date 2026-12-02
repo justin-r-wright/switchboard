@@ -27,6 +27,7 @@ export type Failure = {
   alarm?: boolean;
   blockProvider?: boolean;
   terminalPreflight?: boolean;
+  claudeUsageDiagnostic?: string;
   usageFailure?: UsageFailure;
 };
 

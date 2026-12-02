@@ -2,7 +2,7 @@
 // @4cbffb1, src/adapters/claude.ts (MIT). Control requests follow Claude Code.
 import { randomUUID } from 'node:crypto';
 import { object } from '../config.js';
-import { redact } from '../redact.js';
+import { redact, redacted } from '../redact.js';
 import type { Account, Adapter, Attempt, Failure, Job, Model, NormEvent, Route, TokenCounts, Window } from '../types.js';
 import { counts, requestId, totalCounts } from '../usage.js';
 import { cap, claudeFailure, outage } from './errors.js';
@@ -28,6 +28,27 @@ class SignedOut extends ProviderError {
 
 function normalized(value: unknown) {
   return text(value)?.trim().normalize('NFC').toLowerCase() || undefined;
+}
+
+function usageDiagnostic(payload: Record<string, unknown>): string {
+  // Keep the wire shape and billing flags, but omit free-form provider text and account data.
+  const privateField = /token|credential|secret|password|cookie|authorization|api_?key|email|account|org(?:$|_|id|uuid|name|ani[sz]ation)|session|(?:^|_)id$/i;
+  try {
+    const diagnostic = JSON.stringify(payload, (key, value: unknown) => {
+      if (privateField.test(key)) return redacted;
+      if (typeof value === 'string') {
+        if (['yes', 'no', 'true', 'false', 'success', 'error'].includes(value)) return value;
+        if (key === 'resets_at' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)$/.test(value)) return value;
+        return redacted;
+      }
+      if (!dictionary(value)) return value;
+      return Object.fromEntries(Object.entries(value).map(([field, entry]) =>
+        /^[a-z][a-z0-9_]{0,47}$/i.test(field) && redact(field) === field ? [field, entry] : [redacted, redacted]));
+    });
+    return diagnostic.length > 4096 ? `${diagnostic.slice(0, 4096)}…` : diagnostic;
+  } catch {
+    return '[payload omitted: could not safely record]';
+  }
 }
 
 async function authenticate(policy: ClaudeLaunch, signal?: AbortSignal): Promise<Identity> {
@@ -81,7 +102,9 @@ async function handshake(child: Process, lines: AsyncIterator<string>, policy: C
       const response = object(event.response);
       if (response.request_id !== id) continue;
       if (response.subtype !== 'success' || !dictionary(response.response)) {
-        throw claudeRefusal(`the CLI did not confirm ${step}. Check the selected CLI and sign-in.`);
+        const refusal = claudeRefusal(`the CLI did not confirm ${step}. Check the selected CLI and sign-in.`);
+        if (subtype === 'get_usage') refusal.failure.claudeUsageDiagnostic = usageDiagnostic(response);
+        throw refusal;
       }
       return response.response;
     }
@@ -168,10 +191,13 @@ export function claudeAllowance(response: Record<string, unknown>, model: string
   const overageUnverified = extra.is_enabled !== false || (spend.enabled !== undefined && spend.enabled !== false);
   let failure: Failure | undefined;
   if (extra.is_enabled === true || spend.enabled === true || (text(extra.credits_can_pay) && extra.credits_can_pay !== 'no')) {
-    failure = failed('Claude extra usage or spend is enabled', { alarm: true, usageFailure: 'paid_usage_enabled' });
+    failure = failed('Claude extra usage or spend is enabled', {
+      alarm: true, usageFailure: 'paid_usage_enabled', claudeUsageDiagnostic: usageDiagnostic(response),
+    });
   } else if (overageUnverified || response.rate_limits_available === false) {
     failure = { ...outage('Claude overage settings could not be confirmed'),
-      usageFailure: overageUnverified ? 'extra_usage_unverified' : undefined };
+      usageFailure: overageUnverified ? 'extra_usage_unverified' : undefined,
+      claudeUsageDiagnostic: usageDiagnostic(response) };
   } else if (capped.length) {
     const accountWindows = capped.filter(scope => scope.scope === '*');
     const scoped = accountWindows.length ? accountWindows : capped;
@@ -231,7 +257,9 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
         const { failure } = claudeAllowance(response.usage!, route.model);
         if (failure) {
           if (failure.outcome === 'cap' || failure.alarm) throw new ProviderError(failure);
-          throw claudeRefusal('the execution CLI could not confirm the included allowance. Check Claude usage settings.');
+          const refusal = claudeRefusal('the execution CLI could not confirm the included allowance. Check Claude usage settings.');
+          refusal.failure.claudeUsageDiagnostic = failure.claudeUsageDiagnostic;
+          throw refusal;
         }
         if (job.signal?.aborted || process.signal.aborted) throw claudeRefusal('the turn stopped before sending the prompt.');
         process.send(input(job));
