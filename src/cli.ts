@@ -1,0 +1,123 @@
+#!/usr/bin/env node
+import { resolve } from 'node:path';
+import { doctor, listModels, readRuns } from './index.js';
+import { runClass, runSignal } from './router.js';
+import { recoverRuns } from './state.js';
+
+const usage = `Usage:
+  switchboard run <class> [--cwd DIR] -- "<prompt>"
+  switchboard acp [class]
+  switchboard ui [--port N]
+  switchboard doctor [--json]
+  switchboard log [--last N] [--json]
+  switchboard recover [<run-id>] --json
+  switchboard models <account> [--json]`;
+
+function parsePort(value: string): number {
+  if (!/^[1-9]\d*$/.test(value)) {
+    throw new Error('Invalid --port value: expected an integer between 1 and 65535');
+  }
+  const port = Number(value);
+  if (port < 1 || port > 65535) {
+    throw new Error('Invalid --port value: expected an integer between 1 and 65535');
+  }
+  return port;
+}
+
+async function main(args: string[]) {
+  const [command, ...rest] = args;
+  if (command === '--help' || command === '-h' || !command) {
+    console.log(usage);
+    return;
+  }
+  if (command === '--version') {
+    console.log('switchboard 0.1.0');
+    return;
+  }
+  if (command === 'ui') {
+    let port: number | undefined;
+    if (rest.length === 1 && rest[0] === '--port') {
+      throw new Error('Invalid --port value: expected an integer between 1 and 65535');
+    }
+    if (rest.length === 1 && rest[0].startsWith('--port=')) {
+      port = parsePort(rest[0].slice('--port='.length));
+    } else if (rest.length === 2 && rest[0] === '--port') {
+      port = parsePort(rest[1]);
+    } else if (rest.length) {
+      throw new Error(usage);
+    }
+    const { startUi } = await import('./ui/server.js');
+    await startUi({ port });
+    return;
+  }
+  if (command === 'acp' && rest.length <= 1) {
+    const { serveAcp } = await import('./acp.js');
+    await serveAcp(rest[0]);
+    return;
+  }
+  if (command === 'run') {
+    const [className, ...options] = rest;
+    const split = options.indexOf('--');
+    const flags = options.slice(0, split);
+    if (!className || split < 0 || options.length !== split + 2 ||
+        (flags.length !== 0 && (flags.length !== 2 || flags[0] !== '--cwd' || !flags[1]))) {
+      throw new Error(usage);
+    }
+    const result = await runClass(className, {
+      cwd: resolve(flags[1] ?? process.cwd()), platform: 'cli', prompt: options[split + 1], signal: runSignal(),
+    });
+    for (const attempt of result.log.attempts.filter(attempt => attempt.alarm)) {
+      console.error(`Switchboard alarm (${attempt.provider}/${attempt.account}): ${attempt.reason}`);
+    }
+    if (result.log.outcome === 'ok') console.log(result.message);
+    else {
+      console.error(result.message);
+      process.exitCode = 1;
+    }
+    return;
+  }
+  const asJson = rest.includes('--json');
+  const options = rest.filter(argument => argument !== '--json');
+  if (command === 'recover' && asJson && options.length <= 1 && rest.length === options.length + 1) {
+    console.log(JSON.stringify(options.length ? recoverRuns(options[0]) : recoverRuns(), null, 2));
+    return;
+  }
+  if (command === 'doctor' && !options.length) {
+    const result = await doctor();
+    if (asJson) console.log(JSON.stringify(result, null, 2));
+    else if (!result.configured) console.log(`No config exists yet at ${result.configPath}`);
+    else {
+      for (const warning of result.warnings) console.log(`Warning: ${warning}`);
+      for (const account of result.accounts) {
+        const status = account.blocked ? 'blocked' : account.usable ? 'ready' : account.reason ?? 'unavailable';
+        console.log(`${account.id} (${account.provider}): ${status}; subscription: ${account.subscription ?? 'unknown'}; overage guard: ${account.overageGuard}`);
+        for (const cap of account.caps) console.log(`  ${cap.scope}: ${cap.reason}; resets ${cap.resetAt ?? 'unknown'}`);
+        for (const window of account.windows) console.log(`  ${window.name}: ${window.remainingPercent ?? 'unknown'}% remaining; resets ${window.resetAt ?? 'unknown'}`);
+      }
+    }
+    return;
+  }
+  if (command === 'log' && (!options.length || (options.length === 2 && options[0] === '--last' && /^\d+$/.test(options[1])))) {
+    const runs = readRuns(options.length ? Number(options[1]) : undefined);
+    if (asJson) console.log(JSON.stringify(runs, null, 2));
+    else for (const run of runs) {
+      console.log(`${run.started} ${run.class} (${run.platform}) ${run.outcome}`);
+      for (const attempt of run.attempts) {
+        console.log(`  ${attempt.provider}/${attempt.account}/${attempt.modelRan ?? attempt.model} ${attempt.effortRan ?? attempt.effort ?? 'default'} — ${attempt.outcome}: ${attempt.reason}${attempt.resetAt ? ` (resets ${attempt.resetAt})` : ''}${attempt.handoff ? ' [hand-off]' : ''}`);
+      }
+    }
+    return;
+  }
+  if (command === 'models' && options.length === 1) {
+    const models = await listModels(options[0]);
+    if (asJson) console.log(JSON.stringify(models, null, 2));
+    else for (const model of models) console.log(`${model.id}\t${model.label}\t${model.efforts.join(', ') || 'default'}`);
+    return;
+  }
+  throw new Error(usage);
+}
+
+main(process.argv.slice(2)).catch((error: unknown) => {
+  console.error(error instanceof Error ? error.message : 'Switchboard failed');
+  process.exitCode = 1;
+});

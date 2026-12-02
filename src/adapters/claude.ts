@@ -1,0 +1,457 @@
+// CLI arguments and stream parsing adapted from rodolfonobrega/agentbridge
+// @4cbffb1, src/adapters/claude.ts (MIT). Control requests follow Claude Code.
+import { randomUUID } from 'node:crypto';
+import { object } from '../config.js';
+import { redact } from '../redact.js';
+import type { Account, Adapter, Attempt, Failure, Job, Model, NormEvent, Route, TokenCounts, Window } from '../types.js';
+import { counts, requestId, totalCounts } from '../usage.js';
+import { cap, claudeFailure, outage } from './errors.js';
+import { collect, launch, probeMs, processFailure, ProviderError, type Process } from './process.js';
+import { claudeLaunchPolicy, claudeRefusal, dictionary, verifyClaudeSettings, verifyClaudeVersion,
+  type ClaudeLaunch, type ClaudeLaunchPolicy } from './claude-policy.js';
+import { date, failed, json, latestReset, preflightError, records, resumeId, strings, text, validateModel } from './shared.js';
+
+const streamArgs = ['-p', '--output-format', 'stream-json', '--input-format', 'stream-json', '--verbose'];
+const probeArgs = [
+  ...streamArgs, '--tools', '', '--disable-slash-commands',
+  '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--no-session-persistence',
+];
+
+type Identity = { email: string; organization: string; subscriptionLabel: string };
+export type ClaudeBinding = { policy: ClaudeLaunchPolicy; identity: Identity };
+
+class SignedOut extends ProviderError {
+  constructor() {
+    super(claudeRefusal('sign in to the selected Claude configuration directory with a claude.ai subscription.').failure);
+  }
+}
+
+function normalized(value: unknown) {
+  return text(value)?.trim().normalize('NFC').toLowerCase() || undefined;
+}
+
+async function authenticate(policy: ClaudeLaunch, signal?: AbortSignal): Promise<Identity> {
+  policy.verify();
+  const status = await collect(policy.account, [...policy.settingsArgs, 'auth', 'status', '--json'], {
+    cwd: policy.cwd, env: policy.env, signal, maxOutputBytes: 64 * 1024,
+  });
+  if (status.aborted) throw claudeRefusal('the sign-in check was cancelled.');
+  const auth = json(status.output);
+  if (status.code === 1 && auth.loggedIn === false) throw new SignedOut();
+  if (status.code !== 0 || auth.loggedIn !== true || auth.authMethod !== 'claude.ai' || auth.storedClaudeAiLogin !== true ||
+      auth.apiProvider !== 'firstParty' || (auth.apiKeySource !== undefined && auth.apiKeySource !== 'none')) {
+    throw claudeRefusal('sign in to the selected Claude configuration directory with a claude.ai subscription.');
+  }
+  if (auth.organizationSignInOrgId !== undefined || ['team', 'enterprise'].includes(String(auth.subscriptionType))) {
+    throw claudeRefusal('this account can load organization-managed routing. Use an unmanaged Claude subscription.');
+  }
+  const email = normalized(auth.email), organization = normalized(auth.orgName);
+  const subscription = normalized(auth.subscriptionType);
+  if (auth.configDirectory !== policy.account.home || !email || !organization || !subscription ||
+      !['pro', 'max'].includes(subscription) || !text(auth.orgId) ||
+      (auth.storedLoginOrganizationUuid !== undefined && auth.orgId !== auth.storedLoginOrganizationUuid)) {
+    throw claudeRefusal('the CLI did not confirm the selected subscription identity. Sign in again to that directory.');
+  }
+  // Claude's print process labels the Max 20x tier "Claude Ultra".
+  const subscriptionLabel = subscription === 'max' && normalized(auth.planTier) === 'max_20x'
+    ? 'claude ultra' : `claude ${subscription}`;
+  return { email, organization, subscriptionLabel };
+}
+
+async function handshake(child: Process, lines: AsyncIterator<string>, policy: ClaudeLaunch, identity: Identity,
+  usage: boolean, signal?: AbortSignal) {
+  let step = 'initialize';
+  let timedOut = false;
+  const timeout = setTimeout(() => { timedOut = true; child.stop(); }, probeMs).unref();
+  async function request(subtype: string) {
+    step = subtype;
+    const id = randomUUID();
+    child.send({ type: 'control_request', request_id: id, request: {
+      subtype, ...(subtype === 'get_usage' && { skip_behaviors: true }),
+    } });
+    for (;;) {
+      const line = await lines.next();
+      if (line.done || child.signal.aborted) throw claudeRefusal('Claude exited during its control handshake. Check the selected CLI and sign-in.');
+      const event = json(line.value);
+      if (typeof event.type !== 'string' || Buffer.byteLength(line.value) > 1024 ** 2) {
+        throw claudeRefusal('the CLI returned a malformed control frame. Check the selected CLI.');
+      }
+      if (event.type === 'result') throw claudeRefusal('Claude exited before verifying the route. Check the sign-in or resume session.');
+      if (event.type !== 'control_response') continue;
+      const response = object(event.response);
+      if (response.request_id !== id) continue;
+      if (response.subtype !== 'success' || !dictionary(response.response)) {
+        throw claudeRefusal(`the CLI did not confirm ${step}. Check the selected CLI and sign-in.`);
+      }
+      return response.response;
+    }
+  }
+  try {
+    const models = await request('initialize');
+    verifyClaudeVersion(models.claude_code_version, policy.version);
+    const account = object(models.account);
+    if (models.auth_conflict !== undefined || account.apiProvider !== 'firstParty' ||
+        (account.apiKeySource !== undefined && account.apiKeySource !== 'none') ||
+        (account.tokenSource !== undefined && account.tokenSource !== 'claude.ai') ||
+        normalized(account.email) !== identity.email || normalized(account.organization) !== identity.organization ||
+        normalized(account.subscriptionType) !== identity.subscriptionLabel) {
+      throw claudeRefusal('the CLI subscription identity differs from sign-in or could not be confirmed. Sign in again to the selected directory.');
+    }
+    verifyClaudeSettings(await request('get_settings'), policy);
+    const allowance = usage ? await request('get_usage') : undefined;
+    policy.verify();
+    if (child.signal.aborted || signal?.aborted) throw claudeRefusal('the CLI stopped before the route was verified.');
+    return { models, usage: allowance };
+  } catch (error) {
+    if (signal?.aborted) throw claudeRefusal('the control handshake was cancelled.');
+    if (timedOut) throw claudeRefusal(`the CLI timed out during ${step}. Check the selected CLI and sign-in.`);
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export function claudeProbeArgs(policy: ClaudeLaunch): string[] {
+  return [...policy.settingsArgs, ...probeArgs];
+}
+
+async function controls(policy: ClaudeLaunch, identity: Identity, usage: boolean, signal?: AbortSignal) {
+  policy.verify();
+  const child = launch(policy.account, claudeProbeArgs(policy), { cwd: policy.cwd, env: policy.env, signal });
+  try {
+    return await handshake(child, child.lines[Symbol.asyncIterator](), policy, identity, usage, signal);
+  } finally {
+    child.stop();
+    await child.closed;
+  }
+}
+
+function modelsFrom(response: Record<string, unknown>) {
+  const models = new Map<string, Model>();
+  const resolved = new Map<string, string>();
+  for (const entry of records(response.models)) {
+    const value = text(entry.value);
+    const id = text(entry.resolvedModel) ?? value;
+    if (!id) continue;
+    const efforts = strings(entry.supportedEffortLevels);
+    const label = text(entry.displayName) ?? id;
+    if (value && value !== 'default') {
+      models.set(value, { id: value, label, efforts });
+      resolved.set(value, id);
+    }
+    models.set(id, { id, label, efforts });
+  }
+  return { models: [...models.values()], resolved };
+}
+
+export function claudeAllowance(response: Record<string, unknown>, model: string) {
+  const usage = object(response.rate_limits);
+  const extra = object(usage.extra_usage);
+  const spend = object(usage.spend);
+  const scopes = [
+    { name: 'five_hour', scope: '*', ...object(usage.five_hour) },
+    { name: 'seven_day', scope: '*', ...object(usage.seven_day) },
+    ...records(usage.model_scoped).filter(entry => text(entry.display_name)).map(entry => ({
+      name: String(entry.display_name), scope: model, ...entry,
+    })),
+    ...['opus', 'sonnet'].map(family => ({
+      name: `seven_day_${family}`, scope: model, ...object(usage[`seven_day_${family}`]),
+    })),
+  ] as Array<{ name: string; scope: string; utilization?: number; resets_at?: unknown }>;
+  const family = (name: string) => name.split('_').at(-1)!.toLowerCase();
+  const windows: Window[] = scopes.filter(scope => typeof scope.utilization === 'number').map(scope => ({
+    name: scope.name, remainingPercent: 100 - scope.utilization!, resetAt: date(scope.resets_at),
+    appliesTo: scope.scope === '*' ? undefined : { family: family(scope.name) },
+  }));
+  const capped = scopes.filter(scope => Number(scope.utilization) >= 100 &&
+    (scope.scope === '*' || model.toLowerCase().includes(family(scope.name))));
+  const overageUnverified = extra.is_enabled !== false || (spend.enabled !== undefined && spend.enabled !== false);
+  let failure: Failure | undefined;
+  if (extra.is_enabled === true || spend.enabled === true || (text(extra.credits_can_pay) && extra.credits_can_pay !== 'no')) {
+    failure = failed('Claude extra usage or spend is enabled', { alarm: true, usageFailure: 'paid_usage_enabled' });
+  } else if (overageUnverified || response.rate_limits_available === false) {
+    failure = { ...outage('Claude overage settings could not be confirmed'),
+      usageFailure: overageUnverified ? 'extra_usage_unverified' : undefined };
+  } else if (capped.length) {
+    const accountWindows = capped.filter(scope => scope.scope === '*');
+    const scoped = accountWindows.length ? accountWindows : capped;
+    failure = cap('Claude usage window exhausted', latestReset(scoped.map(scope => date(scope.resets_at))), scoped[0].scope);
+  }
+  return { windows, failure };
+}
+
+export function claudeTurnArgs(route: Route, policy: ClaudeLaunch, session?: string): string[] {
+  const args = [
+    ...policy.settingsArgs,
+    ...policy.mcpArgs,
+    ...streamArgs,
+    '--permission-mode', 'bypassPermissions',
+    '--model', route.model,
+  ];
+  if (route.effort) args.push('--effort', route.effort);
+  args.push(...policy.forwarded);
+  if (session) args.push('--resume', session);
+  return args;
+}
+
+function input(job: Job) {
+  const original = object(job.claudeInput?.message);
+  let content: unknown = job.prompt;
+  if (Array.isArray(original.content)) {
+    const previous = records(original.content).filter(block => block.type === 'text')
+      .map(block => text(block.text) ?? '').join('\n');
+    content = previous === job.prompt ? original.content
+      : job.prompt.startsWith(previous)
+        ? [...original.content, { type: 'text', text: job.prompt.slice(previous.length) }]
+        : [{ type: 'text', text: job.prompt }];
+  }
+  return { ...job.claudeInput, type: 'user', message: { role: 'user', content } };
+}
+
+function tokenCounts(raw: unknown): TokenCounts {
+  const value = object(raw);
+  return counts(value.input_tokens, value.output_tokens, value.cache_creation_input_tokens, value.cache_read_input_tokens);
+}
+
+async function run(account: Account, route: Route, job: Job, emit: (event: NormEvent) => void,
+  observeSession?: (id: string) => void, binding?: ClaudeBinding): Promise<Attempt> {
+  if (!binding || binding.policy.accountId !== account.id) {
+    return { ...claudeRefusal('the selected subscription was not bound during preflight. Retry the route.').failure,
+      sideEffects: 'none', uncertainActions: [] };
+  }
+  let sent = false;
+  try {
+    return await binding.policy.use(job.signal, async policy => {
+      const process = launch(policy.account, claudeTurnArgs(route, policy, resumeId(job, account)), {
+        cwd: policy.cwd, env: policy.env, signal: job.signal,
+      });
+      const lines = process.lines[Symbol.asyncIterator]();
+      try {
+        const response = await handshake(process, lines, policy, binding.identity, true, job.signal);
+        const { failure } = claudeAllowance(response.usage!, route.model);
+        if (failure) {
+          if (failure.outcome === 'cap' || failure.alarm) throw new ProviderError(failure);
+          throw claudeRefusal('the execution CLI could not confirm the included allowance. Check Claude usage settings.');
+        }
+        if (job.signal?.aborted || process.signal.aborted) throw claudeRefusal('the turn stopped before sending the prompt.');
+        process.send(input(job));
+        sent = true;
+        return await runTurn(process, lines, policy, binding.identity, route, job, emit, observeSession);
+      } finally {
+        process.stop();
+        await process.closed;
+      }
+    });
+  } catch (error) {
+    if (sent) throw error;
+    const failure = error instanceof ProviderError ? error.failure
+      : claudeRefusal('the CLI could not safely start. Check the selected CLI and settings.').failure;
+    return { ...failure, sideEffects: 'none', uncertainActions: [] };
+  }
+}
+
+async function runTurn(process: Process, lines: AsyncIterableIterator<string>, policy: ClaudeLaunch, identity: Identity,
+  route: Route, job: Job, emit: (event: NormEvent) => void, observeSession?: (id: string) => void): Promise<Attempt> {
+  let providerSession: string | undefined;
+  let apiKeySource: string | undefined;
+  let modelRan: string | undefined;
+  let effortRan = route.effort ?? undefined;
+  let finalText = '';
+  let result: Record<string, unknown> | undefined;
+  let failure: Failure | undefined;
+  let availableTools = new Set<string>();
+  const reported = new Set<string>();
+  function tool(block: Record<string, unknown>, result?: Record<string, unknown>) {
+    const id = text(block.id);
+    if (id && reported.has(id)) return;
+    if (id) reported.add(id);
+    const name = text(block.name) ?? 'unknown Claude tool';
+    const output = text(result?.content) ?? records(result?.content)
+      .filter(part => part.type === 'text').slice(0, 4).map(part => text(part.text) ?? '').join('\n');
+    emit({ type: 'tool', tool: {
+      id, name, input: block.input, providerKind: 'claude',
+      verifiedCompletion: Boolean(result && availableTools.has(name)),
+      output: redact(output).slice(0, 800),
+    } });
+  }
+  const unfinished = new Map<string, Record<string, unknown>>();
+  const pending = new Map<string, Record<string, unknown>>();
+  const responses = new Map<string, TokenCounts>();
+  const activeResponses = new Map<string | undefined, string>();
+  const requestIds = new Set<string>();
+  function recordUsage(id: string | undefined, usage: unknown) {
+    if (id) responses.set(id, { ...responses.get(id), ...tokenCounts(usage) });
+  }
+  for await (const line of lines) {
+    const event = json(line);
+    const type = text(event.type);
+    if (!type || type.startsWith('control_')) continue;
+    const session = text(event.session_id);
+    if (session) observeSession?.(session);
+    providerSession ||= session;
+    if (type === 'assistant' || type === 'stream_event' || type === 'result') {
+      const id = requestId(event.request_id ?? event.requestId);
+      if (id) requestIds.add(id);
+    }
+    if (type === 'system' && event.subtype === 'init') {
+      apiKeySource = text(event.apiKeySource);
+      if (apiKeySource !== 'none') {
+        failure = failed('Claude init did not confirm subscription authentication', { alarm: true });
+        process.stop();
+        break;
+      }
+      effortRan = text(event.effort) ?? effortRan;
+      availableTools = new Set(strings(event.tools));
+    }
+    if (type === 'rate_limit_event') {
+      failure = claudeFailure(event, '', route.model);
+      emit({ type: 'claude', raw: event });
+      if (failure) {
+        process.stop();
+        break;
+      }
+      continue;
+    }
+    if (type === 'assistant') {
+      const message = object(event.message);
+      if (message.model !== '<synthetic>') recordUsage(text(message.id), message.usage);
+      modelRan = text(message.model) ?? modelRan;
+      const blocks = records(message.content);
+      for (const block of blocks) {
+        if (block.type === 'tool_use') {
+          const id = text(block.id);
+          if (!id || !providerSession || event.session_id !== providerSession) tool(block);
+          else {
+            unfinished.delete(id);
+            if (!reported.has(id) && !pending.has(id)) {
+              pending.set(id, block);
+              // The timeline sees the call now. Routing waits for a verified result.
+              emit({ type: 'tool_start', tool: { id, name: text(block.name) ?? 'unknown Claude tool', input: block.input } });
+            }
+          }
+        }
+      }
+      const reply = blocks.filter(block => block.type === 'text').map(block => text(block.text) ?? '').join('');
+      if (reply) {
+        finalText = reply;
+        emit({ type: 'text', text: reply });
+      }
+    }
+    if (type === 'user' && providerSession && event.session_id === providerSession) {
+      const message = object(event.message);
+      for (const block of records(message.content)) {
+        const id = text(block.tool_use_id);
+        if (message.role !== 'user' || block.type !== 'tool_result' || !id) continue;
+        const call = pending.get(id);
+        if (call) {
+          pending.delete(id);
+          tool(call, block);
+        }
+        const content = block.content;
+        const output = typeof content === 'string' ? content : Array.isArray(content)
+          ? records(content).filter(part => part.type === 'text').map(part => text(part.text) ?? '').join('\n')
+          : undefined;
+        emit({ type: 'tool_end', id, ok: block.is_error !== true, output });
+      }
+    }
+    if (type === 'stream_event') {
+      const stream = object(event.event);
+      const parent = text(event.parent_tool_use_id);
+      if (stream.type === 'message_start') {
+        const message = object(stream.message);
+        const id = text(message.id);
+        if (id) {
+          activeResponses.set(parent, id);
+          recordUsage(id, message.usage);
+        }
+      } else if (stream.type === 'message_delta') {
+        recordUsage(activeResponses.get(parent), stream.usage);
+      } else if (stream.type === 'message_stop') {
+        activeResponses.delete(parent);
+      }
+      if (stream.type === 'content_block_start' && object(stream.content_block).type === 'tool_use') {
+        const block = object(stream.content_block);
+        const id = text(block.id);
+        if (id && !pending.has(id) && !reported.has(id)) unfinished.set(id, block);
+        else if (!id) tool(block);
+      }
+    }
+    if (type === 'result') {
+      result = event;
+      finalText = text(event.result) ?? finalText;
+      effortRan = text(event.effort) ?? effortRan;
+      modelRan ??= Object.keys(object(event.modelUsage))[0];
+      if (event.is_error === true) {
+        failure = claudeFailure(event, [event.result, ...strings(event.errors)].join('\n'), route.model)
+          ?? failed(strings(event.errors).some(message => message.includes('No conversation found'))
+            ? 'No conversation found' : 'Claude returned an error result');
+      }
+      process.endInput();
+      continue;
+    }
+    if (type !== 'stream_event') emit({ type: 'claude', raw: event });
+  }
+  for (const block of [...pending.values(), ...unfinished.values()]) tool(block);
+  const exit = await process.closed;
+  failure ??= processFailure(exit);
+  if (!failure && exit.code !== 0) {
+    const diagnostic = process.stderr();
+    failure = claudeFailure(result ?? {}, diagnostic, route.model)
+      ?? failed(diagnostic.includes('No conversation found') ? 'No conversation found' : `Claude exited ${exit.code}`);
+  }
+  if (!failure && (!result || result.is_error !== false)) failure = outage('Claude stream ended without a result');
+  if (!failure && apiKeySource !== 'none') failure = failed('Claude did not report an authentication source', { alarm: true });
+  if (failure?.outcome === 'cap' && !failure.resetAt) {
+    try {
+      const allowance = claudeAllowance((await controls(policy, identity, true, job.signal)).usage!, route.model);
+      if (allowance.failure?.outcome === 'cap') Object.assign(failure, allowance.failure);
+    } catch { /* a cap still has the short cache default */ }
+  }
+  const finalUsage = tokenCounts(result?.usage);
+  const partialUsage = totalCounts(responses.values());
+  const hasFinal = Object.keys(finalUsage).length > 0;
+  return {
+    ...failure ?? { outcome: 'ok', reason: 'completed' },
+    providerSession, apiKeySource, modelRan, effortRan, finalText, claudeResult: result,
+    usage: {
+      ...(hasFinal ? finalUsage : partialUsage),
+      source: hasFinal ? 'final' : Object.keys(partialUsage).length ? 'partial' : 'none',
+      promptBytes: Buffer.byteLength(job.prompt), requestCount: Math.max(responses.size, requestIds.size) || undefined,
+      requestIds: [...requestIds],
+    },
+    sideEffects: 'none', uncertainActions: [],
+  };
+}
+
+export const claude: Adapter = {
+  async listModels(account) {
+    return claudeLaunchPolicy(account).use(undefined, async launch => {
+      const identity = await authenticate(launch);
+      return modelsFrom((await controls(launch, identity, false)).models).models;
+    });
+  },
+  async preflight(account, route, job) {
+    try {
+      const policy = claudeLaunchPolicy(account, job);
+      return await policy.use(job?.signal, async launch => {
+        const identity = await authenticate(launch, job?.signal);
+        const response = await controls(launch, identity, true, job?.signal);
+        const catalog = modelsFrom(response.models);
+        if (route.model) validateModel(catalog.models, route);
+        const model = catalog.resolved.get(route.model) ?? route.model;
+        const { windows, failure } = claudeAllowance(response.usage!, model);
+        return failure
+          ? { ...failure, ok: false, kind: failure.outcome, windows, subscription: true }
+          : { ok: true, model, windows, ...(job && { binding: { policy, identity } }) };
+      });
+    } catch (error) {
+      if (error instanceof SignedOut) return {
+        ok: false, kind: 'other', subscription: false,
+        reason: job ? error.failure.reason : 'Claude is not signed in on a first-party subscription',
+      };
+      return preflightError(error instanceof ProviderError ? error
+        : claudeRefusal('could not verify the route. Check the selected CLI and settings.'));
+    }
+  },
+  run,
+};

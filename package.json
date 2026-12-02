@@ -1,0 +1,21 @@
+{
+  "name": "@justin-r-wright/switchboard",
+  "version": "0.1.0",
+  "description": "Local subscription routing for coding agents",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "bin": {
+    "switchboard": "./dist/cli.js",
+    "switchboard-claude": "./dist/shim/claude.js"
+  },
+  "exports": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+  "files": ["dist", "src/ui/index.html", "templates", "THIRD_PARTY_NOTICES.md", "scripts/activate-gateway.mjs"],
+  "scripts": {
+    "build": "tsc",
+    "lint": "tsc --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepare": "npm run build"
+  },
+  "devDependencies": { "@types/node": "^22.0.0", "typescript": "^5.9.3" }
+}

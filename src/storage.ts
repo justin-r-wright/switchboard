@@ -1,0 +1,95 @@
+import { randomUUID } from 'node:crypto';
+import {
+  closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync,
+  readFileSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+export function privateDirectory(path: string): void {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+}
+
+export function atomicJson(path: string, value: unknown, publish = renameSync): void {
+  privateDirectory(dirname(path));
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    publish(temporary, path);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
+export function readPrivate(path: string, { readOnly = false } = {}): string | undefined {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.uid !== process.getuid?.()) throw new Error('state file must be regular and owned by the current user');
+    if (!readOnly && (info.mode & 0o777) !== 0o600) fchmodSync(fd, 0o600);
+    return readFileSync(fd, 'utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// A process can only reap the exact dead owner's marker it observed. The
+// empty directory then excludes new writers until that reaper removes it.
+function reapLock(lock: string): void {
+  try {
+    for (const owner of readdirSync(lock)) {
+      if (!/^\d+-[a-f0-9-]+$/.test(owner)) continue;
+      try {
+        process.kill(Number(owner.split('-')[0]), 0);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue;
+        rmdirSync(join(lock, owner));
+        rmdirSync(lock);
+      }
+    }
+  } catch (error) {
+    if (!['ENOENT', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+  }
+}
+
+export async function withLock<T>(path: string, write: () => T): Promise<T> {
+  privateDirectory(dirname(path));
+  const lock = `${path}.lock`;
+  const marker = `${process.pid}-${randomUUID()}`;
+  const candidate = `${lock}.${marker}`;
+  mkdirSync(join(candidate, marker), { recursive: true, mode: 0o700 });
+  const deadline = Date.now() + 5000;
+  try {
+    for (;;) {
+      try {
+        // POSIX rename cannot replace another writer's nonempty directory.
+        renameSync(candidate, lock);
+        break;
+      } catch (error) {
+        if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+        reapLock(lock);
+        if (Date.now() >= deadline) throw new Error(`Timed out locking ${path}`);
+        await delay(15);
+      }
+    }
+    try {
+      return write();
+    } finally {
+      rmdirSync(join(lock, marker));
+      try {
+        rmdirSync(lock);
+      } catch (error) {
+        // A new writer may have acquired the empty directory atomically.
+        if (!['ENOENT', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      }
+    }
+  } finally {
+    rmSync(candidate, { recursive: true, force: true });
+  }
+}

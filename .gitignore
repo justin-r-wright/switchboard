@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.tgz
+
+# local agent runtime files
+.multica/
+.claude/
+CLAUDE.md

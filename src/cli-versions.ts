@@ -1,0 +1,393 @@
+import { spawn } from 'node:child_process';
+import { accessSync, constants, realpathSync, statSync } from 'node:fs';
+import { open } from 'node:fs/promises';
+import { join, sep } from 'node:path';
+import { testedMajor } from './adapters/opencode-go.js';
+import { defaultBins, environment, killTree } from './adapters/process.js';
+import { absoluteAccount } from './config.js';
+import { childPath, resolveExecutable } from './executables.js';
+import { createStreamRedactor, redact } from './redact.js';
+import {
+  activeRuns, clearUpdating, cliUpdateTimeoutMs, markUpdating, statePath, updatingProvider, type ActiveRun,
+} from './state.js';
+import { atomicJson, readPrivate, withLock } from './storage.js';
+import type { Account, Provider } from './types.js';
+
+const cacheMs = 6 * 60 * 60_000;
+const versionTimeoutMs = 8000;
+const maxOutput = 64 * 1024;
+const maxLookup = 1024 * 1024;
+const maxUnterminatedOutput = 1024 * 1024;
+const safeName = /^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/;
+const installedVersion = /(\d+)\.(\d+)\.(\d+)(-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?/;
+const releaseVersion = new RegExp(`^${installedVersion.source}$`);
+const verbs: Record<Provider, string> = { claude: 'update', codex: 'update', 'opencode-go': 'upgrade', agy: 'update' };
+const testedMajors: Partial<Record<Provider, bigint>> = { 'opencode-go': BigInt(testedMajor) };
+
+type Method = 'npm' | 'brew' | 'brew-cask' | 'claude-native' | 'self' | 'unknown';
+type Tool = { tool: string; provider: Provider; bin: string; account: Account };
+type Latest = { method: Method; latest?: string; selfStatus?: { success: boolean; message?: string } };
+export type LatestLookup = (tool: Tool) => Promise<Latest>;
+type Reading = Latest & { tool: Tool; installed?: string; error?: string };
+type Result = { from?: string; to?: string; code: number | null; output: string; finishedAt: string };
+
+function resolveBin(account: Account): string | undefined {
+  const resolved = resolveExecutable(account.bin ?? defaultBins[account.provider]);
+  if (!resolved) return undefined;
+  try {
+    const real = realpathSync(resolved);
+    if (!statSync(real).isFile()) return undefined;
+    accessSync(real, constants.X_OK);
+    return real;
+  } catch {
+    return undefined;
+  }
+}
+
+function toolsFor(accounts: Account[]): Tool[] {
+  const bins = new Map<string, Tool>();
+  const counts = new Map<Provider, number>();
+  for (const saved of accounts) {
+    const account = absoluteAccount(saved);
+    const { provider } = account;
+    const bin = resolveBin(account);
+    if (!bin || bins.has(bin)) continue;
+    bins.set(bin, { tool: defaultBins[provider], provider, bin, account });
+    counts.set(provider, (counts.get(provider) ?? 0) + 1);
+  }
+  return [...bins.values()].map(tool => counts.get(tool.provider) === 1 ? tool :
+    { ...tool, tool: `${tool.tool}:${tool.account.id}` });
+}
+
+export function detectMethod(bin: string, provider: Provider): { method: Method; name?: string } {
+  if (provider === 'agy') return { method: 'self' };
+  const parts = bin.split(sep);
+  const modules = parts.lastIndexOf('node_modules');
+  const cellar = parts.lastIndexOf('Cellar');
+  const caskroom = parts.lastIndexOf('Caskroom');
+  const root = Math.max(modules, cellar, caskroom);
+  if (root >= 0) {
+    const method = root === modules ? 'npm' : root === cellar ? 'brew' : 'brew-cask';
+    const scoped = method === 'npm' && parts[root + 1]?.startsWith('@');
+    const name = parts.slice(root + 1, root + (scoped ? 3 : 2)).join('/');
+    if (parts.length > root + (scoped ? 3 : 2) && safeName.test(name) &&
+        !name.split('/').some(part => part === '.' || part === '..')) return { method, name };
+    return { method: 'unknown' };
+  }
+  if (provider === 'claude' && bin.includes('/.local/share/claude/versions/')) {
+    return { method: 'claude-native', name: '@anthropic-ai/claude-code' };
+  }
+  return { method: 'unknown' };
+}
+
+async function lookupText(url: string) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  if (!response.ok || !response.body) {
+    await response.body?.cancel();
+    throw new Error(`Release lookup returned HTTP ${response.status}`);
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxLookup) throw new Error('Release lookup exceeded 1 MB');
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function lookupJson(url: string) {
+  return JSON.parse(await lookupText(url));
+}
+
+async function agyStatus(home: string): Promise<Latest['selfStatus']> {
+  const path = join(home, '.gemini', 'antigravity-cli', 'updater', 'update_status.json');
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (!file) return;
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.size > maxLookup) throw new Error('Invalid agy update status file');
+    const data = Buffer.alloc(info.size);
+    const { bytesRead } = await file.read(data);
+    const status = JSON.parse(data.toString('utf8', 0, bytesRead));
+    if (typeof status?.success !== 'boolean') throw new Error('Invalid agy update status');
+    return { success: status.success, message: typeof status.message === 'string' ? status.message : undefined };
+  } finally {
+    await file.close();
+  }
+}
+
+export const lookupLatest: LatestLookup = async tool => {
+  const { method, name } = detectMethod(tool.bin, tool.provider);
+  if (method === 'self') return { method, selfStatus: await agyStatus(tool.account.home) };
+  if (!name) return { method };
+  // OpenCode 1's Homebrew migration installs this tap formula, which has no Core API entry.
+  if (tool.provider === 'opencode-go' && method === 'brew' && name === 'opencode-v2') {
+    const formula = await lookupText('https://raw.githubusercontent.com/anomalyco/homebrew-tap/master/opencode-v2.rb');
+    const version = /^\s*version "([^"]+)"/m.exec(formula)?.[1];
+    if (!version || !releaseVersion.test(version)) throw new Error('OpenCode tap formula did not return a version');
+    return { method, latest: version };
+  }
+  const data = method === 'npm' || method === 'claude-native'
+    ? await lookupJson(`https://registry.npmjs.org/-/package/${encodeURIComponent(name)}/dist-tags`)
+    : await lookupJson(`https://formulae.brew.sh/api/${method === 'brew' ? 'formula' : 'cask'}/${encodeURIComponent(name)}.json`);
+  const version = method === 'brew' ? data?.versions?.stable : method === 'brew-cask' ? data?.version : data?.latest;
+  if (typeof version !== 'string') throw new Error('Release lookup did not return a version');
+  return { method, latest: version };
+};
+
+function outputTail(buffer: Buffer): Buffer {
+  let offset = Math.max(0, buffer.length - maxOutput);
+  while ((buffer[offset] & 0xc0) === 0x80) offset++;
+  return buffer.subarray(offset);
+}
+
+function runCli(tool: Tool, args: string[], timeout: number, keep: 'head' | 'tail') {
+  return new Promise<{ code: number | null; output: string; error?: string }>(done => {
+    const env = environment(tool.account);
+    env.PATH = childPath(env.PATH);
+    const child = spawn(tool.bin, args, {
+      env, detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output: Buffer = Buffer.alloc(0);
+    let error: string | undefined;
+    let termination: Promise<void> | undefined;
+    const flushers: (() => void)[] = [];
+    for (const stream of [child.stdout, child.stderr]) {
+      if (keep === 'tail') {
+        const redactor = createStreamRedactor();
+        let unterminated = 0;
+        let omitted = false;
+        const append = (text: string) => {
+          if (text) output = outputTail(Buffer.concat([output, Buffer.from(text)]));
+        };
+        stream.setEncoding('utf8').on('data', (text: string) => {
+          if (omitted) return;
+          const end = text.lastIndexOf('\n');
+          unterminated = end === -1 ? unterminated + text.length : text.length - end - 1;
+          if (unterminated > maxUnterminatedOutput) {
+            omitted = true;
+            append('\nCLI output omitted after an oversized unterminated line\n');
+          } else {
+            // Redact before trimming so a secret's label survives long enough to recognize the value.
+            append(redactor.push(text));
+          }
+        });
+        flushers.push(() => { if (!omitted) append(redactor.flush()); });
+      } else {
+        stream.on('data', (chunk: Buffer) => {
+          if (output.length < maxOutput) output = Buffer.concat([output, chunk.subarray(0, maxOutput - output.length)]);
+        });
+      }
+    }
+    child.once('error', (failure: NodeJS.ErrnoException) => { error = `Cannot start CLI (${failure.code ?? 'unknown'})`; });
+    const timer = setTimeout(() => {
+      error = 'CLI command timed out';
+      termination = killTree(child);
+    }, timeout).unref();
+    child.once('close', code => {
+      clearTimeout(timer);
+      for (const flush of flushers) flush();
+      void Promise.resolve(termination).then(() => done({ code: error ? null : code, output: output.toString('utf8'), error }));
+    });
+  });
+}
+
+async function readVersion(tool: Tool) {
+  const { code, output, error } = await runCli(tool, ['--version'], versionTimeoutMs, 'head');
+  const version = installedVersion.exec(output)?.[0];
+  if (error) throw new Error(error);
+  if (code !== 0) throw new Error(`Version check failed (exit ${code})\n${output}`);
+  if (!version) throw new Error('Version check did not return a version');
+  return version;
+}
+
+function notice({ method, installed, latest, selfStatus, tool }: Reading) {
+  const current = installed && releaseVersion.exec(installed);
+  const release = latest && releaseVersion.exec(latest);
+  let major = false;
+  let behind = false;
+  let tested = false;
+  if (method !== 'unknown' && current && release) {
+    const currentParts = current.slice(1, 4).map(BigInt);
+    const releaseParts = release.slice(1, 4).map(BigInt);
+    major = currentParts[0] !== releaseParts[0];
+    const change = releaseParts.findIndex((part, index) => part !== currentParts[index]);
+    behind = !release[4] && (change === -1 ? Boolean(current[4]) : releaseParts[change] > currentParts[change]);
+    tested = behind && major && releaseParts[0] === testedMajors[tool.provider];
+  }
+  const selfFailed = tool.provider === 'agy' && selfStatus?.success === false;
+  return { behind, major, tested, canUpdate: selfFailed || (behind && (!major || tested)), version: latest ?? installed };
+}
+
+function updateArgs(reading: Reading) {
+  const { provider } = reading.tool;
+  const verb = verbs[provider];
+  // OpenCode 1's regular upgrade stays on 1.x, even when Homebrew advertises 2.x.
+  return provider === 'opencode-go' && notice(reading).tested ? [verb, '--major'] : [verb];
+}
+
+function dismissals(): Record<string, string> {
+  return JSON.parse(readPrivate(statePath('cli-updates.json')) ?? '{}');
+}
+
+async function dismiss(tool: string, version: string) {
+  const path = statePath('cli-updates.json');
+  await withLock(path, () => atomicJson(path, { ...dismissals(), [tool]: version }));
+}
+
+type Snapshot = { checkedAt: string; readings: Reading[]; generation: number };
+
+function toolKey({ tool, account }: Tool) {
+  return JSON.stringify([tool, account.id, account.bin, account.home]);
+}
+
+export function cliVersions(lookup: LatestLookup = lookupLatest) {
+  let cache: { key: string; snapshot: Snapshot } | undefined;
+  let pending: { key: string; check: Promise<Snapshot> } | undefined;
+  let generation = 0;
+  const results = new Map<string, { latest?: string; result: Result }>();
+
+  async function check(accounts: Account[], force = false): Promise<Snapshot> {
+    const key = JSON.stringify(accounts);
+    while (pending) {
+      const request = pending;
+      const snapshot = await request.check;
+      if (request.key === key && snapshot.generation === generation) return snapshot;
+    }
+    if (!force && cache?.key === key && Date.now() - Date.parse(cache.snapshot.checkedAt) < cacheMs) return cache.snapshot;
+    const checkedGeneration = generation;
+    const checkedAt = new Date().toISOString();
+    const request = Promise.all(toolsFor(accounts).map(async tool => {
+      const [version, latest] = await Promise.allSettled([readVersion(tool), lookup(tool)]);
+      const latestValue = latest.status === 'fulfilled' ? latest.value : detectMethod(tool.bin, tool.provider);
+      const errors = [version, latest].flatMap(result => result.status === 'rejected'
+        ? [result.reason instanceof Error ? result.reason.message : String(result.reason)] : []);
+      if ('selfStatus' in latestValue && latestValue.selfStatus?.success === false && latestValue.selfStatus.message) {
+        errors.push(latestValue.selfStatus.message);
+      }
+      return {
+        tool, ...latestValue, installed: version.status === 'fulfilled' ? version.value : undefined,
+        error: errors.length ? redact(errors.join('\n')) : undefined,
+      };
+    })).then(readings => {
+      const snapshot = { checkedAt, readings, generation: checkedGeneration };
+      if (generation === checkedGeneration) cache = { key, snapshot };
+      return snapshot;
+    }).finally(() => { pending = undefined; });
+    pending = { key, check: request };
+    const snapshot = await request;
+    return generation === checkedGeneration ? snapshot : check(accounts);
+  }
+
+  function view(reading: Reading, runs: ActiveRun[], dismissedVersions: Record<string, string>) {
+    const { tool, provider, bin, account } = reading.tool;
+    const { method, installed, latest, error } = reading;
+    const { behind, major, tested, canUpdate, version } = notice(reading);
+    const previous = results.get(toolKey(reading.tool));
+    const result = latest === undefined || previous?.latest === latest ? previous?.result : undefined;
+    const updating = updatingProvider(provider)?.tool === tool;
+    const commandBin = account.bin === undefined ? defaultBins[provider] : `'${bin.replaceAll("'", "'\\''")}'`;
+    return {
+      tool, provider, bin, method, installed, latest, behind, major, tested,
+      updateCommand: `${commandBin} ${updateArgs(reading).join(' ')}`, canUpdate,
+      dismissed: version !== undefined && dismissedVersions[tool] === version,
+      activeRuns: runs.filter(run => !run.provider || run.provider === provider),
+      status: updating ? 'updating' : result ? result.code === 0 ? 'done' : 'failed' : 'idle',
+      result: updating ? undefined : result, error,
+    };
+  }
+
+  async function list(accounts: Account[], force: boolean) {
+    const { checkedAt, readings } = await check(accounts, force);
+    const runs = activeRuns();
+    const dismissed = dismissals();
+    return { checkedAt, tools: readings.map(reading => view(reading, runs, dismissed)) };
+  }
+
+  async function update(accounts: Account[], id: string, confirmActive: boolean, confirmMajor: boolean, isCurrent: () => boolean) {
+    const { readings } = await check(accounts);
+    const reading = readings.find(reading => reading.tool.tool === id);
+    if (!reading) return { status: 400, data: { error: 'Unknown CLI tool' } };
+    const { tool, provider, bin, account } = reading.tool;
+    if (updatingProvider(provider)) return { status: 409, data: { error: 'A CLI update is already running for this provider' } };
+    const { canUpdate, major } = notice(reading);
+    if (!canUpdate) return { status: 400, data: { error: 'This CLI update is unavailable.' } };
+    if (major && !confirmMajor) return { status: 400, data: { error: 'Confirm the major update first.' } };
+    const marker = await markUpdating(provider, tool);
+    if (!marker) return { status: 409, data: { error: 'A CLI update is already running for this provider' } };
+    let started = false;
+    try {
+      const row = view(reading, activeRuns(), dismissals());
+      if (!row.canUpdate || row.dismissed || !isCurrent() || resolveBin(account) !== bin) {
+        return { status: 400, data: { error: 'This CLI update is unavailable. Check for updates again.' } };
+      }
+      if (row.activeRuns.length && !confirmActive) return { status: 409, data: { activeRuns: row.activeRuns } };
+      started = true;
+      void finishUpdate(reading).finally(() => clearUpdating(provider, marker)).catch(() => {});
+      return { status: 202, data: { tool } };
+    } finally {
+      if (!started) await clearUpdating(provider, marker);
+    }
+  }
+
+  async function finishUpdate(reading: Reading) {
+    const { tool } = reading;
+    const from = reading.installed;
+    let code: number | null = null;
+    let output = '';
+    let to: string | undefined;
+    try {
+      const exit = await runCli(tool, updateArgs(reading), cliUpdateTimeoutMs, 'tail');
+      code = exit.code;
+      output = exit.output;
+      if (exit.error) output = `${output}\n${exit.error}`;
+      const bin = resolveBin(tool.account);
+      if (bin) {
+        to = await readVersion({ ...tool, bin }).catch((error: Error) => {
+          output += `\n${error.message}`;
+          return undefined;
+        });
+      } else {
+        output += '\nCLI executable was not found after updating';
+      }
+      if (code === 0 && notice(reading).tested && to?.split('.')[0] !== reading.latest?.split('.')[0]) {
+        code = 1;
+        output += '\nThe expected major version was not installed.';
+      } else if (code === 0 && from !== undefined && to === from) {
+        output += '\nAlready up to date';
+        const version = notice(reading).version;
+        if (version) await dismiss(tool.tool, version);
+      }
+    } catch (error) {
+      output += `\n${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      const safeOutput = outputTail(Buffer.from(redact(output))).toString('utf8');
+      results.set(toolKey(tool), {
+        latest: reading.latest,
+        result: { from, to, code, output: safeOutput, finishedAt: new Date().toISOString() },
+      });
+      generation++;
+      cache = undefined;
+    }
+  }
+
+  async function dismissVersion(accounts: Account[], tool: string, version: string) {
+    const { readings } = await check(accounts);
+    const reading = readings.find(reading => reading.tool.tool === tool);
+    if (!reading || notice(reading).version !== version) return false;
+    await dismiss(tool, version);
+    return true;
+  }
+
+  return { list, update, dismissVersion };
+}

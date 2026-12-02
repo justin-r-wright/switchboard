@@ -1,0 +1,117 @@
+export type Provider = 'claude' | 'codex' | 'opencode-go' | 'agy';
+
+export type Account = {
+  id: string;
+  provider: Provider;
+  home: string;
+  bin?: string;
+  provides?: string[];
+  // User overrides only. Detected capabilities are read from the provider's config.
+  disabledCapabilities?: string[];
+  overageOffConfirmed?: boolean;
+  riskAccepted?: boolean;
+};
+
+export type Route = { account: string; model: string; effort: string | null };
+export type Group = { name: string; accounts: string[]; mode?: 'manual' | 'auto' };
+export type GroupRoute = { group: string; model: string; effort: string | null };
+export type Class = { name: string; requires?: string[]; safeCommands?: string[]; routes: (Route | GroupRoute)[] };
+export type Config = { version: 1; accounts: Account[]; classes: Class[]; groups?: Group[] };
+export type Model = { id: string; label: string; efforts: string[] };
+export type UsageFailure = 'extra_usage_unverified' | 'paid_usage_enabled';
+export type Failure = {
+  outcome: 'cap' | 'outage' | 'other';
+  reason: string;
+  resetAt?: string;
+  capScope?: string;
+  alarm?: boolean;
+  blockProvider?: boolean;
+  terminalPreflight?: boolean;
+  usageFailure?: UsageFailure;
+};
+
+export type ToolEvent = {
+  id?: string;
+  name: string;
+  input?: unknown;
+  command?: string;
+  providerKind?: string;
+  verifiedCompletion?: boolean;
+  output?: string;
+};
+export type ToolResult = {
+  id: string;
+  status: 'completed' | 'failed' | 'declined' | 'interrupted';
+  output?: unknown;
+  timelineOutput?: string;
+  durationMs?: number;
+};
+export type NormEvent =
+  | { type: 'tool'; tool: ToolEvent }
+  | { type: 'tool_start'; tool: ToolEvent }
+  | { type: 'tool_end'; id: string; ok: boolean; output?: string }
+  | { type: 'tool_result'; result: ToolResult }
+  | { type: 'text'; text: string }
+  | { type: 'claude'; raw: Record<string, unknown> };
+
+export type Origin = { agentName?: string; agentId?: string; taskId?: string; issueId?: string; url?: string };
+export type Session = { account: string; provider: Provider; id: string; class: string };
+export type Job = {
+  prompt: string;
+  cwd: string;
+  platform: 'cli' | 'multica' | 'acp';
+  origin?: Origin;
+  signal?: AbortSignal;
+  runId?: string;
+  claudeArgs?: string[];
+  claudeInput?: Record<string, unknown>;
+  mcpServers?: import('./mcp.js').McpServer[];
+  resume?: Session;
+};
+
+export type Preflight =
+  | { ok: true; model?: string; windows?: Window[]; binding?: import('./adapters/claude.js').ClaudeBinding }
+  | ({ ok: false; kind: Failure['outcome']; subscription?: boolean; windows?: Window[] } & Omit<Failure, 'outcome'>);
+
+export type Window = {
+  name: string;
+  resetAt?: string;
+  remainingPercent?: number;
+  appliesTo?: { model: string; alternate?: string } | { family: string } | { pool: string };
+};
+
+export type TokenCounts = {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheWriteTokens?: number;
+  cacheReadTokens?: number;
+};
+
+export type AttemptUsage = TokenCounts & {
+  source: 'final' | 'partial' | 'none';
+  promptBytes?: number;
+  requestCount?: number;
+  requestIds?: string[];
+  generationCalls?: number;
+  agy?: Record<string, number>;
+  agyScope?: 'session';
+};
+
+export type Attempt = (Failure | { outcome: 'ok'; reason: string }) & {
+  modelRan?: string;
+  effortRan?: string;
+  providerSession?: string;
+  apiKeySource?: string;
+  sideEffects: 'none' | 'local' | 'uncertain';
+  uncertainActions: string[];
+  finalText?: string;
+  claudeResult?: Record<string, unknown>;
+  usage?: AttemptUsage;
+};
+
+export interface Adapter {
+  listModels(account: Account): Promise<Model[]>;
+  preflight(account: Account, route: Route, job?: Job): Promise<Preflight>;
+  run(account: Account, route: Route, job: Job, emit: (event: NormEvent) => void,
+    observeSession?: (id: string) => void, binding?: import('./adapters/claude.js').ClaudeBinding): Promise<Attempt>;
+}

@@ -1,0 +1,194 @@
+// Process-group handling adapted from rodolfonobrega/agentbridge @4cbffb1, src/core/spawn.ts (MIT).
+import { spawn, type ChildProcess } from 'node:child_process';
+import { userInfo } from 'node:os';
+import { createInterface } from 'node:readline';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { childPath, resolveExecutable } from '../executables.js';
+import type { Account, Failure, Provider } from '../types.js';
+
+const idleMs = 10 * 60 * 1000;
+export const probeMs = 15_000;
+export const defaultBins: Record<Provider, string> = {
+  claude: 'claude', codex: 'codex', 'opencode-go': 'opencode', agy: 'agy',
+};
+
+export function missingExecutableReason(account: Pick<Account, 'provider' | 'id'>): string {
+  return `cannot start ${account.provider} CLI: no trusted executable found. Install it outside the workspace or set an absolute "bin" for account ${account.id}.`;
+}
+
+export function environment(account: Account): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (['HOME', 'USER', 'PATH', 'LANG', 'TMPDIR'].includes(key) || key.startsWith('MULTICA_')) env[key] = value;
+  }
+  env.USER ||= userInfo().username;
+  switch (account.provider) {
+    case 'claude':
+      env.CLAUDE_CONFIG_DIR = account.home;
+      env.CLAUDE_CODE_MAX_RETRIES = '2';
+      break;
+    case 'codex':
+      env.CODEX_HOME = account.home;
+      break;
+    case 'opencode-go':
+      for (const dir of ['data', 'config', 'cache', 'state']) {
+        env[`XDG_${dir.toUpperCase()}_HOME`] = join(account.home, dir);
+      }
+      env.OPENCODE_DISABLE_PROJECT_CONFIG = '1';
+      break;
+    case 'agy':
+      env.HOME = account.home;
+      break;
+  }
+  return env;
+}
+
+export async function killTree(child: ChildProcess): Promise<void> {
+  if (child.pid === undefined) return;
+  const group = -child.pid;
+  try {
+    process.kill(group, 'SIGTERM');
+  } catch {
+    child.kill('SIGKILL');
+    return;
+  }
+  for (let elapsed = 0; elapsed < 250; elapsed += 25) {
+    try { process.kill(group, 0); } catch { return; }
+    await delay(25);
+  }
+  try { process.kill(group, 'SIGKILL'); } catch { /* group exited */ }
+}
+
+type Options = {
+  cwd?: string;
+  signal?: AbortSignal;
+  probe?: boolean;
+  stdin?: 'ignore';
+  maxOutputBytes?: number;
+  env?: NodeJS.ProcessEnv;
+  onStderr?: (line: string) => void;
+};
+
+export type Exit = {
+  code: number | null;
+  timedOut: boolean;
+  aborted: boolean;
+  spawnError?: string;
+};
+
+/** An account as the router pins it for one run. `checkout` is that run's job directory. Unset means no job. */
+export type RunAccount = Account & { checkout?: string };
+
+export function launch(account: RunAccount, args: string[], options: Options = {}) {
+  // The boundary belongs to the run, not to the call: a probe may run in a private directory or inherit ours.
+  // ponytail: callers with no job keep the run-directory fallback; require the pin if a job path ever skips the router.
+  const checkout = account.checkout ?? options.cwd;
+  const bin = resolveExecutable(account.bin ?? defaultBins[account.provider], checkout);
+  if (!bin) {
+    throw new ProviderError({
+      outcome: 'other',
+      reason: missingExecutableReason(account),
+      terminalPreflight: true,
+    });
+  }
+  const env: NodeJS.ProcessEnv = { ...environment(account), ...options.env };
+  env.PATH = childPath(env.PATH, checkout);
+  const child = spawn(bin, args, {
+    cwd: options.cwd,
+    env,
+    detached: true,
+    stdio: [options.stdin ?? 'pipe', 'pipe', 'pipe'],
+  });
+  const lines = createInterface({ input: child.stdout! });
+  const errors = createInterface({ input: child.stderr! });
+  const stopController = new AbortController();
+  let timedOut = false;
+  let aborted = false;
+  let spawnError: string | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  let stopped = false;
+  let termination: Promise<void> | undefined;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    stopController.abort();
+    termination = killTree(child);
+  };
+  const abort = () => {
+    aborted = true;
+    stop();
+  };
+  function deadline() {
+    timedOut = true;
+    stop();
+  }
+  function activity() {
+    if (options.probe || stopController.signal.aborted) return;
+    clearTimeout(timer);
+    timer = setTimeout(deadline, idleMs).unref();
+  }
+  const closed = new Promise<Exit>(resolve => {
+    child.once('error', (error: NodeJS.ErrnoException) => { spawnError = error.code ?? 'unknown'; });
+    child.once('close', code => {
+      stopController.abort();
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', abort);
+      void Promise.resolve(termination).then(() => resolve({ code, timedOut, aborted, spawnError }));
+    });
+  });
+  child.stdin?.on('error', () => { /* child exit is reported through closed */ });
+  child.stdout!.on('data', activity);
+  child.stderr!.on('data', activity);
+  let stderr = '';
+  errors.on('line', line => {
+    stderr = (stderr + '\n' + line).slice(-8192);
+    options.onStderr?.(line);
+  });
+  if (options.probe) timer = setTimeout(deadline, probeMs).unref();
+  else activity();
+  if (options.signal?.aborted) abort();
+  else options.signal?.addEventListener('abort', abort, { once: true });
+
+  return {
+    lines, closed, stop, activity,
+    signal: stopController.signal,
+    send: (message: unknown) => child.stdin?.write(JSON.stringify(message) + '\n'),
+    endInput: () => child.stdin?.end(),
+    stderr: () => stderr,
+  };
+}
+
+export type Process = ReturnType<typeof launch>;
+
+export function processFailure(exit: Exit): Failure | undefined {
+  if (exit.aborted) return { outcome: 'other', reason: 'run aborted' };
+  if (exit.timedOut) return { outcome: 'outage', reason: 'stream_idle_timeout' };
+  if (exit.spawnError) return { outcome: 'other', reason: `cannot start CLI (${exit.spawnError})` };
+}
+
+export class ProviderError extends Error {
+  constructor(readonly failure: Failure) { super(failure.reason); }
+}
+
+export async function collect(account: RunAccount, args: string[], options: Options = {}) {
+  const process = launch(account, args, { ...options, probe: true, stdin: 'ignore' });
+  let output = '';
+  let overflow = false;
+  for await (const line of process.lines) {
+    if (options.maxOutputBytes && Buffer.byteLength(output) + Buffer.byteLength(line) + 1 > options.maxOutputBytes) {
+      overflow = true;
+      process.stop();
+      break;
+    }
+    output += line + '\n';
+  }
+  return { ...await process.closed, output: overflow ? '' : output, stderr: process.stderr() };
+}
+
+export function requireSuccess(result: Awaited<ReturnType<typeof collect>>, description: string) {
+  const failure = processFailure(result);
+  if (failure) throw new ProviderError(failure);
+  if (result.code !== 0) throw new ProviderError({ outcome: 'other', reason: `${description} failed (exit ${result.code})` });
+  return result.output;
+}

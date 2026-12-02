@@ -1,0 +1,33 @@
+[
+  {
+    "name": "invalid auth.json at app-server startup",
+    "mode": "start-auth-parse",
+    "file": "auth.json",
+    "contents": "Qx7T5jK9fV2nLsE4",
+    "planted": ["Qx7T5jK9fV2nLsE4"],
+    "diagnostic": "Codex app-server exited (exit 42): fatal: cannot parse auth.json:"
+  },
+  {
+    "name": "multiline thread/start configuration type error",
+    "mode": "config-type-error",
+    "file": "config.toml",
+    "contents": "model = 824531987613",
+    "planted": ["824531987613"],
+    "diagnostic": "Codex thread/start failed (JSON-RPC -32600): failed to load configuration: config.toml:1:9 invalid type: integer … expected a string"
+  },
+  {
+    "name": "review regression: multiline auth-file value",
+    "mode": "start-auth-parse",
+    "file": "auth.json",
+    "contents": "x\nfatal error denied",
+    "planted": ["fatal error denied"],
+    "diagnostic": "Codex app-server exited (exit 42)",
+    "cause": "cannot parse auth.json"
+  },
+  {
+    "name": "review regression: typed turn read timeout",
+    "mode": "turn-read-timeout",
+    "planted": [],
+    "attemptOutcome": "outage"
+  }
+]

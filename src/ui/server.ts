@@ -1,0 +1,532 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { analyticsHistory } from './analytics.js';
+import { detectCapabilities } from '../capabilities.js';
+import { cliVersions, type LatestLookup } from '../cli-versions.js';
+import { absoluteAccount, autoOrder, ConfigError, configPath, memberReset, object } from '../config.js';
+import { findBinary, hosts, hostStatuses } from '../hosts.js';
+import {
+  discoverAccounts, doctor, listModels, listTemplates, loadConfig, readRuns, routeStatus, saveConfig, validateConfig,
+  type Account, type Class, type Config, type DoctorResult, type Group,
+} from '../index.js';
+import { hasProviderLog, readProviderLog, readTimeline, runIdPattern } from '../timeline.js';
+import type { UsageFailure } from '../types.js';
+import { copySignIn, reuseOffer, signInInstructions } from './sign-in.js';
+
+const loopback = '127.0.0.1';
+export const defaultUiPort = 24719;
+const empty: Config = { version: 1, accounts: [], classes: [] };
+const usageCacheMs = 60_000;
+// Bound draft uploads and concurrent CLI calls independently.
+const maxBody = 1024 * 1024;
+const maxDrain = maxBody * 2;
+const drainTimeoutMs = 1000;
+const maxModelProbes = 4;
+
+class HttpError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+function digest(value: string, encoding: 'hex' | 'base64') {
+  return createHash('sha256').update(value).digest(encoding);
+}
+
+function matches(value: string | null | undefined, secret: string) {
+  return value?.length === secret.length && Buffer.byteLength(value) === secret.length &&
+    timingSafeEqual(Buffer.from(value), Buffer.from(secret));
+}
+
+function json(response: ServerResponse, status: number, data: unknown) {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  response.end(JSON.stringify(data));
+}
+
+function rejectLarge(request: IncomingMessage, response: ServerResponse, message: string) {
+  // Reply 413 only after the client stops sending (capped at 2 MiB / 1 s)
+  // so closing the socket never races with an in-flight request body.
+  response.setHeader('Connection', 'close');
+  if (request.complete || request.readableEnded) {
+    if (!response.destroyed && !response.writableEnded) json(response, 413, { error: message });
+    return;
+  }
+  let drained = 0;
+  let finished = false;
+  const done = () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timer);
+    request.off('data', onData);
+    request.off('end', done);
+    request.off('close', done);
+    request.off('error', done);
+    response.off('close', done);
+    if (!response.destroyed && !response.writableEnded) json(response, 413, { error: message });
+    if (!request.complete) request.socket?.destroy();
+  };
+  const onData = (chunk: Buffer | string) => {
+    drained += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
+    if (drained > maxDrain) done();
+  };
+  const timer = setTimeout(done, drainTimeoutMs);
+  timer.unref();
+  request.on('data', onData);
+  request.once('end', done);
+  request.once('close', done);
+  request.once('error', done);
+  response.once('close', done);
+  request.resume();
+}
+
+async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
+  if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
+    throw new HttpError(415, 'Expected JSON');
+  }
+  if (Number(request.headers['content-length']) > maxBody) throw new HttpError(413, 'Draft is too large');
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > maxBody) throw new HttpError(413, 'Draft is too large');
+    chunks.push(chunk);
+  }
+  try {
+    return object(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+  } catch {
+    throw new HttpError(400, 'Invalid JSON');
+  }
+}
+
+function configSnapshot() {
+  try {
+    const config = loadConfig({ settingsDraft: true }) ?? empty;
+    return { config, revision: digest(JSON.stringify(config), 'hex') };
+  } catch (error) {
+    throw new ConfigError(configPath(), error instanceof ConfigError ? error.message : 'Could not read config.json');
+  }
+}
+
+function connection(account: Account) {
+  return JSON.stringify([account.id, account.provider, account.home, account.bin,
+    account.overageOffConfirmed === true, account.riskAccepted === true]);
+}
+
+function optionalStrings(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every(item => typeof item === 'string'));
+}
+
+function validAccounts(accounts: unknown): accounts is Account[] {
+  return Array.isArray(accounts) && accounts.every(account => {
+    const a = object(account);
+    return typeof a.id === 'string' && typeof a.home === 'string' &&
+      ['claude', 'codex', 'agy', 'opencode-go'].some(provider => a.provider === provider) &&
+      optionalStrings(a.provides) && optionalStrings(a.disabledCapabilities);
+  });
+}
+
+function statusDraft(value: Record<string, unknown>) {
+  const { accounts, selected, groups = [] } = value;
+  const includeCapabilities = value.includeCapabilities === true;
+  const cls = object(selected);
+  if (!validAccounts(accounts) || !Array.isArray(groups) || !groups.every(entry => {
+    const group = object(entry);
+    return typeof group.name === 'string' && Array.isArray(group.accounts) &&
+      group.accounts.every(account => typeof account === 'string') &&
+      (group.mode === undefined || group.mode === 'manual' || group.mode === 'auto');
+  })) throw new HttpError(400, 'Invalid route draft');
+  if (includeCapabilities && selected === undefined) return { accounts, includeCapabilities };
+  if (!optionalStrings(cls.requires) || !Array.isArray(cls.routes) || !cls.routes.every(route => {
+    const r = object(route);
+    return typeof r.model === 'string' && (Object.hasOwn(r, 'group')
+      ? typeof r.group === 'string' && !Object.hasOwn(r, 'account')
+      : typeof r.account === 'string');
+  })) throw new HttpError(400, 'Invalid route draft');
+  return { accounts, selected: selected as Class, includeCapabilities, groups: groups as Group[] };
+}
+
+function isGroupConfigError(field: string, config: unknown): boolean {
+  if (field === 'groups' || field.startsWith('groups[')) return true;
+  const match = /^classes\[(\d+)\]\.routes\[(\d+)\](?:\.(group|model|effort))?$/.exec(field);
+  if (!match) return false;
+  // A route field is reported only after its enclosing class and routes array have been validated.
+  const classes = object(config).classes as unknown[];
+  const routes = object(classes[Number(match[1])]).routes as unknown[];
+  const entry = routes[Number(match[2])];
+  const route = object(entry);
+  return Object.hasOwn(route, 'group') || (route === entry && !Object.hasOwn(route, 'account'));
+}
+
+export function createUiServer({ latest }: { latest?: LatestLookup } = {}) {
+  const page = readFileSync(new URL('../../src/ui/index.html', import.meta.url), 'utf8');
+  const hash = (tag: string) => `'sha256-${digest(page.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))![1], 'base64')}'`;
+  const csp = `default-src 'none'; script-src ${hash('script')}; style-src ${hash('style')}; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+  const launchToken = randomBytes(32).toString('hex');
+  const sessionToken = randomBytes(32).toString('hex');
+  const recoverySecret = randomBytes(32);
+  let redeemed = false;
+  type AccountReport = DoctorResult['accounts'][number];
+  type UsageReading = Pick<AccountReport, 'windows'> & { updatedAt: number; capped: boolean; poolCapped: boolean };
+  type Report = { result: DoctorResult; revision: string; connections: Set<string> };
+  type Recovery = UsageFailure | 'sign_in' | 'unknown';
+  type UsageStatus = { attemptedAt: number; recovery?: Recovery; cap: ReturnType<typeof capState>; reading?: UsageReading };
+  let report: Report | undefined;
+  const usageStatuses = new Map<string, UsageStatus>();
+  let checking: { revision: string; accountId?: string; pending: ReturnType<typeof checkSnapshot> } | undefined;
+  let discovering = false;
+  const probing = new Map<string, ReturnType<typeof listModels>>();
+  const cli = cliVersions(latest);
+
+  function savedAccount(snapshot: ReturnType<typeof configSnapshot>, id: unknown, revision: unknown) {
+    if (revision !== snapshot.revision) throw new HttpError(409, 'Save or reload this account before checking its sign-in.');
+    const account = snapshot.config.accounts.find(account => account.id === id);
+    if (!account) throw new HttpError(404, 'Save this account before checking its sign-in.');
+    return account;
+  }
+
+  function canOfferSignIn(row: AccountReport) {
+    return row.subscription === false && !row.blocked && !/api[- ]?key/i.test(row.reason ?? '');
+  }
+
+  async function checkSnapshot(snapshot: ReturnType<typeof configSnapshot>, accountId?: string) {
+    const result = await doctor({ accountId, probeOptIn: true });
+    if (configSnapshot().revision !== snapshot.revision) throw new HttpError(409, 'Saved accounts changed. Try Check again.');
+    const connections = new Map(snapshot.config.accounts.map(account => [account.id, connection(account)]));
+    const connectionSet = new Set(connections.values());
+    const checkedAt = Date.now();
+    const other = accountId && report?.revision === snapshot.revision ? report.result.accounts.filter(row => row.id !== accountId) : [];
+    report = { result: { ...result, accounts: [...other, ...result.accounts] }, revision: snapshot.revision, connections: connectionSet };
+    for (const identity of usageStatuses.keys()) {
+      if (!connectionSet.has(identity)) usageStatuses.delete(identity);
+    }
+    for (const account of result.accounts) {
+      const identity = connections.get(account.id);
+      if (!identity) continue;
+      // A cap can be a verified reading, including a measured 0%.
+      const verified = !account.blocked && (account.failureKind === undefined || account.failureKind === 'cap');
+      const available = verified && account.windows.some(window => Number.isFinite(window.remainingPercent));
+      const cap = capState(account, verified);
+      const reading = available ? { windows: account.windows, updatedAt: checkedAt, ...cap } :
+        usageStatuses.get(identity)?.reading;
+      const recovery = available ? undefined : account.usageFailure ?? (canOfferSignIn(account) ? 'sign_in' : 'unknown');
+      usageStatuses.set(identity, { attemptedAt: checkedAt, recovery, cap, reading });
+    }
+    return {
+      ...result, checkedAt, revision: snapshot.revision,
+      accounts: result.accounts.map(row => {
+        if (!canOfferSignIn(row)) return row;
+        const account = absoluteAccount(savedAccount(snapshot, row.id, snapshot.revision));
+        return { ...row, signIn: signInInstructions(account), reuse: reuseOffer(account, recoverySecret) };
+      }),
+    };
+  }
+
+  async function check(
+    accountId?: string, revision?: unknown, { coalesceFull = false } = {},
+  ): ReturnType<typeof checkSnapshot> {
+    const snapshot = configSnapshot();
+    if (accountId !== undefined) savedAccount(snapshot, accountId, revision);
+    if (checking?.revision === snapshot.revision &&
+      (checking.accountId === accountId || (coalesceFull && !checking.accountId))) {
+      return checking.pending;
+    }
+    if (checking) {
+      // Keep provider probes serial while an older config snapshot finishes.
+      await checking.pending.catch(() => {});
+      return check(accountId, revision, { coalesceFull });
+    }
+    const pending = checkSnapshot(snapshot, accountId).finally(() => { checking = undefined; });
+    checking = { revision: snapshot.revision, accountId, pending };
+    return pending;
+  }
+
+  function capState(account: AccountReport, verified: boolean) {
+    return {
+      capped: Boolean(account.accountCap || (verified && (account.exhaustedWindow || account.failureKind === 'cap'))),
+      poolCapped: (verified && account.windows.some(window => window.appliesTo && window.remainingPercent === 0)) ||
+        account.caps.some(cap => cap.scope !== 'blocked' && cap.scope !== '*'),
+    };
+  }
+
+  async function usage(refresh: boolean, accountId?: string) {
+    const snapshot = configSnapshot();
+    const selected = snapshot.config.accounts.filter(account => accountId === undefined || account.id === accountId);
+    if (accountId !== undefined && !selected.length) throw new HttpError(404, 'Unknown account');
+    const stale = selected.some(account => Date.now() - (usageStatuses.get(connection(account))?.attemptedAt ?? 0) >= usageCacheMs);
+    if (selected.length && (refresh || stale)) {
+      await check(accountId, accountId === undefined ? undefined : snapshot.revision, { coalesceFull: true }).catch(error => {
+        if (!(error instanceof HttpError && error.status === 409)) throw error;
+      });
+    }
+    const current = configSnapshot();
+    const accounts = current.config.accounts.map(account => {
+      const status = usageStatuses.get(connection(account));
+      const reading = status?.reading;
+      const recovery = status?.recovery;
+      return {
+        id: account.id, provider: account.provider,
+        unavailable: recovery !== undefined, recovery,
+        attemptedAt: recovery ? status?.attemptedAt : undefined,
+        signIn: recovery === 'sign_in' ? signInInstructions(absoluteAccount(account)) : undefined,
+        updatedAt: reading?.updatedAt, windows: reading?.windows ?? [],
+        capped: status?.cap.capped === true || reading?.capped === true,
+        poolCapped: status?.cap.poolCapped === true || reading?.poolCapped === true,
+      };
+    });
+    const byId = new Map(accounts.map(account => [account.id, account]));
+    const groups = (current.config.groups ?? []).map(group => ({
+      name: group.name,
+      ...autoOrder(group.accounts.map(account => {
+        const { capped, unavailable, windows } = byId.get(account)!;
+        return { account, hasQuota: !capped && !unavailable, resetAt: memberReset(windows) };
+      })),
+    }));
+    return { revision: current.revision, accounts, groups };
+  }
+
+  async function handle(request: IncomingMessage, response: ServerResponse) {
+    response.setHeader('Cache-Control', 'no-store');
+    response.setHeader('Referrer-Policy', 'no-referrer');
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Content-Security-Policy', csp);
+    const address = server.address();
+    const port = address && typeof address !== 'string' ? address.port : undefined;
+    const host = request.headers.host;
+    if (host !== `${loopback}:${port}` && host !== `localhost:${port}`) {
+      return json(response, 403, { error: 'Invalid Host' });
+    }
+    const url = new URL(request.url ?? '/', `http://${host}`);
+    if (request.method === 'GET' && url.pathname === '/') {
+      const valid = !redeemed && matches(url.searchParams.get('token'), launchToken);
+      // A 401 still serves the static shell so it can explain expiration or
+      // resume the authenticated session already held by this browser tab.
+      response.writeHead(valid ? 200 : 401, { 'Content-Type': 'text/html; charset=utf-8' });
+      response.end(page);
+      return;
+    }
+
+    const authorization = request.headers.authorization;
+    if (request.method === 'POST' && url.pathname === '/api/session') {
+      if (redeemed || !matches(authorization, `Bearer ${launchToken}`)) {
+        return json(response, 401, { error: 'This link has expired' });
+      }
+      redeemed = true;
+      return json(response, 200, { token: sessionToken });
+    }
+    if (!redeemed || !matches(authorization, `Bearer ${sessionToken}`)) {
+      return json(response, 401, { error: 'This link has expired' });
+    }
+
+    const endpoint = `${request.method} ${url.pathname}`;
+    switch (endpoint) {
+      case 'GET /api/config':
+        return json(response, 200, configSnapshot());
+      case 'PUT /api/config': {
+        const { config, revision } = await body(request);
+        if (configSnapshot().revision !== revision) {
+          throw new HttpError(409, 'config.json changed. Copy any edits you want to keep, then Discard to reload.');
+        }
+        let validated: Config;
+        try {
+          validated = validateConfig(config);
+        } catch (error) {
+          if (!(error instanceof ConfigError) || !isGroupConfigError(error.path, config)) throw error;
+          return json(response, 400, { error: error.message, field: error.path, configPath: configPath() });
+        }
+        for (const [classIndex, cls] of validated.classes.entries()) {
+          const routeIndex = cls.routes.findIndex(route => route.model.startsWith('opencode/'));
+          if (routeIndex !== -1) {
+            throw new ConfigError(`classes[${classIndex}].routes[${routeIndex}].model`,
+              'Pay-as-you-go OpenCode Zen models are outside the Go subscription');
+          }
+        }
+        saveConfig(validated);
+        report = undefined;
+        return json(response, 200, configSnapshot());
+      }
+      case 'GET /api/templates':
+        return json(response, 200, listTemplates());
+      case 'GET /api/runs':
+        return json(response, 200, readRuns(200).map(run => ({
+          ...run,
+          attempts: run.attempts.map(({ handoffText: _handoffText, apiKeySource: _apiKeySource, ...attempt }) => attempt),
+        })));
+      case 'GET /api/timeline':
+      case 'GET /api/log': {
+        const run = url.searchParams.get('run') ?? '';
+        if (!runIdPattern.test(run)) throw new HttpError(400, 'Invalid run');
+        if (endpoint === 'GET /api/log') {
+          const log = readProviderLog(run);
+          if (log) return json(response, 200, log);
+        } else {
+          const events = readTimeline(run);
+          if (events) return json(response, 200, { events, rawLog: hasProviderLog(run) });
+        }
+        throw new HttpError(404, 'No timeline kept for this run');
+      }
+      case 'GET /api/doctor':
+        return json(response, 200, await check());
+      case 'POST /api/account-check': {
+        const { account, revision } = await body(request);
+        if (typeof account !== 'string') throw new HttpError(400, 'Expected a saved account ID.');
+        return json(response, 200, await check(account, revision));
+      }
+      case 'POST /api/account-sign-in': {
+        const { account, revision, confirmed, proof } = await body(request);
+        if (confirmed !== true) throw new HttpError(400, 'Confirm before copying the sign-in.');
+        const saved = savedAccount(configSnapshot(), account, revision);
+        const copied = await copySignIn(absoluteAccount(saved), recoverySecret, proof,
+          () => configSnapshot().revision === revision).catch(() => false);
+        if (!copied) throw new HttpError(409, 'Couldn’t copy the sign-in. Sign in from Terminal or check again.');
+        if (report && report.revision === revision) report.result.accounts = report.result.accounts.filter(row => row.id !== account);
+        return json(response, 200, { copied: true });
+      }
+      case 'GET /api/models': {
+        const account = url.searchParams.get('account') ?? '';
+        const key = `${configSnapshot().revision}:${account}`;
+        let models = probing.get(key);
+        if (!models) {
+          if (probing.size >= maxModelProbes) {
+            response.setHeader('Retry-After', '2');
+            throw new HttpError(429, 'Other model lists are loading. Try again in a moment.');
+          }
+          models = listModels(account).catch((error: unknown) => {
+            throw new HttpError(422, error instanceof Error ? error.message : 'Model list unavailable');
+          }).finally(() => { probing.delete(key); });
+          probing.set(key, models);
+        }
+        return json(response, 200, await models);
+      }
+      case 'POST /api/discover': {
+        const { accounts } = await body(request);
+        if (!validAccounts(accounts)) throw new HttpError(400, 'Invalid accounts');
+        if (discovering) {
+          response.setHeader('Retry-After', '2');
+          throw new HttpError(429, 'Already finding accounts.');
+        }
+        discovering = true;
+        try {
+          const rows = await discoverAccounts(accounts);
+          const saved = configSnapshot().config.accounts;
+          return json(response, 200, rows.map(row => {
+            const account = saved.find(account => account.id === row.configuredAs &&
+              accounts.some(draft => connection(draft) === connection(account)));
+            return account?.provider === 'opencode-go'
+              ? { ...row, reuse: reuseOffer(absoluteAccount(account), recoverySecret) ?? null } : row;
+          }));
+        } finally {
+          discovering = false;
+        }
+      }
+      case 'POST /api/route-status': {
+        const { selected, accounts, includeCapabilities, groups } = statusDraft(await body(request));
+        const checked = report
+          ? { ...report.result, accounts: report.result.accounts.filter(result =>
+            accounts.some(account => account.id === result.id && report?.connections.has(connection(account)))) }
+          : { configPath: configPath(), configured: false, accounts: [], warnings: [] };
+        const detection = includeCapabilities
+          ? new Map(accounts.map(account => [account, detectCapabilities(account)])) : undefined;
+        const routes = selected ? routeStatus(selected, checked, accounts, detection, groups) : [];
+        return json(response, 200, detection ? {
+          routes, capabilities: accounts.map(account => [account.id, detection.get(account)]),
+        } : routes);
+      }
+      case 'GET /api/analytics': {
+        const period = url.searchParams.get('period') ?? 'today';
+        const capRun = url.searchParams.get('capRun') ?? undefined;
+        const capAttemptParam = url.searchParams.get('capAttempt');
+        const capAttempt = capAttemptParam === null ? undefined : Number(capAttemptParam);
+        if (!['today', 'yesterday', 'week'].includes(period) ||
+          (capRun !== undefined && (!capRun || capRun.length > 128)) ||
+          (capAttempt !== undefined && (capRun === undefined || !/^\d+$/.test(capAttemptParam!) || !Number.isSafeInteger(capAttempt)))) {
+          throw new HttpError(400, 'Invalid Analytics range');
+        }
+        const history = analyticsHistory(period, capRun, undefined, capAttempt);
+        if (!history) throw new HttpError(404, 'Cap-reporting run not found');
+        return json(response, 200, history);
+      }
+      case 'GET /api/usage':
+      case 'POST /api/usage':
+        return json(response, 200, await usage(request.method === 'POST', url.searchParams.get('account') ?? undefined));
+      case 'GET /api/cli-versions':
+      case 'POST /api/cli-versions':
+        return json(response, 200, await cli.list(configSnapshot().config.accounts, request.method === 'POST'));
+      case 'GET /api/hosts': {
+        const statuses = hostStatuses();
+        return json(response, 200, {
+          binaries: {
+            switchboard: findBinary('switchboard'),
+            switchboardClaude: findBinary('switchboard-claude'),
+          },
+          path: process.env.PATH ?? '',
+          classes: configSnapshot().config.classes.map(cls => cls.name),
+          hosts: hosts.map(host => ({ ...host, status: statuses[host.id] })),
+        });
+      }
+      case 'POST /api/cli-update': {
+        const { tool, confirmActive, confirmMajor } = await body(request);
+        if (typeof tool !== 'string' || (confirmActive !== undefined && typeof confirmActive !== 'boolean') ||
+            (confirmMajor !== undefined && typeof confirmMajor !== 'boolean')) {
+          throw new HttpError(400, 'Expected a saved CLI tool and an optional boolean confirmation.');
+        }
+        const { config, revision } = configSnapshot();
+        const result = await cli.update(config.accounts, tool, confirmActive === true, confirmMajor === true,
+          () => configSnapshot().revision === revision);
+        return json(response, result.status, result.data);
+      }
+      case 'POST /api/cli-dismiss': {
+        const { tool, version } = await body(request);
+        if (typeof tool !== 'string' || typeof version !== 'string' ||
+            !await cli.dismissVersion(configSnapshot().config.accounts, tool, version)) {
+          throw new HttpError(400, 'Expected a saved CLI tool and its current notice version.');
+        }
+        return json(response, 200, { dismissed: true });
+      }
+      default:
+        return json(response, 404, { error: 'Unknown request' });
+    }
+  }
+
+  const server = createServer({ requestTimeout: 15_000, headersTimeout: 5_000 }, (request, response) => {
+    void handle(request, response).catch((error: unknown) => {
+      if (response.destroyed) return;
+      if (error instanceof HttpError) {
+        if (error.status === 413) return rejectLarge(request, response, error.message);
+        return json(response, error.status, { error: error.message });
+      }
+      if (error instanceof ConfigError) {
+        return json(response, 422, { error: error.message, field: error.path, configPath: configPath() });
+      }
+      return json(response, 500, { error: 'Switchboard could not complete the request.' });
+    });
+  });
+  return { server, launchToken };
+}
+
+export async function startUi(options: Parameters<typeof createUiServer>[0] & { port?: number } = {}) {
+  const { port = defaultUiPort, ...serverOptions } = options;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Invalid port: expected an integer between 1 and 65535');
+  }
+  const { server, launchToken } = createUiServer(serverOptions);
+  await new Promise<void>((resolve, reject) => {
+    const onError = (error: NodeJS.ErrnoException) => {
+      if (error.code === 'EADDRINUSE') {
+        reject(new Error(
+          `Port ${port} is already in use on ${loopback}. Another switchboard ui may already be running — stop it, or pass --port N to use a different port.`,
+        ));
+        return;
+      }
+      reject(error);
+    };
+    server.once('error', onError);
+    server.listen(port, loopback, () => {
+      server.off('error', onError);
+      resolve();
+    });
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Switchboard could not find its local port');
+  const url = `http://${loopback}:${address.port}/?token=${launchToken}`;
+  console.log(url);
+  return { server, port: address.port, url };
+}

@@ -1,0 +1,2917 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { request } from 'node:http';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { createServer as createNetServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, delimiter } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import { createUiServer, defaultUiPort, startUi } from '../dist/ui/server.js';
+import { analyticsHistory } from '../dist/ui/analytics.js';
+import { hosts as hostDefinitions } from '../dist/hosts.js';
+import { routeStatus, saveConfig, validateConfig } from '../dist/index.js';
+import { claudeAllowance } from '../dist/adapters/claude.js';
+import { appendRun, readRuns, recordCap, statePath } from '../dist/state.js';
+import { openTimeline, publishProviderLog, readTimeline, retention } from '../dist/timeline.js';
+
+const goUsageStub = fileURLToPath(new URL('./go-usage-stub.mjs', import.meta.url));
+
+function stubGoUsageFetch(t, payload = {
+  usage: {
+    rolling: { status: 'ok', percent: 10, resetsAt: '2038-01-19T03:14:07.000Z' },
+    weekly: { status: 'ok', percent: 20, resetsAt: '2038-01-25T00:00:00.000Z' },
+    monthly: { status: 'ok', percent: 30, resetsAt: '2038-02-01T00:00:00.000Z' },
+  },
+}) {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url !== 'https://opencode.ai/inference/go/v1/usage') return originalFetch(input, init);
+    return Response.json(payload);
+  };
+}
+
+function isolate(t) {
+  const root = mkdtempSync(join(tmpdir(), 'switchboard-ui-test-'));
+  const variables = {
+    HOME: join(root, 'home'), XDG_CONFIG_HOME: join(root, 'config'), XDG_STATE_HOME: join(root, 'state'),
+    CLAUDE_CONFIG_DIR: '', CODEX_HOME: '', XDG_DATA_HOME: '',
+    PATH: [fileURLToPath(new URL('./fake-cli/', import.meta.url)), process.env.PATH].join(delimiter),
+  };
+  for (const [key, value] of Object.entries(variables)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+test('the UI launch link is single-use and each protected request needs a session token', async t => {
+  isolate(t);
+  const { server, launchToken } = createUiServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const port = server.address().port;
+  const origin = `http://127.0.0.1:${port}`;
+  assert.equal(server.address().address, '127.0.0.1');
+
+  const denied = await fetch(origin);
+  assert.equal(denied.status, 401);
+  assert.equal(denied.headers.has('Access-Control-Allow-Origin'), false);
+  const wrongHost = await new Promise((resolve, reject) => {
+    const req = request(origin, { headers: { Host: `example.invalid:${port}` } }, response => {
+      response.resume();
+      resolve(response);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(wrongHost.statusCode, 403);
+  assert.equal(wrongHost.headers['access-control-allow-origin'], undefined);
+
+  const page = await fetch(`${origin}/?token=${launchToken}`);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.doesNotMatch(html, new RegExp(launchToken));
+  const csp = page.headers.get('Content-Security-Policy');
+  assert.match(csp, /frame-ancestors 'none'/);
+  for (const tag of ['script', 'style']) {
+    const markup = html.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))[1];
+    assert.ok(csp.includes(`${tag}-src 'sha256-${createHash('sha256').update(markup).digest('base64')}'`));
+  }
+  const redeem = () => fetch(origin + '/api/session', { method: 'POST', headers: { Authorization: 'Bearer ' + launchToken } });
+  const redeemed = await redeem();
+  assert.equal(redeemed.status, 200);
+  const { token } = await redeemed.json();
+  assert.notEqual(token, launchToken);
+  assert.equal((await redeem()).status, 401);
+  assert.equal((await fetch(origin + '/api/config')).status, 401);
+  assert.equal((await fetch(origin + '/api/config?token=' + token)).status, 401);
+  const requestApi = (route, options = {}) => fetch(origin + '/api/' + route, {
+    ...options, headers: { Authorization: 'Bearer ' + token, ...options.headers },
+  });
+  const config = await requestApi('config');
+  assert.equal(config.status, 200);
+  assert.equal(config.headers.has('Access-Control-Allow-Origin'), false);
+  const snapshot = await config.json();
+  assert.deepEqual(snapshot.config.accounts, []);
+  const templates = await (await requestApi('templates')).json();
+  assert.equal(templates.length, 9);
+  for (const template of templates) {
+    assert.equal(typeof template.purpose, 'string');
+    assert.ok(template.purpose.length > 0);
+    assert.equal(template.classes[0].purpose, undefined);
+  }
+
+  const account = { id: 'go', provider: 'opencode-go', home: 'go' };
+  const next = { version: 1, accounts: [account], classes: [
+    { name: 'coding', routes: [{ account: 'go', model: 'opencode/zen', effort: null }] },
+  ] };
+  const save = body => requestApi('config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body });
+  const invalid = await save(JSON.stringify({ config: next, revision: snapshot.revision }));
+  assert.equal(invalid.status, 422);
+  assert.equal((await invalid.json()).field, 'classes[0].routes[0].model');
+
+  next.classes[0].routes[0].model = 'opencode-go/example';
+  const validBody = JSON.stringify({ config: next, revision: snapshot.revision });
+  assert.equal((await save(validBody)).status, 200);
+  assert.equal((await save(validBody)).status, 409);
+  assert.equal((await save(' '.repeat(1024 * 1024 + 1))).status, 413);
+  assert.deepEqual((await (await requestApi('config')).json()).config, next);
+  assert.equal(statSync(join(process.env.XDG_CONFIG_HOME, 'switchboard', 'config.json')).mode & 0o777, 0o600);
+
+  const status = await requestApi('route-status', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ accounts: [account], selected: next.classes[0] }),
+  });
+  assert.equal(status.status, 200);
+  assert.deepEqual(await status.json(), [{ state: 'not-usable', reason: 'overage attestation missing', tick: true }]);
+});
+
+test('oversized drafts reliably return 413 for both Content-Length and chunked uploads', async t => {
+  isolate(t);
+  const { server, launchToken } = createUiServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const port = server.address().port;
+  const origin = `http://127.0.0.1:${port}`;
+  const { token } = await (await fetch(origin + '/api/session', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken },
+  })).json();
+  const oversized = ' '.repeat(1024 * 1024 + 1);
+  for (let i = 0; i < 20; i++) {
+    const response = await fetch(origin + '/api/config', {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: oversized,
+    });
+    assert.equal(response.status, 413);
+    assert.deepEqual(await response.json(), { error: 'Draft is too large' });
+  }
+  const chunked = await new Promise((resolve, reject) => {
+    const req = request(origin + '/api/config', {
+      method: 'PUT',
+      headers: {
+        Authorization: 'Bearer ' + token,
+        'Content-Type': 'application/json',
+        'Transfer-Encoding': 'chunked',
+      },
+    }, response => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('end', () => {
+        try {
+          resolve({ status: response.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+        } catch (error) {
+          reject(error);
+        }
+      });
+    });
+    req.on('error', () => {});
+    for (let i = 0; i < 17; i++) req.write(' '.repeat(65536));
+    req.end();
+  });
+  assert.equal(chunked.status, 413);
+  assert.deepEqual(chunked.body, { error: 'Draft is too large' });
+  const followUp = await fetch(origin + '/api/config', { headers: { Authorization: 'Bearer ' + token } });
+  assert.equal(followUp.status, 200);
+});
+
+test('discovery is authenticated, validates draft accounts, and only probes scanned folders', async t => {
+  const root = isolate(t);
+  const scanned = join(process.env.HOME, '.claude');
+  const unscanned = join(root, 'unscanned');
+  for (const directory of [scanned, unscanned]) {
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, '.claude.json'), '');
+  }
+  const { server, launchToken } = createUiServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const redeemed = await fetch(origin + '/api/session', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken },
+  });
+  const { token } = await redeemed.json();
+  const discover = (accounts, authorization = token, contentType = 'application/json') => fetch(origin + '/api/discover', {
+    method: 'POST', headers: { 'Content-Type': contentType, Authorization: 'Bearer ' + authorization },
+    body: JSON.stringify({ accounts }),
+  });
+  assert.equal((await discover([], '')).status, 401);
+  assert.equal((await discover([], token, 'text/plain')).status, 415);
+  for (const shape of [null, {}, [null], [{ id: 'wrong', provider: 'unknown', home: '~' }],
+    [{ id: 'wrong', provider: 'codex', home: '~', provides: [1] }]]) {
+    const invalid = await discover(shape);
+    assert.equal(invalid.status, 400);
+    assert.deepEqual(await invalid.json(), { error: 'Invalid accounts' });
+  }
+  const accounts = [{ id: 'claude', provider: 'claude', home: unscanned, bin: '/unavailable' }];
+  const responses = await Promise.all([discover(accounts), discover(accounts)]);
+  const result = responses.find(response => response.status === 200);
+  const limited = responses.find(response => response.status === 429);
+  assert.ok(result && limited, 'one simultaneous discovery gets the busy response');
+  assert.equal(limited.headers.get('Retry-After'), '2');
+  assert.deepEqual(await limited.json(), { error: 'Already finding accounts.' });
+  const found = await result.json();
+  const claude = found.filter(account => account.provider === 'claude');
+  assert.deepEqual(claude.map(({ home, suggestedId, check }) => [home, suggestedId, check.usable]), [
+    ['~/.claude', 'claude-2', true],
+  ]);
+  assert.equal(existsSync(join(process.env.XDG_CONFIG_HOME, 'switchboard/config.json')), false);
+  const match = await discover([{ ...accounts[0], home: '~/.claude', bin: { ignored: true } }]);
+  assert.equal(match.status, 200);
+  assert.deepEqual((await match.json()).find(account => account.provider === 'claude'),
+    { provider: 'claude', home: '~/.claude', suggestedId: 'claude', configuredAs: 'claude' });
+});
+
+test('settings reads capabilities from each provider without probing a CLI or changing the draft', async t => {
+  const root = isolate(t);
+  const path = (provider, file) => join(root, provider, file);
+  for (const directory of ['codex', 'claude', 'opencode-go/config/opencode', 'agy/.gemini/config']) {
+    mkdirSync(join(root, directory), { recursive: true });
+  }
+  const codexFile = path('codex', 'config.toml');
+  const toml = [
+    'instructions = """', '[mcp_servers.ego-browser]', '"""',
+    '# [mcp_servers.chrome]',
+    "[mcp_servers.'cua-driver'] # a real MCP declaration",
+    'command = "fixture # cmd"',
+    '[mcp_servers.playwright]', 'enabled = false # switched off in Codex',
+    '[mcp_servers.playwright.env]', 'SECRET = "fixture secret"',
+  ].join('\n');
+  writeFileSync(codexFile, toml);
+  writeFileSync(path('claude', 'settings.json'), '{"mcpServers":{"puppeteer":{"command":"fixture"}}}');
+  writeFileSync(path('claude', '.claude.json'), '{"mcpServers":{"chrome":{"command":"fixture"}}}');
+  writeFileSync(path('opencode-go', 'config/opencode/opencode.json'), '{"mcp":{"playwright":{"type":"local"}}}');
+  writeFileSync(path('opencode-go', 'config/opencode/opencode.jsonc'), [
+    '{ // provider comment', '"mcp": {',
+    '"playwright": { "enabled": false },',
+    '"browser-use": { "url": "https://example.invalid/tool" },', '},', '}',
+  ].join('\n'));
+  const agyFile = path('agy', '.gemini/config/mcp_config.json');
+  writeFileSync(agyFile, '{"mcpServers":{"computer-use":{"command":"fixture"}}}');
+  const accounts = ['codex', 'claude', 'opencode-go', 'agy'].map(provider =>
+    ({ id: provider, provider, home: path(provider, ''), bin: '/unavailable' }));
+  const cls = { name: 'pilot', requires: ['browser', 'gpu'], routes: [
+    { account: 'codex', model: 'gpt-6.2-sol', effort: null },
+  ] };
+  const { server, launchToken } = createUiServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const session = await fetch(origin + '/api/session', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken },
+  });
+  const { token } = await session.json();
+  const check = async (selected, draftAccounts = accounts) => {
+    const response = await fetch(origin + '/api/route-status', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accounts: draftAccounts, selected, includeCapabilities: true }),
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const result = await check(cls);
+  assert.deepEqual(result.capabilities.map(([, report]) => [report.source, report.detected[0], report.unreadable]), [
+    ['Codex config', { name: 'browser', servers: ['cua-driver'] }, false],
+    ['Claude settings', { name: 'browser', servers: ['puppeteer', 'chrome'] }, false],
+    ['OpenCode config', { name: 'browser', servers: ['browser-use'] }, false],
+    ['Antigravity config', { name: 'browser', servers: ['computer-use'] }, false],
+  ]);
+  assert.deepEqual(result.routes[0].missingCapabilities, ['gpu']);
+  assert.doesNotMatch(JSON.stringify(result), /fixture|example\.invalid|SECRET/);
+
+  accounts[0].provides = ['gpu'];
+  accounts[0].disabledCapabilities = ['browser'];
+  assert.deepEqual((await check(cls)).routes[0].missingCapabilities, ['browser']);
+  delete accounts[0].disabledCapabilities;
+  assert.deepEqual((await check(cls)).routes, [{ state: 'unchecked' }]);
+  assert.equal(readFileSync(codexFile, 'utf8'), toml);
+  assert.equal(existsSync(join(process.env.XDG_CONFIG_HOME, 'switchboard/config.json')), false);
+
+  writeFileSync(agyFile, 'invalid');
+  rmSync(codexFile);
+  const refreshed = new Map((await check()).capabilities);
+  assert.deepEqual(refreshed.get('agy'), { source: 'Antigravity config', detected: [], unreadable: true });
+  assert.deepEqual(refreshed.get('codex'), { source: 'Codex config', detected: [], unreadable: false });
+});
+
+test('route status shares router guards and ignores usage windows for other models', async t => {
+  isolate(t);
+  const claude = { id: 'claude', provider: 'claude', home: 'claude' };
+  const agy = { id: 'agy', provider: 'agy', home: 'agy' };
+  const cls = { name: 'coding', routes: [
+    { account: 'claude', model: 'claude-fable-5-2', effort: 'high' },
+    { account: 'claude', model: 'claude-opus-5-5', effort: 'high' },
+    { account: 'agy', model: 'gemini-example', effort: 'high' },
+  ] };
+  saveConfig({ version: 1, accounts: [claude, agy], classes: [cls] });
+  const resetAt = '2038-01-19T03:14:07.000Z';
+  const { windows } = claudeAllowance({ rate_limits: {
+    five_hour: { utilization: 8, resets_at: resetAt },
+    seven_day: { utilization: 60, resets_at: resetAt },
+    model_scoped: [{ display_name: 'Fable', utilization: 100, resets_at: resetAt }],
+  } }, '');
+  const report = { accounts: [{ id: 'claude', provider: 'claude', usable: true, windows }] };
+  await recordCap('claude', 'claude-fable-5-2', 'Fable window exhausted', resetAt);
+  const [fable, opus, gemini] = routeStatus(cls, report);
+  assert.deepEqual(fable, {
+    state: 'capped', modelOnly: true, window: 'Fable', reason: 'Fable window exhausted', resetAt,
+  });
+  const withoutFableUsage = { accounts: [{ ...report.accounts[0], windows: windows.filter(window => !window.appliesTo) }] };
+  assert.deepEqual(routeStatus(cls, withoutFableUsage)[0], {
+    state: 'capped', modelOnly: true, window: undefined, reason: 'Fable window exhausted', resetAt,
+  });
+  assert.deepEqual(opus, { state: 'ready', percentLeft: 40, window: 'seven_day', resetAt });
+  assert.equal(gemini.tick, true);
+  assert.equal(routeStatus({ ...cls, requires: ['browser'] }, report)[1].state, 'skipped');
+  await recordCap('claude', '*', 'Account window exhausted', resetAt);
+  await recordCap('@agy', 'blocked', 'Provider blocked');
+  assert.deepEqual(routeStatus(cls, report).map(status => status.state), ['capped', 'capped', 'blocked']);
+});
+
+async function startUiApi(t) {
+  const { server, launchToken } = createUiServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = 'http://127.0.0.1:' + server.address().port + '/api/';
+  const { token } = await (await fetch(origin + 'session', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken, Connection: 'close' },
+  })).json();
+  return (path, method = 'GET', authenticated = true, data) => fetch(origin + path, {
+    method,
+    headers: {
+      Connection: 'close', // Each request closes its socket when the response completes.
+      ...(authenticated ? { Authorization: 'Bearer ' + token } : {}),
+      ...(data === undefined ? {} : { 'Content-Type': 'application/json' }),
+    },
+    body: data === undefined ? undefined : JSON.stringify(data),
+  });
+}
+
+async function readStatus(request) {
+  const response = await request;
+  await response.arrayBuffer();
+  return response.status;
+}
+
+test('priority group validation reports the same fields in config and over HTTP', async t => {
+  isolate(t);
+  const api = await startUiApi(t);
+  const { revision } = await (await api('config')).json();
+  const config = {
+    version: 1,
+    accounts: [
+      { id: 'a', provider: 'claude', home: 'a' },
+      { id: 'b', provider: 'claude', home: 'b' },
+      { id: 'go-a', provider: 'opencode-go', home: 'go' },
+    ],
+    groups: [{ name: 'g', accounts: ['a', 'b'] }],
+    classes: [{ name: 'coding', routes: [{ group: 'g', model: 'haiku', effort: 'high' }] }],
+  };
+  const cases = [
+    ['groups', draft => { draft.groups = {}; }],
+    ['groups[0].name', draft => { draft.groups[0].name = 'bad name'; }],
+    ['groups[0].name', draft => { draft.groups[0].name = 'a'; }],
+    ['groups[1].name', draft => { draft.groups.push({ ...draft.groups[0] }); }],
+    ['groups[0].accounts', draft => { draft.groups[0].accounts = []; }],
+    ['groups[0].accounts', draft => { draft.groups[0].accounts = ['missing']; }],
+    ['groups[0].accounts', draft => { draft.groups[0].accounts = ['a', 'a']; }],
+    ['groups[0].accounts', draft => { draft.groups[0].accounts = ['a', 'go-a']; }],
+    ['groups[0].mode', draft => { draft.groups[0].mode = 'fast'; }],
+    ['classes[0].routes[0].group', (_draft, route) => { route.group = 'missing'; }],
+    ['classes[0].routes[0]', (_draft, route) => { route.account = 'a'; }],
+    ['classes[0].routes[0]', (_draft, route) => { delete route.group; }],
+    ['classes[0].routes[0].effort', (_draft, route) => { route.effort = 'bad effort'; }],
+    ['classes[0].routes[0].model', (draft, route) => {
+      draft.groups[0].accounts = ['go-a'];
+      route.model = 'opencode/zen';
+    }],
+  ];
+  for (const [field, change] of cases) {
+    const draft = structuredClone(config);
+    change(draft, draft.classes[0].routes[0]);
+    assert.throws(() => validateConfig(draft), { path: field });
+    const response = await api('config', 'PUT', true, { config: draft, revision });
+    assert.equal(response.status, 400, field);
+    assert.equal((await response.json()).field, field);
+  }
+  const saved = await api('config', 'PUT', true, { config, revision });
+  assert.equal(saved.status, 200);
+  assert.deepEqual((await saved.json()).config, config);
+});
+
+test('Manual and auto group draft status and usage share cached member readings', async t => {
+  isolate(t);
+  const accounts = [
+    { id: 'a', provider: 'claude', home: '~/usage-demo' },
+    { id: 'b', provider: 'claude', home: '~/usage-soon' },
+  ];
+  for (const account of accounts) mkdirSync(join(process.env.HOME, account.home.slice(2)), { recursive: true });
+  const groups = [
+    { name: 'g', accounts: ['a', 'b'] },
+    { name: 'h', accounts: ['a', 'b'], mode: 'auto' },
+  ];
+  const selected = { name: 'coding', routes: [
+    { group: 'g', model: 'haiku', effort: 'high' },
+    { account: 'b', model: 'haiku', effort: 'high' },
+  ] };
+  saveConfig({ version: 1, accounts, groups, classes: [selected] });
+  const api = await startUiApi(t);
+  const reading = await (await api('usage')).json();
+  assert.deepEqual(reading.groups, ['g', 'h'].map(name => ({
+    name, order: ['b', 'a'], reason: 'soonest_reset',
+  })));
+  assert.deepEqual(reading.accounts[0].windows.map(window => [window.name, window.remainingPercent]),
+    [['five_hour', 65], ['seven_day', 28], ['seven_day_opus', 50]]);
+  const status = async mode => {
+    const draft = { accounts, selected, groups: [{ ...groups[0], mode }] };
+    const result = await api('route-status', 'POST', true, draft);
+    assert.equal(result.status, 200);
+    const routes = await result.json();
+    assert.equal(routes.length, selected.routes.length);
+    assert.equal(routes[1].state, 'ready');
+    return routes[0];
+  };
+  assert.equal((await api('route-status', 'POST', true, {
+    accounts, selected, groups: [{ ...groups[0], mode: 'fast' }],
+  })).status, 400);
+  assert.equal((await api('route-status', 'POST', true, {
+    accounts, selected, groups: [{ ...groups[0], accounts: [7] }],
+  })).status, 400);
+  const manual = await status('manual');
+  assert.deepEqual(manual.members.map(member => member.account), ['a', 'b']);
+  assert.equal(manual.account, 'a');
+  assert.equal(manual.percentLeft, 28);
+  assert.equal(manual.auto, undefined);
+  const auto = await status('auto');
+  assert.deepEqual(auto.members.map(member => member.account), ['b', 'a']);
+  assert.equal(auto.account, 'b');
+  assert.equal(auto.auto, 'soonest_reset');
+
+  await recordCap('a', '*', 'Account window exhausted', '2038-01-19T03:14:07.000Z');
+  const capped = await status('manual');
+  assert.deepEqual(capped.members.map(member => [member.account, member.state]), [['a', 'capped'], ['b', 'ready']]);
+  assert.equal(capped.account, 'b');
+  assert.equal(capped.state, 'ready');
+  assert.deepEqual(await (await api('usage')).json(), reading);
+  for (const account of accounts) {
+    assert.equal(readFileSync(join(process.env.HOME, account.home.slice(2), 'usage-reads'), 'utf8'), 'read\n');
+  }
+});
+
+test('usage coalesces cached reads and retains the last capped snapshot after a scoped refresh fails', async t => {
+  const root = isolate(t);
+  const home = join(root, 'usage-fixture');
+  const second = join(root, 'other', 'usage-fixture');
+  mkdirSync(home);
+  mkdirSync(second, { recursive: true });
+  mkdirSync(join(root, 'go', 'data', 'opencode'), { recursive: true });
+  writeFileSync(
+    join(root, 'go', 'data', 'opencode', 'auth.json'),
+    JSON.stringify({ 'opencode-go': { type: 'api', key: 'oc_sk_ui_fixture_0000000001' } }),
+    { mode: 0o600 },
+  );
+  stubGoUsageFetch(t);
+  saveConfig({ version: 1, classes: [], accounts: [
+    { provider: 'agy', id: 'agy', home, riskAccepted: true },
+    { provider: 'agy', id: 'second', home: second, riskAccepted: true },
+    { provider: 'claude', id: 'missing', home: join(root, 'signed-out') },
+    { provider: 'opencode-go', id: 'go', home: join(root, 'go') },
+  ] });
+  const api = await startUiApi(t);
+  const get = async (path, method) => (await api(path, method)).json();
+  assert.equal((await api('usage', 'POST', false)).status, 401);
+  const [initial, simultaneous] = await Promise.all([get('usage'), get('usage')]);
+  assert.deepEqual(simultaneous, initial);
+  const [reading, , missing, go] = initial.accounts;
+  assert.equal(reading.poolCapped, true);
+  assert.equal(reading.unavailable, false);
+  assert.equal(reading.windows[0].remainingPercent, 0);
+  assert.equal(missing.unavailable, true);
+  assert.equal(missing.updatedAt, undefined);
+  assert.equal(go.unsupported, undefined);
+  assert.equal(go.unavailable, false);
+  assert.deepEqual(go.windows, [
+    { name: 'five_hour', remainingPercent: 90, resetAt: '2038-01-19T03:14:07.000Z' },
+    { name: 'weekly', remainingPercent: 80, resetAt: '2038-01-25T00:00:00.000Z' },
+    { name: 'monthly', remainingPercent: 70, resetAt: '2038-02-01T00:00:00.000Z' },
+  ]);
+  assert.deepEqual(await get('usage'), initial);
+  assert.equal(readFileSync(join(home, 'usage-reads'), 'utf8'), 'read\n');
+
+  writeFileSync(join(home, 'usage-offline'), '');
+  const stale = await get('usage?account=agy', 'POST');
+  assert.equal(stale.accounts[0].unavailable, true);
+  assert.equal(stale.accounts[0].poolCapped, true);
+  assert.equal(stale.accounts[0].updatedAt, reading.updatedAt);
+  assert.deepEqual(stale.accounts[0].windows, reading.windows);
+  assert.equal(readFileSync(join(second, 'usage-reads'), 'utf8'), 'read\n');
+  assert.equal((await api('usage?account=unknown', 'POST')).status, 404);
+
+  rmSync(join(home, 'usage-offline'));
+  assert.equal((await get('usage?account=agy', 'POST')).accounts[0].unavailable, false);
+  assert.equal(existsSync(join(home, 'usage-sent-a-turn')), false);
+  assert.equal(existsSync(join(second, 'usage-sent-a-turn')), false);
+  saveConfig({ version: 1, classes: [], accounts: [{ provider: 'claude', id: 'agy', home: join(root, 'signed-out') }] });
+  const [changed] = (await get('usage')).accounts;
+  assert.equal(changed.unavailable, true);
+  assert.deepEqual(changed.windows, []);
+  assert.equal(changed.updatedAt, undefined);
+});
+
+test('Analytics range and buckets use Pacific midnight and stay correct across both DST transitions', t => {
+  isolate(t);
+  const spring = analyticsHistory('today', undefined, Date.parse('2026-03-08T18:00:00Z'));
+  const fall = analyticsHistory('today', undefined, Date.parse('2026-11-01T18:00:00Z'));
+  assert.equal(new Date(spring.start).toISOString(), '2026-03-08T08:00:00.000Z');
+  assert.equal(new Date(spring.buckets[0].end).toISOString(), '2026-03-08T11:00:00.000Z');
+  assert.equal(new Date(spring.end).toISOString(), '2026-03-09T07:00:00.000Z');
+  assert.equal(new Date(fall.start).toISOString(), '2026-11-01T07:00:00.000Z');
+  assert.equal(new Date(fall.buckets[0].end).toISOString(), '2026-11-01T12:00:00.000Z');
+  assert.equal(new Date(fall.end).toISOString(), '2026-11-02T08:00:00.000Z');
+  const rollover = analyticsHistory('today', undefined, Date.parse('2026-11-25T00:10:00Z'));
+  assert.equal(new Date(rollover.start).toISOString(), '2026-11-24T08:00:00.000Z');
+});
+
+test('Analytics reads beyond recent completions and returns only overlapping runs in a cap inspection', async t => {
+  isolate(t);
+  const now = Date.now();
+  const iso = minutes => new Date(now + minutes * 60_000).toISOString();
+  const attempt = { provider: 'agy', model: 'gemini-test', account: 'agy', outcome: 'ok', effort: null };
+  const run = (id, start, end, attempts = [attempt]) => ({
+    run: id, class: 'coding', platform: 'cli', started: iso(start), ended: iso(end), outcome: 'ok', attempts,
+  });
+  const records = [
+    run('r_older', -49, -41),
+    run('r_overlapping', -50, -20),
+    run('r_cap', -25, -10, [{ ...attempt, outcome: 'cap', handoffText: 'private handoff', apiKeySource: 'private auth' }]),
+    ...Array.from({ length: 52 }, (_, i) => run('r_recent-' + i, -8, -1)),
+  ];
+  mkdirSync(statePath(''), { recursive: true });
+  writeFileSync(statePath('runs.jsonl'), records.map(JSON.stringify).join('\n') + '\n', { mode: 0o600 });
+  const api = await startUiApi(t);
+  assert.equal(await readStatus(api('analytics', 'GET', false)), 401);
+  assert.equal(await readStatus(api('analytics?period=all')), 400);
+  assert.equal(await readStatus(api('analytics?capRun=r_older')), 404);
+  const period = await (await api('analytics?period=week')).json();
+  assert.equal(period.runs.length, 55);
+  assert.equal(period.earliest, Date.parse(iso(-50)));
+  const cap = await (await api('analytics?capRun=r_cap')).json();
+  assert.equal(cap.start, Date.parse(iso(-40)));
+  assert.equal(cap.end, Date.parse(iso(-10)));
+  assert.equal(cap.capBasis, 'run_end');
+  assert.deepEqual(cap.runs.map(item => item.run), ['r_cap', 'r_overlapping']);
+  assert.equal(cap.runs[0].attempts[0].handoffText, undefined);
+  assert.equal(cap.runs[0].attempts[0].apiKeySource, undefined);
+});
+
+test('Analytics cap inspection anchors on the cap attempt, preflight start, or run end fallback', async t => {
+  isolate(t);
+  const now = Date.now();
+  const iso = minutes => new Date(now + minutes * 60_000).toISOString();
+  const codexOk = (start, end) => ({
+    provider: 'codex', model: 'gpt-5', account: 'codex', outcome: 'ok', effort: null,
+    started: iso(start), ended: iso(end),
+  });
+  const records = [
+    {
+      run: 'r_before_cap', class: 'coding', platform: 'cli',
+      started: iso(-45), ended: iso(-35), outcome: 'ok',
+      attempts: [{ provider: 'agy', model: 'gemini-test', account: 'agy', outcome: 'ok', effort: null, started: iso(-45), ended: iso(-35) }],
+    },
+    {
+      run: 'r_switched', class: 'coding', platform: 'cli',
+      started: iso(-30), ended: iso(-6), outcome: 'ok',
+      attempts: [
+        { provider: 'agy', model: 'gemini-test', account: 'agy', outcome: 'cap', effort: null, started: iso(-30), ended: iso(-20) },
+        codexOk(-20, -6),
+      ],
+    },
+    {
+      run: 'r_after_cap', class: 'coding', platform: 'cli',
+      started: iso(-18), ended: iso(-8), outcome: 'ok',
+      attempts: [codexOk(-18, -8)],
+    },
+    {
+      run: 'r_preflight', class: 'coding', platform: 'cli',
+      started: iso(-20), ended: iso(-8), outcome: 'ok',
+      attempts: [
+        { provider: 'agy', model: 'gemini-test', account: 'agy', outcome: 'cap', phase: 'preflight', effort: null },
+        codexOk(-20, -8),
+      ],
+    },
+  ];
+  mkdirSync(statePath(''), { recursive: true });
+  writeFileSync(statePath('runs.jsonl'), records.map(JSON.stringify).join('\n') + '\n', { mode: 0o600 });
+  const api = await startUiApi(t);
+  assert.equal(await readStatus(api('analytics?capRun=r_switched&capAttempt=abc')), 400);
+  assert.equal(await readStatus(api('analytics?capAttempt=0')), 400);
+  assert.equal(await readStatus(api('analytics?capRun=r_switched&capAttempt=1')), 404);
+
+  const switched = await (await api('analytics?capRun=r_switched&capAttempt=0')).json();
+  assert.equal(switched.start, Date.parse(iso(-50)));
+  assert.equal(switched.end, Date.parse(iso(-20)));
+  assert.equal(switched.capBasis, 'cap');
+  assert.deepEqual(switched.runs.map(item => item.run), ['r_switched', 'r_before_cap']);
+
+  const preflight = await (await api('analytics?capRun=r_preflight&capAttempt=0')).json();
+  assert.equal(preflight.start, Date.parse(iso(-50)));
+  assert.equal(preflight.end, Date.parse(iso(-20)));
+  assert.equal(preflight.capBasis, 'cap');
+  assert.equal(preflight.runs.some(item => item.run === 'r_preflight'), true);
+  assert.equal(preflight.runs.some(item => item.run === 'r_after_cap'), false);
+});
+
+function loadUi({ fetch, timers, globals } = {}) {
+  const html = readFileSync(new URL('../src/ui/index.html', import.meta.url), 'utf8');
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1].replace(/\nvoid connect\(\);\s*$/, '');
+  const nodes = new Map();
+  function FakeNode(tag = '') {
+    this.tag = tag;
+    this.attrs = {};
+    this.children = [];
+    this.events = new Map();
+    const classes = new Set();
+    this.classList = {
+      add: value => classes.add(value), remove: value => classes.delete(value),
+      contains: value => classes.has(value),
+      toggle: (value, force) => force ? classes.add(value) : classes.delete(value),
+    };
+  }
+  FakeNode.prototype = {
+    get id() { return this.attrs.id; },
+    get isConnected() {
+      for (let node = this; node; node = node.parent) {
+        if (node === body || (node.attrs.id && nodes.get(node.attrs.id) === node)) return true;
+      }
+      return false;
+    },
+    get dataset() {
+      return {
+        usageAge: this.attrs['data-usage-age'],
+        prefix: this.attrs['data-prefix'],
+        cliTool: this.attrs['data-cli-tool'],
+        tab: this.attrs['data-tab'],
+      };
+    },
+    addEventListener(type, action, options) {
+      if (!this.events.has(type)) this.events.set(type, []);
+      const handler = options?.once ? event => {
+        const list = this.events.get(type);
+        const index = list?.indexOf(handler) ?? -1;
+        if (index !== -1) list.splice(index, 1);
+        action(event);
+      } : action;
+      this.events.get(type).push(handler);
+    },
+    dispatch(type, event = {}) {
+      for (const action of [...(this.events.get(type) ?? [])]) action({ preventDefault() {}, currentTarget: this, ...event });
+    },
+    setAttribute(key, value) { this.attrs[key] = String(value); },
+    getAttribute(key) { return this.attrs[key] ?? null; },
+    removeAttribute(key) { delete this.attrs[key]; },
+    replaceChildren(...items) {
+      for (const child of this.children) if (child instanceof FakeNode) child.parent = undefined;
+      this.children = items;
+      for (const child of items) if (child instanceof FakeNode) child.parent = this;
+    },
+    append(...items) {
+      this.children.push(...items);
+      for (const child of items) if (child instanceof FakeNode) child.parent = this;
+    },
+    prepend(...items) {
+      this.children.unshift(...items);
+      for (const child of items) if (child instanceof FakeNode) child.parent = this;
+    },
+    closest(selector) {
+      if (!selector.startsWith('.')) return null;
+      const cls = selector.slice(1);
+      for (let node = this; node; node = node.parent) {
+        if (node.classList?.contains(cls)) return node;
+      }
+      return null;
+    },
+    querySelector() { return null; },
+    querySelectorAll(selector) {
+      if (!selector.startsWith('.')) return [];
+      const cls = selector.slice(1);
+      const found = [];
+      const visit = node => {
+        for (const child of node.children) {
+          if (!(child instanceof FakeNode)) continue;
+          if (child.classList.contains(cls)) found.push(child);
+          visit(child);
+        }
+      };
+      visit(this);
+      return found;
+    },
+    contains(node) { return this === node || this.children.some(child => child instanceof FakeNode && child.contains(node)); },
+    matches(selector) {
+      if (selector === ':focus-visible') return Boolean(this.focusVisible);
+      if (selector === '.cli-row[aria-busy=true] > .ib') {
+        return this.classList.contains('ib') && this.parent?.classList.contains('cli-row') &&
+          this.parent?.getAttribute('aria-busy') === 'true';
+      }
+      return false;
+    },
+    focus() {
+      document.activeElement = this;
+      this.dispatch('focus');
+    },
+    showModal() { this.open = true; },
+    close() { this.open = false; this.dispatch('close'); },
+  };
+  const stubNode = tag => new FakeNode(tag);
+  const findInTree = (root, id) => {
+    if (root.attrs.id === id) return root;
+    for (const child of root.children) {
+      if (!(child instanceof FakeNode)) continue;
+      const hit = findInTree(child, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const byId = id => {
+    for (const root of [body, ...nodes.values()]) {
+      const hit = findInTree(root, id);
+      if (hit) return hit;
+    }
+    if (id.startsWith('cli-') && id !== 'cli-updates') return null;
+    if (!nodes.has(id)) {
+      const node = stubNode('div');
+      node.setAttribute('id', id);
+      nodes.set(id, node);
+    }
+    return nodes.get(id);
+  };
+  const body = stubNode('body');
+  const document = Object.assign(stubNode('document'), {
+    body, getElementById: byId, querySelector: () => null,
+    querySelectorAll: selector => selector === '[data-usage-age]'
+      ? [...nodes.values()].filter(node => node.getAttribute('data-usage-age') !== null) : [],
+    createElement: tag => stubNode(tag), createElementNS: (_ns, tag) => stubNode(tag),
+    activeElement: body, hidden: false,
+    ...globals?.document,
+  });
+  const context = {
+    console, Intl, Date, Math, Number, String, Boolean, Array, Object, Map, Set, WeakMap, WeakSet,
+    JSON, RegExp, Error, Promise, URL, URLSearchParams, encodeURIComponent, structuredClone, fetch,
+    performance: { now: () => Date.now() },
+    setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {}, requestAnimationFrame: () => 0,
+    ...timers, Node: FakeNode, document,
+    window: { addEventListener() {}, scrollY: 0, scrollTo() {}, ...globals?.window },
+    location: { href: 'http://127.0.0.1/', pathname: '/' },
+    history: { replaceState() {} },
+    sessionStorage: { getItem: () => fetch ? 'fake-session' : null, setItem() {}, removeItem() {} },
+    ...globals?.extra,
+  };
+  vm.createContext(context);
+  vm.runInContext(script, context);
+  return { byId, document, evaluate: code => vm.runInContext(code, context) };
+}
+
+const nodeText = node => typeof node === 'string' ? node
+  : node?.textContent ?? (node?.children ? node.children.map(nodeText).join(' ').replace(/\s+/g, ' ').trim() : '');
+
+test('provider usage recovery', async t => {
+  const root = isolate(t);
+  const ids = ['work-alpha', 'work-beta'];
+  const accounts = ids.map(id => ({ id, provider: 'claude', home: join(root, id) }));
+  for (const account of accounts) mkdirSync(account.home);
+  const state = (index, value) => writeFileSync(join(accounts[index].home, 'usage-recovery'), value);
+  state(0, '65');
+  state(1, 'unverified');
+  saveConfig({ version: 1, classes: [], accounts });
+  const api = await startUiApi(t);
+  const snapshot = await (await api('config')).json();
+  let now = Date.parse('2026-12-02T18:12:00Z');
+  t.mock.method(Date, 'now', () => now);
+  const { accounts: [verified] } = await (await api('usage?account=work-alpha', 'POST')).json();
+  assert.equal(verified.updatedAt, now);
+  assert.equal(verified.windows[0].remainingPercent, 65);
+  const calls = [];
+  const ui = loadUi({
+    timers: { setTimeout: () => 0, clearTimeout: () => {} },
+    globals: { extra: { snapshot } },
+    fetch: (url, { method }) => {
+      const path = url.slice('/api/'.length);
+      const pending = api(path, method).then(async response => {
+        const report = await response.json();
+        return { ok: response.ok, status: response.status, json: async () => report };
+      });
+      calls.push({ path, method, pending });
+      return pending;
+    },
+  });
+  ui.evaluate('acceptConfig(snapshot); openUsage("", "usage-button")');
+  const panel = ui.byId('panel');
+  const nodes = node => [node, ...(node?.children ?? []).flatMap(nodes)];
+  const card = index => nodes(panel).find(node => node?.attrs?.['aria-labelledby'] === `usage-name-${ids[index]}`);
+  const control = (index, name) => nodes(card(index)).find(node => node?.tag === 'button' && nodeText(node) === name);
+  const time = index => nodes(card(index)).find(node => node?.tag === 'time')?.getAttribute('datetime');
+  const activate = node => { node.focus(); node.dispatch('click'); };
+  const lastRead = async () => {
+    const report = await (await calls.at(-1).pending).json();
+    await new Promise(resolve => setImmediate(resolve));
+    return report.accounts;
+  };
+
+  assert.match(nodeText(panel), /Checking allowance…/);
+  state(0, 'signed-out');
+  now += 60_000;
+  await ui.evaluate('readUsage(true)');
+  const [, unverified] = await lastRead();
+  assert.equal(unverified.recovery, 'extra_usage_unverified');
+  assert.equal(unverified.attemptedAt, now);
+  assert.deepEqual(unverified.windows, []);
+  assert.equal(unverified.updatedAt, undefined);
+
+  now += 60_000;
+  activate(ui.byId('refresh-usage'));
+  const [signedOut, failedAgain] = await lastRead();
+  assert.equal(signedOut.recovery, 'sign_in');
+  assert.equal(signedOut.attemptedAt, now);
+  assert.equal(signedOut.updatedAt, verified.updatedAt);
+  assert.deepEqual(signedOut.windows, verified.windows);
+  assert.equal(failedAgain.attemptedAt, now);
+  assert.deepEqual(failedAgain.windows, []);
+  assert.match(nodeText(card(0)), /Not signed in.*Sign in to read.*Last verified · 2 min ago.*65% left/);
+  assert.equal(time(0), new Date(verified.updatedAt).toISOString());
+  const cachedMeter = nodes(card(0)).find(node => node?.tag === 'progress');
+  assert.match(cachedMeter.className, /cached/);
+  assert.equal(cachedMeter.getAttribute('aria-label'), 'work-alpha 5-hour remaining at last verified reading');
+  assert.match(nodeText(card(1)), /Extra Usage unverified.*Couldn’t verify whether Extra Usage is off.*Claude → Settings → Usage.*No successful read/);
+  assert.doesNotMatch(nodeText(card(1)), /%|Resets|Extra Usage on/);
+  assert.equal(time(1), undefined);
+  assert.ok(control(0, 'View activity →'));
+  assert.ok(control(1, 'View activity →'));
+
+  activate(control(0, 'Sign-in instructions')); // Enter and Space use the native button's click.
+  assert.match(nodeText(ui.document.activeElement), /Sign in from Terminal/);
+  assert.equal(nodes(card(0)).find(node => node?.tag === 'pre').children[0], signedOut.signIn.command);
+  assert.match(signedOut.signIn.command, /^CLAUDE_CONFIG_DIR='[^']+\/work-alpha' claude$/);
+  assert.match(nodeText(card(0)), /enter \/login and choose your subscription/);
+  assert.equal(control(1, 'Sign-in instructions'), undefined);
+  activate(control(0, 'Hide sign-in instructions'));
+  assert.equal(ui.document.activeElement, control(0, 'Sign-in instructions'));
+  activate(control(0, 'Sign-in instructions'));
+  activate(control(0, 'Back to usage'));
+  assert.equal(ui.document.activeElement, control(0, 'Sign-in instructions'));
+
+  const before = calls.length;
+  const betaReads = readFileSync(join(accounts[1].home, 'usage-reads'), 'utf8');
+  state(0, '54');
+  now += 60_000;
+  activate(control(0, 'Check again'));
+  assert.equal(ui.document.activeElement, control(0, 'Checking…'));
+  assert.match(nodeText(card(0)), /65% left/);
+  control(0, 'Checking…').dispatch('click');
+  assert.equal(calls.length, before + 1);
+  assert.deepEqual([calls.at(-1).path, calls.at(-1).method], ['usage?account=work-alpha', 'POST']);
+  const [restored, sibling] = await lastRead();
+  assert.equal(restored.recovery, undefined);
+  assert.equal(restored.attemptedAt, undefined);
+  assert.equal(restored.updatedAt, now);
+  assert.equal(time(0), new Date(now).toISOString());
+  assert.match(nodeText(card(0)), /54% left.*Updated just now/);
+  assert.doesNotMatch(nodeText(card(0)), /Not signed in|Check again|Last verified/);
+  assert.equal(ui.document.activeElement.tag, 'summary');
+  assert.equal(nodeText(ui.document.activeElement), 'Updated just now');
+  assert.equal(nodeText(ui.byId('announcer')), 'work-alpha: usage updated.');
+  assert.deepEqual(sibling, failedAgain);
+  assert.equal(readFileSync(join(accounts[1].home, 'usage-reads'), 'utf8'), betaReads);
+
+  state(1, 'unknown');
+  now += 60_000;
+  activate(control(1, 'Check again'));
+  const [, unknown] = await lastRead();
+  assert.equal(unknown.recovery, 'unknown');
+  assert.equal(time(1), new Date(now).toISOString());
+  assert.match(nodeText(card(1)), /Allowance unavailable.*Couldn’t read the Claude Code allowance.*Last attempted · just now/);
+  assert.doesNotMatch(JSON.stringify(unknown) + nodeText(card(1)), /synthetic-private-usage-marker|Not signed in|Extra Usage/);
+
+  state(1, 'paid');
+  now += 60_000;
+  activate(control(1, 'Check again'));
+  const [, paid] = await lastRead();
+  assert.equal(paid.recovery, 'paid_usage_enabled');
+  assert.deepEqual(paid.windows, []);
+  assert.match(nodeText(card(1)), /Extra Usage on.*Turn off Extra Usage in Claude → Settings → Usage.*Switchboard has blocked this account/);
+  const { accounts: [guarded] } = await (await api('account-check', 'POST', true, {
+    account: ids[1], revision: snapshot.revision,
+  })).json();
+  assert.equal(guarded.overageGuard, 'blocked');
+  assert.equal(guarded.usable, false);
+
+  state(1, '0');
+  now += 60_000;
+  activate(control(1, 'Check again'));
+  const [unchanged, firstSuccess] = await lastRead();
+  assert.deepEqual(unchanged, restored);
+  assert.equal(firstSuccess.recovery, undefined);
+  assert.equal(firstSuccess.updatedAt, now);
+  assert.equal(time(1), new Date(now).toISOString());
+  assert.match(nodeText(card(1)), /Capped.*0% left.*Updated just now/);
+  assert.doesNotMatch(nodeText(card(1)), /Extra Usage on|Check again|No successful read/);
+  for (const account of accounts) assert.equal(existsSync(join(account.home, 'usage-sent-a-turn')), false);
+});
+
+function loadAnalyticsUi() {
+  const { evaluate } = loadUi();
+  const loaded = evaluate('({ selectedAnalytics, analyticsRuns, analyticsTokens, analytics })');
+  return {
+    analytics: loaded.analytics,
+    selectedAnalytics: frame => structuredClone(loaded.selectedAnalytics(frame)),
+    analyticsElapsedLabels: rows => {
+      const [, header, ...runRows] = loaded.analyticsRuns(rows, 0).children;
+      return [nodeText(header.children[3]), ...runRows.map(row => row.children[3].attrs['data-label'])];
+    },
+    analyticsTokensText: (attempts, frame) => nodeText(loaded.analyticsTokens(attempts, frame)),
+    analyticsTokenCells: (attempts, frame) => {
+      const section = loaded.analyticsTokens(attempts, frame);
+      const grid = section.children[1];
+      return grid?.tag === 'div' ? grid.children.map(cell => cell.children.map(nodeText)) : [];
+    },
+  };
+}
+
+const usageMinute = 60_000;
+const usageFixtureTime = Date.parse('2026-07-21T20:00:00Z');
+const usageFixtures = [
+  { id: 'claude-a', provider: 'claude', windows: [
+    { name: 'five_hour', remainingPercent: 65, resetAt: '2026-07-21T23:00:00Z' },
+    { name: 'seven_day', remainingPercent: 28 }, { name: 'seven_day_opus', remainingPercent: 50 },
+  ] },
+  { id: 'claude-b', provider: 'claude', windows: [{ name: 'seven_day', remainingPercent: 60 }] },
+  { id: 'codex-a', provider: 'codex', windows: [{ name: 'codex primary', remainingPercent: 95 }] },
+  { id: 'agy-a', provider: 'agy', poolCapped: true, windows: [
+    { name: 'Claude and GPT models quota', remainingPercent: 0 },
+    { name: 'Gemini models quota', remainingPercent: 100 },
+  ] },
+  { id: 'go-a', provider: 'opencode-go', windows: [
+    { name: 'five_hour', remainingPercent: 70 },
+    { name: 'weekly', remainingPercent: 45 },
+    { name: 'monthly', remainingPercent: 85 },
+  ] },
+];
+
+function usageDialUi(t, fixtures = usageFixtures) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: usageFixtureTime });
+  const calls = [];
+  const accounts = fixtures.map(({ id, provider }) => ({ id, provider, home: '~/' + id }));
+  let response = () => ({ revision: 'r1', accounts: fixtures.map(fixture => ({
+    updatedAt: fixture.windows.length ? Date.now() : undefined, ...fixture,
+  })) });
+  const ui = loadUi({
+    timers: { setInterval },
+    fetch: async (url, { method }) => {
+      let payload;
+      let status = 200;
+      switch (url) {
+        case '/api/config': payload = { revision: 'r1', config: { accounts, classes: [] } }; break;
+        case '/api/doctor': payload = { revision: 'r1', accounts: [] }; break;
+        case '/api/runs':
+        case '/api/templates': payload = []; break;
+        case '/api/cli-versions': payload = { tools: [], checkedAt: new Date().toISOString() }; break;
+        case '/api/usage':
+          calls.push(method);
+          try { payload = await response(); } catch { status = 500; payload = { error: 'Fixture unavailable' }; }
+          break;
+        default: throw new Error('Unexpected request ' + url);
+      }
+      return { ok: status === 200, status, json: async () => payload };
+    },
+  });
+  const { byId, document, evaluate } = ui;
+  const dial = byId('usage-button');
+  const wrap = byId('usage-dial-wrap');
+  const pop = byId('usage-pop');
+  const body = byId('usage-pop-body');
+  const refresh = byId('usage-pop-refresh');
+  const age = byId('usage-pop-age');
+  wrap.append(dial, pop);
+  pop.append(body, refresh, age);
+  evaluate("setupPage = () => el('div'); checkRoutes = () => {};");
+  return {
+    ...ui, calls, dial, wrap, pop, body, refresh, age,
+    rings: () => byId('usage-rings').children,
+    start: () => evaluate('connect()'),
+    response: next => { response = next; },
+    advance: async ms => {
+      t.mock.timers.tick(ms);
+      await new Promise(resolve => setImmediate(resolve));
+    },
+    visible: value => {
+      document.hidden = !value;
+      document.dispatch('visibilitychange');
+    },
+  };
+}
+
+test('usage dial shares the initial GET across the header and Usage view and draws the demo rings', async t => {
+  const ui = usageDialUi(t);
+  await ui.start();
+  assert.deepEqual(ui.calls, ['GET']);
+  assert.equal(ui.dial.getAttribute('aria-label'),
+    'Usage: claude-a 28% left, claude-b 60% left, codex-a 95% left, agy-a pool capped, go-a 45% left');
+  assert.equal(ui.byId('usage-more').textContent, '+1');
+  assert.deepEqual(ui.rings().map(ring => [ring.attrs.class, ring.attrs.r, ring.attrs['stroke-dasharray']]), [
+    ['trk', '15', undefined], ['arc', '15', '28 100'], ['trk', '11.5', undefined], ['arc', '11.5', '60 100'],
+    ['trk', '8', undefined], ['cap', '8', undefined], ['trk', '4.5', undefined], ['arc', '4.5', '45 100'],
+  ]);
+  assert.match(nodeText(ui.body), /claude-a 5-hour 65% Resets 4:00 PM PDT 7-day 28% Reset time unknown 7-day Opus 50%/);
+  assert.match(nodeText(ui.body), /agy-a Pool capped Claude and GPT models quota 0% .*Gemini models quota 100%/);
+  assert.match(nodeText(ui.body), /go-a 5-hour 70% .*Weekly 45% .*Monthly 85%/);
+  ui.dial.dispatch('click');
+  assert.equal(ui.dial.getAttribute('aria-pressed'), 'true');
+  assert.match(nodeText(ui.byId('panel')), /Provider usage/);
+  ui.dial.dispatch('click');
+  assert.equal(ui.dial.getAttribute('aria-pressed'), 'false');
+  assert.equal(ui.document.activeElement, ui.dial);
+  assert.deepEqual(ui.calls, ['GET']);
+});
+
+test('usage dial responds to mouse and keyboard focus and Escape restores focus from Refresh', async t => {
+  const ui = usageDialUi(t);
+  await ui.start();
+  const open = () => ui.pop.classList.contains('open');
+  ui.wrap.dispatch('pointerenter', { pointerType: 'touch' });
+  await ui.advance(250);
+  assert.equal(open(), false);
+  ui.wrap.dispatch('pointerenter', { pointerType: 'mouse' });
+  await ui.advance(249);
+  assert.equal(open(), false);
+  await ui.advance(1);
+  assert.equal(open(), true);
+  ui.wrap.dispatch('pointerleave', { pointerType: 'mouse' });
+  await ui.advance(149);
+  assert.equal(open(), true);
+  await ui.advance(1);
+  assert.equal(open(), false);
+  ui.dial.focusVisible = true;
+  ui.dial.focus();
+  assert.equal(open(), true);
+  ui.refresh.focus();
+  ui.document.dispatch('keydown', { key: 'Escape' });
+  assert.equal(open(), false);
+  assert.equal(ui.pop.inert, true);
+  assert.equal(ui.document.activeElement, ui.dial);
+  await ui.advance(250);
+  assert.equal(open(), false);
+  assert.deepEqual(ui.calls, ['GET']);
+});
+
+test('usage dial polls no more than once per ten visible minutes and catches up once after a hidden interval', async t => {
+  const ui = usageDialUi(t);
+  await ui.start();
+  await ui.advance(10 * usageMinute - 1);
+  assert.deepEqual(ui.calls, ['GET']);
+  await ui.advance(1);
+  assert.deepEqual(ui.calls, ['GET', 'GET']);
+  ui.visible(false);
+  await ui.advance(20 * usageMinute);
+  assert.deepEqual(ui.calls, ['GET', 'GET']);
+  assert.equal(ui.dial.classList.contains('stale'), true);
+  ui.visible(true);
+  await ui.advance(0);
+  assert.deepEqual(ui.calls, ['GET', 'GET', 'GET']);
+  assert.equal(ui.dial.classList.contains('stale'), false);
+  ui.visible(false);
+  ui.visible(true);
+  await ui.advance(0);
+  assert.equal(ui.calls.length, 3);
+});
+
+test('usage Refresh coalesces clicks, retains the oldest values on failure, and updates both views on success', async t => {
+  const fixtures = usageFixtures.map(account => account.id === 'claude-b'
+    ? { ...account, updatedAt: usageFixtureTime - 18 * usageMinute } : account);
+  const ui = usageDialUi(t, fixtures);
+  await ui.start();
+  assert.equal(ui.dial.classList.contains('stale'), true);
+  assert.equal(ui.age.textContent, 'Updated 18 min ago');
+  ui.response(() => { throw new Error('Fixture unavailable'); });
+  ui.refresh.dispatch('click');
+  ui.refresh.dispatch('click');
+  await ui.advance(0);
+  assert.deepEqual(ui.calls, ['GET', 'POST']);
+  assert.equal(ui.dial.classList.contains('failed'), true);
+  assert.equal(ui.rings()[1].attrs['stroke-dasharray'], '28 100');
+  assert.equal(ui.age.textContent, "Couldn't refresh · Updated 18 min ago");
+  ui.dial.dispatch('click');
+  ui.response(() => ({ revision: 'r1', accounts: usageFixtures.map(({ windows, ...account }) => ({
+    ...account, updatedAt: Date.now(), windows: account.id === 'claude-a'
+      ? [{ name: 'five_hour', remainingPercent: 19 }] : windows,
+  })) }));
+  ui.refresh.dispatch('click');
+  await ui.advance(0);
+  assert.deepEqual(ui.calls, ['GET', 'POST', 'POST']);
+  assert.equal(ui.dial.classList.contains('stale'), false);
+  assert.equal(ui.dial.classList.contains('failed'), false);
+  assert.equal(ui.rings()[1].attrs.class, 'arc warn');
+  assert.equal(ui.age.textContent, 'Updated just now');
+  assert.match(nodeText(ui.byId('panel')), /19% left/);
+  const walk = node => node?.children?.flatMap(child => [child, ...walk(child)]) ?? [];
+  walk(ui.byId('panel')).find(node => node.id === 'refresh-usage').dispatch('click');
+  await ui.advance(0);
+  assert.deepEqual(ui.calls, ['GET', 'POST', 'POST', 'POST']);
+});
+
+test('usage dial handles first read, unknown windows, and overflow in saved account order', async t => {
+  const fixtures = [
+    ...usageFixtures,
+    { id: 'codex-b', provider: 'codex', windows: [{ name: 'codex primary', remainingPercent: 20 }, { name: 'codex secondary' }] },
+    { id: 'claude-c', provider: 'claude', unavailable: true, windows: [] },
+  ];
+  const ui = usageDialUi(t, fixtures);
+  const { promise, resolve } = Promise.withResolvers();
+  ui.response(() => promise);
+  const reading = ui.start();
+  await ui.advance(0);
+  assert.equal(ui.dial.getAttribute('aria-busy'), 'true');
+  assert.equal(ui.rings().length, 4);
+  assert.equal(ui.age.textContent, 'Reading usage…');
+  assert.equal(ui.refresh.getAttribute('aria-disabled'), 'true');
+  resolve({ revision: 'r1', accounts: fixtures });
+  await reading;
+  assert.equal(ui.byId('usage-more').textContent, '+3');
+  assert.deepEqual(ui.rings().map(ring => ring.attrs['stroke-dasharray']).filter(Boolean), ['28 100', '45 100', '20 100']);
+  assert.match(ui.dial.getAttribute('aria-label'), /codex-a 95% left.*agy-a pool capped.*go-a 45% left.*claude-c couldn't read/);
+  assert.match(nodeText(ui.body), /Secondary Unknown Reset time unknown claude-c Couldn't read usage/);
+});
+
+test('usage dial with no reporting accounts renders a single empty track and hides Refresh', async t => {
+  const ui = usageDialUi(t, []);
+  await ui.start();
+  assert.equal(ui.dial.getAttribute('aria-label'), 'Usage: no accounts');
+  assert.equal(ui.rings().length, 1);
+  assert.match(nodeText(ui.body), /No accounts yet/);
+  assert.equal(ui.byId('usage-pop-foot').hidden, true);
+});
+
+test('CLI notice polls an accepted update and presents the full failed result with its target version', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const codex = {
+    tool: 'codex', provider: 'codex', method: 'npm', installed: '1.0.0', latest: '1.1.0',
+    behind: true, canUpdate: true, status: 'idle', updateCommand: 'codex update',
+  };
+  const fullOutput = 'fake update error: permission denied\n<detail>more output</detail>';
+  const calls = [];
+  const ui = loadUi({
+    fetch: async (url, { method, body }) => {
+      calls.push([method, url, body && JSON.parse(body)]);
+      if (url === '/api/cli-update') return { ok: true, status: 202, json: async () => ({ tool: 'codex' }) };
+      const failed = {
+        ...codex, status: 'failed', result: { from: '1.0.0', to: '1.0.0', code: 1, output: fullOutput },
+      };
+      return { ok: true, status: 200, json: async () => ({
+        checkedAt: new Date().toISOString(), tools: [calls.length === 1 ? codex : failed],
+      }) };
+    },
+  });
+  const row = () => ui.byId('cli-updates').children[0].children[1].children[0];
+  const clickUpdate = () => row().children.find(node => node.id === 'cli-act-codex').dispatch('click');
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+
+  await ui.evaluate('readCliVersions()');
+  clickUpdate();
+  await flush();
+  assert.equal(row().attrs['aria-busy'], 'true');
+  assert.match(nodeText(row()), /New runs wait Updating…/);
+  t.mock.timers.tick(1999);
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.deepEqual(calls, [
+    ['GET', '/api/cli-versions', undefined],
+    ['POST', '/api/cli-update', { tool: 'codex', confirmActive: false, confirmMajor: false }],
+    ['GET', '/api/cli-versions', undefined],
+  ]);
+  assert.match(nodeText(row()), /1\.0\.0 → 1\.1\.0 Update failed exit 1 Retry/);
+  assert.equal(row().children.at(-1).children[1].textContent, fullOutput);
+  t.mock.timers.tick(2000);
+  assert.equal(calls.length, 3);
+});
+
+test('CLI Update all runs sequentially with mixed results, excludes major rows, and locks row actions mid-batch', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const baseTools = [
+    { tool: 'claude', provider: 'claude', method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, canUpdate: true, status: 'idle', updateCommand: 'claude update' },
+    { tool: 'codex', provider: 'codex', method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, canUpdate: true, status: 'idle', updateCommand: 'codex update' },
+    { tool: 'opencode', provider: 'opencode-go', method: 'brew', installed: '1.0.0', latest: '2.0.0', behind: true, major: true, canUpdate: false, status: 'idle', updateCommand: 'opencode upgrade' },
+    { tool: 'agy', provider: 'agy', method: 'self', installed: '1.0.0', canUpdate: true, status: 'idle', updateCommand: 'agy update', error: 'Self-update failed' },
+  ];
+  let tools = structuredClone(baseTools);
+  const calls = [];
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const ui = loadUi({
+    fetch: async (url, { method, body }) => {
+      const parsed = body && JSON.parse(body);
+      calls.push([method, url, parsed]);
+      if (url === '/api/cli-versions') {
+        return { ok: true, status: 200, json: async () => ({ checkedAt: new Date().toISOString(), tools: structuredClone(tools) }) };
+      }
+      if (url === '/api/cli-update') {
+        if (parsed.tool === 'agy' && !parsed.confirmActive) {
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({
+              activeRuns: [{ run: 'r1', class: 'coding', provider: 'agy', account: 'agy-a', started: new Date().toISOString() }],
+            }),
+          };
+        }
+        tools = tools.map(row => row.tool === parsed.tool ? { ...row, status: 'updating' } : row);
+        return { ok: true, status: 202, json: async () => ({ tool: parsed.tool }) };
+      }
+      throw new Error('Unexpected ' + url);
+    },
+  });
+  const head = () => ui.byId('cli-updates').children[0].children[0];
+  const rows = () => ui.byId('cli-updates').children[0].children[1].children;
+  const row = id => rows().find(node => node.dataset.cliTool === id);
+  const allBtn = () => ui.byId('cli-all');
+
+  await ui.evaluate('readCliVersions()');
+  assert.deepEqual(head().children.map(node => node.id ?? node.tag), ['cli-updates-title', 'span', 'cli-check', 'cli-all']);
+  assert.equal(allBtn().children[0], 'Update all (3)');
+  assert.equal(allBtn().className, 'btn sm pri');
+  assert.equal(allBtn().attrs['aria-label'], 'Update all 3 CLIs');
+  assert.equal(allBtn().attrs.title, 'Updates Claude Code, Codex and Antigravity, one at a time. Skips untested major updates and CLIs with active runs.');
+  assert.equal(
+    row('opencode').children[3].children[0].attrs.title,
+    "Switchboard hasn't been tested with this major version yet, so it won't run this update for you.",
+  );
+  assert.match(nodeText(row('opencode')), /Major Not yet tested with Switchboard\. Update manually when ready: opencode upgrade Copy/);
+
+  allBtn().focus();
+  allBtn().dispatch('click');
+  await flush();
+
+  // Step 1: Claude updating, Codex and Antigravity queued, OpenCode Go untouched, focus stays on #cli-all.
+  assert.equal(ui.document.activeElement.id, 'cli-all');
+  assert.equal(allBtn().children[0], 'Updating 1 of 3…');
+  assert.equal(allBtn().attrs['aria-disabled'], 'true');
+  assert.equal(row('claude').attrs['aria-busy'], 'true');
+  assert.match(nodeText(row('codex')), /Queued/);
+  assert.equal(ui.byId('cli-act-codex'), null);
+  assert.ok(ui.byId('cli-x-codex'));
+  assert.match(nodeText(row('agy')), /Queued/);
+  assert.equal(ui.byId('cli-act-agy'), null);
+  assert.equal(ui.byId('cli-act-opencode').children[0], 'Copy');
+  assert.deepEqual(calls.filter(([, url]) => url === '/api/cli-update').map(([,, b]) => b.tool), ['claude']);
+
+  // Finish Claude -> Codex POSTs only after Claude's GET reports done.
+  tools = tools.map(r => r.tool === 'claude' ? {
+    ...r, installed: '1.1.0', behind: false, canUpdate: false, status: 'done',
+    result: { from: '1.0.0', to: '1.1.0', code: 0, output: 'Updated', finishedAt: '2026-12-01T00:00:01Z' },
+  } : r);
+  t.mock.timers.tick(2000);
+  await flush();
+  await flush();
+  assert.equal(allBtn().children[0], 'Updating 2 of 3…');
+  assert.match(nodeText(row('claude')), /1\.0\.0 → 1\.1\.0 Updated/);
+  assert.equal(row('codex').attrs['aria-busy'], 'true');
+  assert.deepEqual(calls.filter(([, url]) => url === '/api/cli-update').map(([,, b]) => b.tool), ['claude', 'codex']);
+
+  // Fail Codex -> Antigravity POSTs and gets 409 activeRuns -> skipped, Retry on Codex is locked while batch runs.
+  tools = tools.map(r => r.tool === 'codex' ? {
+    ...r, status: 'failed',
+    result: { from: '1.0.0', to: '1.0.0', code: 1, output: 'fake update error', finishedAt: '2026-12-01T00:00:02Z' },
+  } : r);
+  t.mock.timers.tick(2000);
+  await flush();
+  await flush();
+
+  // After Antigravity 409, batch ends with summary toast + announcer, focus stays on Update all (2).
+  assert.equal(allBtn().children[0], 'Update all (2)');
+  assert.equal(allBtn().attrs['aria-disabled'], undefined);
+  assert.equal(ui.document.activeElement.id, 'cli-all');
+  assert.match(nodeText(row('codex')), /1\.0\.0 → 1\.1\.0 Update failed exit 1 Retry/);
+  assert.match(nodeText(row('agy')), /1\.0\.0 Skipped 1 active run Update/);
+  assert.equal(ui.byId('dialog').open, undefined);
+  assert.equal(ui.byId('toast').hidden, false);
+  assert.equal(nodeText(ui.byId('toast')), '1 updated · 1 failed · 1 skipped · 1 left for manual update');
+  assert.equal(ui.byId('announcer').textContent, '1 updated · 1 failed · 1 skipped · 1 left for manual update');
+  assert.equal(calls.some(([, url, b]) => url === '/api/cli-update' && b.tool === 'opencode'), false);
+
+  // Clicking Update on Skipped Antigravity after batch opens confirm dialog.
+  ui.byId('cli-act-agy').dispatch('click');
+  await flush();
+  assert.equal(ui.byId('dialog').open, true);
+  assert.match(nodeText(ui.byId('dialog')), /Update Antigravity anyway\?/);
+});
+
+test('CLI batch locks row Retry/Update mid-batch, excludes dismissed rows, and supports tested majors via canUpdate', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let tools = [
+    { tool: 'codex', provider: 'codex', method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, canUpdate: true, status: 'idle', updateCommand: 'codex update' },
+    { tool: 'claude', provider: 'claude', method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, canUpdate: true, status: 'idle', updateCommand: 'claude update' },
+    { tool: 'opencode', provider: 'opencode-go', method: 'brew', installed: '1.19.6', latest: '2.4.3', behind: true, major: true, tested: true, canUpdate: true, status: 'idle', updateCommand: 'opencode upgrade --major' },
+    { tool: 'agy', provider: 'agy', method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, canUpdate: true, dismissed: true, status: 'idle', updateCommand: 'agy update' },
+  ];
+  const posts = [];
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const ui = loadUi({
+    fetch: async (url, { body }) => {
+      const parsed = body && JSON.parse(body);
+      if (url === '/api/cli-versions') {
+        return { ok: true, status: 200, json: async () => ({ checkedAt: new Date().toISOString(), tools: structuredClone(tools) }) };
+      }
+      if (url === '/api/cli-dismiss') {
+        tools = tools.map(r => r.tool === parsed.tool ? { ...r, dismissed: true } : r);
+        return { ok: true, status: 200, json: async () => ({ dismissed: true }) };
+      }
+      if (url === '/api/cli-update') {
+        posts.push(parsed.tool);
+        if (parsed.tool === 'claude') {
+          tools = tools.map(r => r.tool === 'claude' ? { ...r, status: 'updating' } : r);
+          return { ok: true, status: 202, json: async () => ({ tool: 'claude' }) };
+        }
+        return { ok: false, status: 400, json: async () => ({ error: 'Mirror temporarily unavailable.' }) };
+      }
+      throw new Error('Unexpected ' + url);
+    },
+  });
+
+  await ui.evaluate('readCliVersions()');
+  // Dismissed agy is excluded; tested major opencode (canUpdate: true) is included.
+  assert.equal(ui.byId('cli-all').children[0], 'Update all (3)');
+  assert.equal(ui.byId('cli-all').attrs.title, 'Updates Codex, Claude Code and OpenCode Go, one at a time. Skips untested major updates and CLIs with active runs.');
+
+  ui.byId('cli-all').focus();
+  ui.byId('cli-all').dispatch('click');
+  assert.match(nodeText(ui.byId('dialog')), /Update all 3 CLIs\?.*Includes a major update: OpenCode Go 1\.19\.6 → 2\.4\.3\./);
+  assert.deepEqual(posts, []);
+  ui.byId('dialog').children[0].children.at(-1).children.at(-1).dispatch('click');
+  await flush();
+
+  // Codex got a 400 POST error -> post-failed with no output box; Claude is updating; OpenCode is queued.
+  assert.deepEqual(posts, ['codex', 'claude']);
+  const codexRow = ui.byId('cli-updates').children[0].children[1].children.find(n => n.dataset.cliTool === 'codex');
+  assert.match(nodeText(codexRow), /Update failed Mirror temporarily unavailable\. Retry/);
+  assert.equal(codexRow.children.at(-1).tag, 'button');
+  // Retry on Codex is locked while batch runs, and clicking it sends no POST.
+  const retry = ui.byId('cli-act-codex');
+  assert.equal(retry.attrs['aria-disabled'], 'true');
+  assert.equal(retry.attrs.title, 'Wait for Update all to finish.');
+  retry.dispatch('click');
+  await flush();
+  assert.deepEqual(posts, ['codex', 'claude']);
+
+  // Dismiss queued OpenCode Go mid-batch -> toast shows, total drops from 3 to 2, OpenCode is never POSTed.
+  ui.byId('cli-x-opencode').dispatch('click');
+  await flush();
+  assert.equal(ui.byId('cli-all').children[0], 'Updating 2 of 2…');
+  assert.equal(nodeText(ui.byId('toast')), 'Hidden until the next OpenCode Go release.');
+
+  // Finish Claude as already up to date (from === to) -> per-row toast suppressed, end toast counts 1 up to date · 1 failed, focus moves to #cli-check when #cli-all disappears? (codex is post-failed so Update all (1) stays; let's verify!).
+  tools = tools.map(r => r.tool === 'claude' ? {
+    ...r, installed: '1.0.0', behind: false, canUpdate: false, status: 'done',
+    result: { from: '1.0.0', to: '1.0.0', code: 0, output: 'Already up to date', finishedAt: '2026-12-01T00:00:02Z' },
+  } : r);
+  t.mock.timers.tick(2000);
+  await flush();
+  await flush();
+  assert.deepEqual(posts, ['codex', 'claude']);
+  assert.equal(nodeText(ui.byId('toast')), '1 up to date · 1 failed');
+  assert.equal(ui.byId('cli-all').children[0], 'Update all (1)');
+  assert.equal(ui.byId('cli-act-codex').attrs['aria-disabled'], undefined);
+});
+
+test('tested OpenCode major asks for explicit confirmation for a row and for Update all', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const opencode = { tool: 'opencode', provider: 'opencode-go', method: 'brew', installed: '1.19.6', latest: '2.4.3',
+    behind: true, major: true, tested: true, canUpdate: true, status: 'idle', updateCommand: 'opencode upgrade --major' };
+  const claude = { tool: 'claude', provider: 'claude', method: 'npm', installed: '1.0.0', latest: '2.0.0',
+    behind: true, major: true, tested: false, canUpdate: false, status: 'idle', updateCommand: 'claude update' };
+  const posts = [];
+  const ui = loadUi({
+    fetch: async (url, { body }) => {
+      if (url === '/api/cli-versions') return { ok: true, status: 200, json: async () => ({ tools: [opencode, claude] }) };
+      const parsed = JSON.parse(body);
+      posts.push(parsed);
+      if (posts.length <= 2) {
+        return { ok: false, status: 409, json: async () => ({ activeRuns: [{ class: 'coding', started: '2026-12-01T00:00:00Z' }] }) };
+      }
+      return { ok: false, status: 400, json: async () => ({ error: 'Fixture update failure' }) };
+    },
+  });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const dialog = () => ui.byId('dialog');
+  const buttons = () => dialog().children[0].children.at(-1).children;
+  await ui.evaluate('readCliVersions()');
+  const row = ui.byId('cli-act-opencode').parent;
+  assert.match(nodeText(row), /Major Tested with Switchboard Update/);
+  assert.equal(ui.byId('cli-act-claude').children[0], 'Copy');
+  assert.equal(ui.byId('cli-all').children[0], 'Update all (1)');
+  ui.byId('cli-act-opencode').dispatch('click');
+  assert.match(nodeText(dialog()), /Update OpenCode Go to 2\.4\.3\?.*1\.19\.6 → 2\.4\.3.*OpenCode Go 2\.x/);
+  assert.equal(ui.document.activeElement, buttons()[0]);
+  buttons()[0].dispatch('click');
+  assert.deepEqual(posts, []);
+  ui.byId('cli-act-opencode').dispatch('click');
+  buttons()[1].dispatch('click');
+  await flush();
+  assert.match(nodeText(dialog()), /Update OpenCode Go anyway\?/);
+  buttons()[1].dispatch('click');
+  await flush();
+  buttons()[0].dispatch('click');
+  ui.byId('cli-all').dispatch('click');
+  assert.match(nodeText(dialog()), /Update all 1 CLI\?.*Includes a major update: OpenCode Go 1\.19\.6 → 2\.4\.3/);
+  assert.equal(posts.length, 2);
+  buttons()[1].dispatch('click');
+  await flush();
+  assert.deepEqual(posts, [false, true, false].map(confirmActive => ({ tool: 'opencode', confirmActive, confirmMajor: true })));
+});
+
+test('CLI Update all hides when no eligible rows exist, blocks during single update, and moves focus to Check on finish', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let tools = [
+    { tool: 'opencode', provider: 'opencode-go', method: 'brew', installed: '1.0.0', latest: '2.0.0', behind: true, major: true, canUpdate: false, status: 'idle', updateCommand: 'opencode upgrade' },
+    { tool: 'agy', provider: 'agy', method: 'self', installed: '1.0.0', canUpdate: false, status: 'idle', updateCommand: 'agy update', error: 'Lookup failed' },
+  ];
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const ui = loadUi({
+    fetch: async (url, { body }) => {
+      const parsed = body && JSON.parse(body);
+      if (url === '/api/cli-versions') {
+        return { ok: true, status: 200, json: async () => ({ checkedAt: new Date().toISOString(), tools: structuredClone(tools) }) };
+      }
+      if (url === '/api/cli-update') {
+        tools = tools.map(r => r.tool === parsed.tool ? { ...r, status: 'updating' } : r);
+        return { ok: true, status: 202, json: async () => ({ tool: parsed.tool }) };
+      }
+      throw new Error('Unexpected ' + url);
+    },
+  });
+
+  await ui.evaluate('readCliVersions()');
+  assert.equal(ui.byId('cli-all'), null);
+
+  // Add one updating row and one eligible row -> Update all is Blocked.
+  tools = [
+    { tool: 'claude', provider: 'claude', method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, canUpdate: true, status: 'updating', updateCommand: 'claude update' },
+    { tool: 'codex', provider: 'codex', method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, canUpdate: true, status: 'idle', updateCommand: 'codex update' },
+  ];
+  await ui.evaluate('readCliVersions(true)');
+  assert.equal(ui.byId('cli-all').attrs['aria-disabled'], 'true');
+  assert.equal(ui.byId('cli-all').attrs.title, 'Wait for the Claude Code update to finish.');
+
+  // When only Codex remains and finishes via Update all, #cli-all disappears and focus moves to #cli-check.
+  tools = [
+    { tool: 'codex', provider: 'codex', method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, canUpdate: true, status: 'idle', updateCommand: 'codex update' },
+  ];
+  await ui.evaluate('readCliVersions(true)');
+  ui.byId('cli-all').focus();
+  ui.byId('cli-all').dispatch('click');
+  await flush();
+  tools = [{
+    ...tools[0], installed: '1.1.0', behind: false, canUpdate: false, status: 'done',
+    result: { from: '1.0.0', to: '1.1.0', code: 0, output: 'Updated', finishedAt: '2026-12-01T00:00:03Z' },
+  }];
+  t.mock.timers.tick(2000);
+  await flush();
+  await flush();
+  assert.equal(ui.byId('cli-all'), null);
+  assert.equal(ui.document.activeElement.id, 'cli-check');
+});
+
+test('CLI Update all handles 409 already-updating and stops immediately on 401 expiry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let tools = [
+    { tool: 'claude', provider: 'claude', method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, canUpdate: true, status: 'idle', updateCommand: 'claude update' },
+    { tool: 'codex', provider: 'codex', method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, canUpdate: true, status: 'idle', updateCommand: 'codex update' },
+    { tool: 'agy', provider: 'agy', method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, canUpdate: true, status: 'idle', updateCommand: 'agy update' },
+  ];
+  const posts = [];
+  let expireNextPoll = false;
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const ui = loadUi({
+    fetch: async (url, { body }) => {
+      const parsed = body && JSON.parse(body);
+      if (url === '/api/cli-versions') {
+        if (expireNextPoll) return { ok: false, status: 401, json: async () => ({ error: 'This link has expired' }) };
+        return { ok: true, status: 200, json: async () => ({ checkedAt: new Date().toISOString(), tools: structuredClone(tools) }) };
+      }
+      if (url === '/api/cli-update') {
+        posts.push(parsed.tool);
+        if (parsed.tool === 'claude') return { ok: false, status: 409, json: async () => ({ error: 'A CLI update is already running for this provider' }) };
+        tools = tools.map(r => r.tool === parsed.tool ? { ...r, status: 'updating' } : r);
+        return { ok: true, status: 202, json: async () => ({ tool: parsed.tool }) };
+      }
+      throw new Error('Unexpected ' + url);
+    },
+  });
+
+  await ui.evaluate('readCliVersions()');
+  ui.byId('cli-all').dispatch('click');
+  await flush();
+  const claudeRow = ui.byId('cli-updates').children[0].children[1].children[0];
+  assert.match(nodeText(claudeRow), /Skipped Update already running Update/);
+  assert.equal(ui.byId('cli-act-claude').attrs['aria-disabled'], 'true');
+  assert.equal(ui.byId('cli-act-claude').attrs.title, 'Wait for Update all to finish.');
+  assert.deepEqual(posts, ['claude', 'codex']);
+
+  // Expire on poll while Codex is updating -> batch stops without posting Antigravity or showing end toast.
+  expireNextPoll = true;
+  t.mock.timers.tick(2000);
+  await flush();
+  await flush();
+  assert.deepEqual(posts, ['claude', 'codex']);
+  assert.equal(ui.byId('cli-updates').children.length, 0);
+  assert.equal(ui.byId('toast').children.length, 0);
+  assert.notEqual(ui.byId('toast').hidden, false);
+});
+
+test('CLI Update all blocks immediately while a single-row update POST is still in flight', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise(done => { resolve = done; });
+    return { promise, resolve };
+  };
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+
+  // Part 1: 3 eligible rows + 1 major; hold Codex POST until 202 resolves.
+  let tools = [
+    { tool: 'claude', provider: 'claude', method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, canUpdate: true, status: 'idle', updateCommand: 'claude update' },
+    { tool: 'codex', provider: 'codex', method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, canUpdate: true, status: 'idle', updateCommand: 'codex update' },
+    { tool: 'opencode', provider: 'opencode-go', method: 'brew', installed: '1.0.0', latest: '2.0.0', behind: true, major: true, canUpdate: false, status: 'idle', updateCommand: 'opencode upgrade' },
+    { tool: 'agy', provider: 'agy', method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, canUpdate: true, status: 'idle', updateCommand: 'agy update' },
+  ];
+  let posts = [];
+  let heldPost;
+  const ui = loadUi({
+    fetch: async (url, { body }) => {
+      const parsed = body && JSON.parse(body);
+      if (url === '/api/cli-versions') {
+        return { ok: true, status: 200, json: async () => ({ checkedAt: new Date().toISOString(), tools: structuredClone(tools) }) };
+      }
+      if (url === '/api/cli-update') {
+        posts.push(parsed.tool);
+        const wait = deferred();
+        heldPost = wait;
+        const response = await wait.promise;
+        if (response.status === 202) {
+          tools = tools.map(r => r.tool === parsed.tool ? { ...r, status: 'updating' } : r);
+          return { ok: true, status: 202, json: async () => ({ tool: parsed.tool }) };
+        }
+        return { ok: false, status: response.status, json: async () => response.data };
+      }
+      throw new Error('Unexpected ' + url);
+    },
+  });
+
+  await ui.evaluate('readCliVersions()');
+  assert.equal(ui.byId('cli-all').children[0], 'Update all (3)');
+  assert.equal(ui.byId('cli-all').attrs['aria-disabled'], undefined);
+
+  ui.byId('cli-act-codex').dispatch('click');
+  await flush();
+
+  // While Codex POST is held: Update all is immediately blocked, count excludes Codex, and Check preserves the lock.
+  assert.equal(ui.byId('cli-all').children[0], 'Update all (2)');
+  assert.equal(ui.byId('cli-all').attrs['aria-disabled'], 'true');
+  assert.equal(ui.byId('cli-all').attrs['aria-label'], 'Update all 2 CLIs');
+  assert.equal(ui.byId('cli-all').attrs.title, 'Wait for the Codex update to finish.');
+
+  ui.byId('cli-all').dispatch('click');
+  await ui.evaluate('updateAllClis()');
+  await flush();
+  assert.deepEqual(posts, ['codex']);
+
+  await ui.evaluate('readCliVersions(true)');
+  assert.equal(ui.byId('cli-all').children[0], 'Update all (2)');
+  assert.equal(ui.byId('cli-all').attrs['aria-disabled'], 'true');
+  assert.equal(ui.byId('cli-all').attrs.title, 'Wait for the Codex update to finish.');
+
+  // Resolving 202 transitions Codex row to updating and keeps Update all blocked.
+  heldPost.resolve({ status: 202 });
+  await flush();
+  const codexRow = ui.byId('cli-updates').children[0].children[1].children.find(n => n.dataset.cliTool === 'codex');
+  assert.equal(codexRow.attrs['aria-busy'], 'true');
+  assert.equal(ui.byId('cli-all').children[0], 'Update all (2)');
+  assert.equal(ui.byId('cli-all').attrs['aria-disabled'], 'true');
+  assert.equal(ui.byId('cli-all').attrs.title, 'Wait for the Codex update to finish.');
+  assert.deepEqual(posts, ['codex']);
+
+  // Part 2: Held single update returning 409 activeRuns restores Update all and opens the confirm dialog.
+  tools = [
+    { tool: 'claude', provider: 'claude', method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, canUpdate: true, status: 'idle', updateCommand: 'claude update' },
+    { tool: 'agy', provider: 'agy', method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, canUpdate: true, status: 'idle', updateCommand: 'agy update' },
+  ];
+  await ui.evaluate('readCliVersions(true)');
+  assert.equal(ui.byId('cli-all').children[0], 'Update all (2)');
+  assert.equal(ui.byId('cli-all').attrs['aria-disabled'], undefined);
+
+  ui.byId('cli-act-agy').dispatch('click');
+  await flush();
+  assert.equal(ui.byId('cli-all').children[0], 'Update all (1)');
+  assert.equal(ui.byId('cli-all').attrs['aria-disabled'], 'true');
+  assert.equal(ui.byId('cli-all').attrs.title, 'Wait for the Antigravity update to finish.');
+
+  heldPost.resolve({
+    status: 409,
+    data: { activeRuns: [{ run: 'r1', class: 'coding', provider: 'agy', account: 'agy-a', started: new Date().toISOString() }] },
+  });
+  await flush();
+  assert.equal(ui.byId('cli-all').children[0], 'Update all (2)');
+  assert.equal(ui.byId('cli-all').attrs['aria-disabled'], undefined);
+  assert.equal(ui.byId('dialog').open, true);
+  assert.match(nodeText(ui.byId('dialog')), /Update Antigravity anyway\?/);
+  ui.byId('dialog').close();
+
+  // Part 3: Sole eligible row hides Update all while held and restores it on 400 error.
+  tools = [
+    { tool: 'codex', provider: 'codex', method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, canUpdate: true, status: 'idle', updateCommand: 'codex update' },
+  ];
+  await ui.evaluate('readCliVersions(true)');
+  assert.equal(ui.byId('cli-all').children[0], 'Update all (1)');
+
+  ui.byId('cli-act-codex').dispatch('click');
+  await flush();
+  assert.equal(ui.byId('cli-all'), null);
+
+  heldPost.resolve({ status: 400, data: { error: 'Temporary failure' } });
+  await flush();
+  assert.equal(ui.byId('cli-all').children[0], 'Update all (1)');
+  assert.equal(ui.byId('cli-all').attrs['aria-disabled'], undefined);
+});
+
+test('Analytics records provider switch when preflight outage skips primary and fallback completes', async t => {
+  const root = isolate(t);
+  const agyHome = join(root, 'preflight-outage');
+  const claudeHome = join(root, 'ok');
+  mkdirSync(agyHome);
+  mkdirSync(claudeHome);
+  saveConfig({
+    version: 1,
+    accounts: [
+      { id: 'agy', provider: 'agy', home: agyHome, riskAccepted: true, bin: fileURLToPath(new URL('./fake-cli/agy', import.meta.url)) },
+      { id: 'claude', provider: 'claude', home: claudeHome, bin: fileURLToPath(new URL('./fake-cli/claude', import.meta.url)) },
+    ],
+    classes: [{
+      name: 'coding',
+      routes: [
+        { account: 'agy', model: 'gemini-test', effort: null },
+        { account: 'claude', model: 'haiku', effort: 'low' },
+      ],
+    }],
+  });
+
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+  const result = spawnSync(process.execPath, [cli, 'run', 'coding', '--', 'Synthetic preflight outage fallback'], {
+    cwd: root, encoding: 'utf8', timeout: 10_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+
+  const [run] = readRuns(1);
+  assert.equal(run.outcome, 'ok');
+  assert.deepEqual(run.attempts.map(a => ({ provider: a.provider, phase: a.phase, outcome: a.outcome, reason: a.reason })), [
+    { provider: 'agy', phase: 'preflight', outcome: 'skipped', reason: 'UNAVAILABLE' },
+    { provider: 'claude', phase: undefined, outcome: 'ok', reason: 'completed' },
+  ]);
+
+  const timeline = readTimeline(run.run);
+  const failover = timeline.find(event => event.type === 'failover');
+  assert.equal(failover?.outcome, 'skipped');
+  assert.equal(failover?.reason, 'UNAVAILABLE');
+
+  const api = await startUiApi(t);
+  const frame = await (await api('analytics?period=today')).json();
+  const { selectedAnalytics, analytics } = loadAnalyticsUi();
+
+  analytics.provider = '';
+  const overview = selectedAnalytics(frame);
+  assert.equal(overview.rows.length, 1);
+  assert.equal(overview.rows[0].attempts.length, 1);
+  assert.equal(overview.events.filter(event => event.kind === 'cap').length, 0);
+  assert.deepEqual(overview.events.map(({ kind, label, boundary }) => ({ kind, label, boundary })), [
+    { kind: 'switch', label: 'Antigravity → Claude Code', boundary: 'attempt_start' },
+  ]);
+
+  analytics.provider = 'agy';
+  const agyView = selectedAnalytics(frame);
+  assert.equal(agyView.rows.length, 0);
+  assert.deepEqual(agyView.events.map(({ kind, label }) => ({ kind, label })), [
+    { kind: 'switch', label: 'Antigravity → Claude Code' },
+  ]);
+
+  analytics.provider = 'claude';
+  const claudeView = selectedAnalytics(frame);
+  assert.equal(claudeView.rows.length, 1);
+  assert.equal(claudeView.rows[0].attempts.length, 1);
+  assert.deepEqual(claudeView.events.map(({ kind, label }) => ({ kind, label })), [
+    { kind: 'switch', label: 'Antigravity → Claude Code' },
+  ]);
+});
+
+test('Analytics reports token categories and coverage across providers, capped attempts, and retained timelines', async t => {
+  const root = isolate(t);
+  const agyHome = join(root, 'agy', 'usage-final');
+  const goHome = join(root, 'go', 'usage');
+  const claudeCappedHome = join(root, 'claude-capped', 'usage-capped');
+  const claudeOkHome = join(root, 'claude-ok', 'ok');
+  for (const dir of [agyHome, goHome, claudeCappedHome, claudeOkHome]) mkdirSync(dir, { recursive: true });
+  mkdirSync(join(goHome, 'data', 'opencode'), { recursive: true });
+  writeFileSync(
+    join(goHome, 'data', 'opencode', 'auth.json'),
+    JSON.stringify({ 'opencode-go': { type: 'api', key: 'oc_sk_ui_analytics_000001' } }),
+    { mode: 0o600 },
+  );
+  saveConfig({
+    version: 1,
+    accounts: [
+      { id: 'agy-final', provider: 'agy', home: agyHome, riskAccepted: true, bin: fileURLToPath(new URL('./fake-cli/agy', import.meta.url)) },
+      { id: 'go-usage', provider: 'opencode-go', home: goHome, overageOffConfirmed: true, bin: fileURLToPath(new URL('./fake-cli/opencode', import.meta.url)) },
+      { id: 'claude-capped', provider: 'claude', home: claudeCappedHome, bin: fileURLToPath(new URL('./fake-cli/claude', import.meta.url)) },
+      { id: 'claude-ok', provider: 'claude', home: claudeOkHome, bin: fileURLToPath(new URL('./fake-cli/claude', import.meta.url)) },
+    ],
+    classes: [
+      { name: 'agy-run', routes: [{ account: 'agy-final', model: 'gemini-test', effort: null }] },
+      { name: 'go-run', routes: [{ account: 'go-usage', model: 'opencode-go/deepseek-v4.1-flash', effort: 'max' }] },
+      {
+        name: 'claude-run',
+        routes: [
+          { account: 'claude-capped', model: 'haiku', effort: 'low' },
+          { account: 'claude-ok', model: 'haiku', effort: 'low' },
+        ],
+      },
+    ],
+  });
+
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+  for (const cls of ['agy-run', 'go-run', 'claude-run']) {
+    const result = spawnSync(process.execPath, ['--import', goUsageStub, cli, 'run', cls, '--', 'fixture prompt'], {
+      cwd: root, encoding: 'utf8', timeout: 10_000,
+    });
+    assert.equal(result.status, 0, `${cls}: ${result.stderr}`);
+  }
+
+  const expectedTokens = frame => frame.runs.flatMap(run => run.attempts.map(attempt => ({
+    class: run.class, account: attempt.account, outcome: attempt.outcome, tokens: attempt.tokens,
+  })));
+  const assertAllAndClaude = frame => {
+    assert.equal(frame.runs.length, 3);
+    const actual = expectedTokens(frame);
+    const byAccount = Object.fromEntries(actual.map(item => [item.account, item]));
+    assert.deepEqual(byAccount['agy-final'].tokens, { input: 30, output: 9, cacheRead: 0 });
+    assert.deepEqual(byAccount['go-usage'].tokens, { input: 14, output: 11, cacheRead: 2 });
+    assert.equal(byAccount['claude-capped'].outcome, 'cap');
+    assert.deepEqual(byAccount['claude-capped'].tokens, { input: 15, output: 12, cacheRead: 90 });
+    assert.equal(byAccount['claude-ok'].outcome, 'ok');
+    assert.equal(byAccount['claude-ok'].tokens, undefined);
+
+    const { selectedAnalytics, analyticsTokensText, analyticsTokenCells, analytics } = loadAnalyticsUi();
+    analytics.provider = '';
+    const overview = selectedAnalytics(frame);
+    const allAttempts = overview.rows.flatMap(row => row.attempts);
+    assert.equal(allAttempts.length, 4);
+    assert.match(analyticsTokensText(allAttempts, frame), /Reported tokens 3 of 4 attempts/);
+    assert.deepEqual(analyticsTokenCells(allAttempts, frame), [
+      ['Input', '59', '3 of 4 attempts'],
+      ['Output', '32', '3 of 4 attempts'],
+      ['Cache reads', '92', '3 of 4 attempts'],
+      ['Cache writes', 'Not reported', '0 of 4 attempts'],
+    ]);
+
+    analytics.provider = 'claude';
+    const claudeView = selectedAnalytics(frame);
+    const claudeAttempts = claudeView.rows.flatMap(row => row.attempts);
+    assert.equal(claudeAttempts.length, 2);
+    assert.match(analyticsTokensText(claudeAttempts, frame), /Reported tokens 1 of 2 attempts/);
+    assert.deepEqual(analyticsTokenCells(claudeAttempts, frame), [
+      ['Input', '15', '1 of 2 attempts'],
+      ['Output', '12', '1 of 2 attempts'],
+      ['Cache reads', '90', '1 of 2 attempts'],
+      ['Cache writes', 'Not reported', '0 of 2 attempts'],
+    ]);
+  };
+
+  const api = await startUiApi(t);
+  assertAllAndClaude(await (await api('analytics?period=today')).json());
+
+  // Runs recorded before attempt.tokens was populated still recover tokens from retained timeline usage events.
+  const runsPath = statePath('runs.jsonl');
+  const originalRuns = readFileSync(runsPath, 'utf8');
+  const legacyRuns = originalRuns.trim().split('\n').map(line => {
+    const run = JSON.parse(line);
+    return JSON.stringify({
+      ...run,
+      attempts: run.attempts.map(({ tokens: _tokens, ...attempt }) => attempt),
+    });
+  }).join('\n') + '\n';
+  writeFileSync(runsPath, legacyRuns, { mode: 0o600 });
+  assertAllAndClaude(await (await api('analytics?period=today')).json());
+
+  // Runs whose timelines have expired still retain tokens from runs.jsonl.
+  writeFileSync(runsPath, originalRuns, { mode: 0o600 });
+  rmSync(statePath('timelines'), { recursive: true, force: true });
+  assertAllAndClaude(await (await api('analytics?period=today')).json());
+});
+
+test('Analytics switch attribution handles skipped intermediate, same-provider, and multiple leading skips', () => {
+  const { selectedAnalytics, analytics } = loadAnalyticsUi();
+  analytics.provider = '';
+  analytics.capRun = undefined;
+  const now = Date.now();
+  const iso = minutes => new Date(now + minutes * 60_000).toISOString();
+  const makeFrame = runs => ({ start: now - 3600_000, end: now + 60_000, runs });
+  const ok = (provider, account, start = -10, end = -5) => ({
+    provider, account, model: 'm', outcome: 'ok', effort: null, started: iso(start), ended: iso(end),
+  });
+  const skipped = (provider, account, reason = 'UNAVAILABLE') => ({
+    provider, account, model: 'm', outcome: 'skipped', phase: 'preflight', effort: null, reason,
+  });
+  const capped = (provider, account, start = -15, end = -10) => ({
+    provider, account, model: 'm', outcome: 'cap', effort: null, started: iso(start), ended: iso(end),
+  });
+
+  const midSkip = selectedAnalytics(makeFrame([{
+    run: 'r_mid', class: 'coding', platform: 'cli', started: iso(-15), ended: iso(-5), outcome: 'ok',
+    attempts: [capped('claude', 'c1'), skipped('agy', 'a1'), ok('codex', 'x1')],
+  }]));
+  assert.deepEqual(midSkip.events.filter(e => e.kind === 'switch').map(e => e.label), ['Claude Code → Codex']);
+
+  const sameProviderAfterSkip = selectedAnalytics(makeFrame([{
+    run: 'r_same_after_skip', class: 'coding', platform: 'cli', started: iso(-15), ended: iso(-5), outcome: 'ok',
+    attempts: [capped('claude', 'c1'), skipped('agy', 'a1'), ok('claude', 'c2')],
+  }]));
+  assert.deepEqual(sameProviderAfterSkip.events.filter(e => e.kind === 'switch'), []);
+
+  const sameProviderPreflight = selectedAnalytics(makeFrame([{
+    run: 'r_same_preflight', class: 'coding', platform: 'cli', started: iso(-15), ended: iso(-5), outcome: 'ok',
+    attempts: [skipped('agy', 'a1'), ok('agy', 'a2')],
+  }]));
+  assert.deepEqual(sameProviderPreflight.events.filter(e => e.kind === 'switch'), []);
+
+  const multiLeadingSkip = selectedAnalytics(makeFrame([{
+    run: 'r_multi_lead', class: 'coding', platform: 'cli', started: iso(-15), ended: iso(-5), outcome: 'ok',
+    attempts: [skipped('agy', 'a1'), skipped('agy', 'a2'), ok('claude', 'c1')],
+  }]));
+  assert.deepEqual(multiLeadingSkip.events.filter(e => e.kind === 'switch').map(e => e.label), ['Antigravity → Claude Code']);
+});
+
+function analyticsTotals(ui, frame) {
+  const { rows, events } = ui.selectedAnalytics(frame);
+  const attempts = rows.flatMap(row => row.attempts);
+  const totals = {
+    runs: rows.length, attempts: attempts.length,
+    minutes: rows.reduce((sum, row) => sum + (row.elapsed ?? 0), 0) / 60_000,
+    caps: events.filter(event => event.kind === 'cap').length,
+    switches: events.filter(event => event.kind === 'switch').length,
+  };
+  for (const label of ['Input', 'Output', 'Cache reads', 'Cache writes']) totals[label] = totals[label + ' attempts'] = 0;
+  for (const [label, value, coverage] of ui.analyticsTokenCells(attempts, frame)) {
+    totals[label] = value === 'Not reported' ? 0 : Number(value.replace(/,/g, ''));
+    totals[label + ' attempts'] = Number(coverage.split(' ')[0]);
+  }
+  return totals;
+}
+
+test('Analytics days add up to their week for every total, across Pacific midnight and both DST changes', t => {
+  isolate(t);
+  const ui = loadAnalyticsUi();
+  const at = (provider, started, ended, outcome, tokens) => ({
+    provider, account: provider, model: 'm', effort: null, outcome, ...(started && { started, ended }), tokens,
+  });
+  const run = (id, started, ended, attempts) => ({ run: id, class: 'coding', platform: 'cli', started, ended, outcome: 'ok', attempts });
+  const pacificDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' });
+  const weeks = [{
+    now: '2026-11-24T20:00:00Z',
+    runs: [
+      // 11:55 PM Nov 23 -> 12:05 AM Nov 24 PST, the Verifier's case.
+      run('r_single', '2026-11-24T07:55:00Z', '2026-11-24T08:05:00Z',
+        [at('codex', '2026-11-24T07:55:00Z', '2026-11-24T08:05:00Z', 'ok', { input: 101, output: 17, cacheRead: 0, cacheWrite: 8 })]),
+      // Antigravity caps before midnight and Claude finishes after it.
+      run('r_straddle', '2026-11-21T07:50:00Z', '2026-11-21T08:20:00Z', [
+        at('agy', '2026-11-21T07:50:00Z', '2026-11-21T07:58:00Z', 'cap', { input: 50, output: 5 }),
+        at('claude', '2026-11-21T08:05:00Z', '2026-11-21T08:20:00Z', 'ok', { input: 40, output: 4, cacheRead: 100, cacheWrite: 10 }),
+      ]),
+      // An older run without attempt timing.
+      run('r_untimed', '2026-11-23T07:40:00Z', '2026-11-23T08:10:00Z', [at('agy', undefined, undefined, 'ok', { input: 7 })]),
+    ],
+    owners: { r_single: '2026-11-23', r_straddle: '2026-11-20', r_untimed: '2026-11-22' },
+    week: { runs: 3, attempts: 4, minutes: 70, caps: 1, switches: 1, Input: 198, 'Input attempts': 4, Output: 26, 'Output attempts': 3,
+      'Cache reads': 100, 'Cache reads attempts': 2, 'Cache writes': 18, 'Cache writes attempts': 2 },
+  }, {
+    now: '2026-11-03T20:00:00Z',
+    runs: [
+      run('r_pdt_midnight', '2026-11-01T06:50:00Z', '2026-11-01T07:10:00Z', [at('codex', '2026-11-01T06:50:00Z', '2026-11-01T07:10:00Z', 'ok', { input: 11 })]),
+      // 1:30 AM PDT -> 1:20 AM PST, through the repeated hour.
+      run('r_repeated_hour', '2026-11-01T08:30:00Z', '2026-11-01T09:20:00Z', [at('claude', '2026-11-01T08:30:00Z', '2026-11-01T09:20:00Z', 'ok', { input: 12 })]),
+      run('r_pst_midnight', '2026-11-02T07:50:00Z', '2026-11-02T08:10:00Z', [
+        at('agy', '2026-11-02T07:50:00Z', '2026-11-02T07:55:00Z', 'cap', { input: 13 }),
+        at('codex', '2026-11-02T08:01:00Z', '2026-11-02T08:10:00Z', 'ok', { input: 14, cacheWrite: 1 }),
+      ]),
+    ],
+    owners: { r_pdt_midnight: '2026-10-31', r_repeated_hour: '2026-11-01', r_pst_midnight: '2026-11-01' },
+    week: { runs: 3, attempts: 4, minutes: 90, caps: 1, switches: 1, Input: 50, 'Input attempts': 4, Output: 0, 'Output attempts': 0,
+      'Cache reads': 0, 'Cache reads attempts': 0, 'Cache writes': 1, 'Cache writes attempts': 1 },
+  }, {
+    now: '2026-03-10T19:00:00Z',
+    runs: [
+      run('r_pst_midnight', '2026-03-08T07:50:00Z', '2026-03-08T08:10:00Z', [at('codex', '2026-03-08T07:50:00Z', '2026-03-08T08:10:00Z', 'ok', { input: 21 })]),
+      // 1:50 AM PST -> 3:10 AM PDT, across the skipped hour.
+      run('r_skipped_hour', '2026-03-08T09:50:00Z', '2026-03-08T10:10:00Z', [at('claude', '2026-03-08T09:50:00Z', '2026-03-08T10:10:00Z', 'ok', { input: 22 })]),
+      run('r_pdt_midnight', '2026-03-09T06:50:00Z', '2026-03-09T07:10:00Z', [
+        at('agy', '2026-03-09T06:50:00Z', '2026-03-09T06:58:00Z', 'cap', { input: 23 }),
+        at('claude', '2026-03-09T07:01:00Z', '2026-03-09T07:10:00Z', 'ok', { input: 24, cacheRead: 5 }),
+      ]),
+    ],
+    owners: { r_pst_midnight: '2026-03-07', r_skipped_hour: '2026-03-08', r_pdt_midnight: '2026-03-08' },
+    week: { runs: 3, attempts: 4, minutes: 60, caps: 1, switches: 1, Input: 90, 'Input attempts': 4, Output: 0, 'Output attempts': 0,
+      'Cache reads': 5, 'Cache reads attempts': 1, 'Cache writes': 0, 'Cache writes attempts': 0 },
+  }];
+  mkdirSync(statePath(''), { recursive: true });
+  for (const { now, runs, owners, week } of weeks) {
+    writeFileSync(statePath('runs.jsonl'), runs.map(item => JSON.stringify(item)).join('\n') + '\n', { mode: 0o600 });
+    const weekFrame = analyticsHistory('week', undefined, Date.parse(now));
+    const days = Array.from({ length: 7 }, (_, back) => analyticsHistory('today', undefined, Date.parse(now) - back * 86_400_000));
+    for (const day of days) {
+      const date = pacificDate.format(day.start);
+      assert.deepEqual(day.runs.map(item => item.run).sort(),
+        Object.keys(owners).filter(id => owners[id] === date).sort(), `${date} owns the runs that started on it`);
+    }
+    for (const provider of ['', 'agy', 'claude', 'codex']) {
+      ui.analytics.provider = provider;
+      const weekly = analyticsTotals(ui, weekFrame);
+      const summed = days.map(day => analyticsTotals(ui, day))
+        .reduce((sum, day) => Object.fromEntries(Object.entries(sum).map(([key, value]) => [key, value + day[key]])));
+      assert.deepEqual(summed, weekly, `${now} · ${provider || 'all providers'}: the 7 days add up to the week`);
+      if (!provider) assert.deepEqual(weekly, week, `${now}: weekly totals`);
+    }
+  }
+
+  // Yesterday owns the whole 11:55 PM run, and Today does not see it.
+  writeFileSync(statePath('runs.jsonl'), JSON.stringify(weeks[0].runs[0]) + '\n', { mode: 0o600 });
+  ui.analytics.provider = 'codex';
+  assert.deepEqual(analyticsTotals(ui, analyticsHistory('yesterday', undefined, Date.parse(weeks[0].now))), {
+    runs: 1, attempts: 1, minutes: 10, caps: 0, switches: 0, Input: 101, 'Input attempts': 1, Output: 17, 'Output attempts': 1,
+    'Cache reads': 0, 'Cache reads attempts': 1, 'Cache writes': 8, 'Cache writes attempts': 1,
+  });
+  assert.equal(analyticsTotals(ui, analyticsHistory('today', undefined, Date.parse(weeks[0].now))).runs, 0);
+});
+
+test('Analytics cap window clips time but counts full tokens for the attempts it shows', t => {
+  isolate(t);
+  const ui = loadAnalyticsUi();
+  const at = (provider, start, end, outcome, input) => ({
+    provider, account: provider, model: 'm', effort: null, outcome,
+    started: `2026-11-24T${start}:00Z`, ended: `2026-11-24T${end}:00Z`, tokens: { input },
+  });
+  const run = (id, attempts) => ({ run: id, class: 'coding', platform: 'cli', outcome: 'ok', attempts,
+    started: attempts[0].started, ended: attempts.at(-1).ended });
+  mkdirSync(statePath(''), { recursive: true });
+  writeFileSync(statePath('runs.jsonl'), [
+    run('r_before', [at('claude', '22:30', '23:00', 'ok', 40)]),
+    run('r_cap', [at('agy', '22:50', '23:20', 'cap', 30), at('codex', '23:20', '23:34', 'ok', 20)]),
+    run('r_after', [at('agy', '23:05', '23:25', 'ok', 50)]),
+  ].map(item => JSON.stringify(item)).join('\n') + '\n', { mode: 0o600 });
+  const frame = analyticsHistory('today', 'r_cap', Date.parse('2026-11-24T23:40:00Z'), 0);
+  ui.analytics.provider = '';
+  ui.analytics.capRun = 'r_cap';
+  ui.analytics.capAttempt = 0;
+  // 10 + 30 + 15 minutes inside 22:50-23:20 UTC. The Codex attempt starts at the cap, so only its switch is in the window.
+  assert.deepEqual(analyticsTotals(ui, frame), {
+    runs: 3, attempts: 3, minutes: 55, caps: 1, switches: 1, Input: 120, 'Input attempts': 3, Output: 0, 'Output attempts': 0,
+    'Cache reads': 0, 'Cache reads attempts': 0, 'Cache writes': 0, 'Cache writes attempts': 0,
+  });
+  const { rows } = ui.selectedAnalytics(frame);
+  assert.match(ui.analyticsTokensText(rows.flatMap(row => row.attempts), frame), /Full totals for the attempts active in this window/);
+  assert.deepEqual(ui.analyticsElapsedLabels(rows), Array(4).fill('Elapsed in window'));
+  ui.analytics.capRun = undefined;
+  ui.analytics.capAttempt = undefined;
+  assert.deepEqual(ui.analyticsElapsedLabels(rows), Array(4).fill('Elapsed'));
+});
+
+async function historyApi(t) {
+  const { server, launchToken } = createUiServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+  const redeemed = await fetch(base + '/session', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken },
+  });
+  const { token } = await redeemed.json();
+  const api = path => fetch(base + path, { headers: { Authorization: 'Bearer ' + token } });
+  return { base, api };
+}
+
+test('run history API authenticates the session and returns sorted, redacted history', async t => {
+  isolate(t);
+  const route = { provider: 'agy', account: 'agy', model: 'gemini-test', effort: 'low',
+    outcome: 'ok', reason: 'done', apiKeySource: 'private-auth-source', handoffText: 'private handoff' };
+  const run = 'r_b';
+  const agent = { agentName: 'Fixture Agent' };
+  const common = { class: 'coding', platform: 'multica', outcome: 'ok', attempts: [route] };
+  await appendRun({ ...common, run, origin: agent, started: '2026-01-01T12:00:00Z', ended: '2026-01-01T12:10:00Z' });
+  await appendRun({ ...common, run: 'r_a', started: '2026-01-01T11:00:00Z', ended: '2026-01-01T12:20:00Z' });
+  const timeline = openTimeline(run, '');
+  timeline.record({ type: 'run_start', v: 1, run, class: 'coding', platform: 'multica', origin: agent });
+  timeline.record({ type: 'run_end', outcome: 'ok', result: 'done' });
+  timeline.close();
+  const current = openTimeline('r_a', '');
+  const usage = { type: 'usage', attempt: 0, account: 'agy', source: 'partial', outputTokens: 0 };
+  current.record({ type: 'run_start', v: 2, run: 'r_a', class: 'coding', platform: 'multica' });
+  current.record(usage);
+  current.record({ type: 'attempt_end', attempt: 0, outcome: 'ok', reason: 'done' });
+  current.close();
+
+  const { base, api } = await historyApi(t);
+  for (const endpoint of ['timeline', 'log']) {
+    assert.equal((await fetch(`${base}/${endpoint}?run=${run}`)).status, 401);
+    const invalid = await api(`/${endpoint}?run=../x`);
+    assert.equal(invalid.status, 400);
+    assert.deepEqual(await invalid.json(), { error: 'Invalid run' });
+    const missing = await api(`/${endpoint}?run=r_missing`);
+    assert.equal(missing.status, 404);
+    assert.deepEqual(await missing.json(), { error: 'No timeline kept for this run' });
+  }
+  const runs = await api('/runs');
+  assert.equal(runs.status, 200);
+  const entries = await runs.json();
+  assert.deepEqual(entries.map(entry => entry.run), [run, 'r_a']);
+  assert.deepEqual(entries[0].origin, agent);
+  assert.deepEqual(entries[0].attempts, [{
+    provider: 'agy', account: 'agy', model: 'gemini-test', effort: 'low', outcome: 'ok', reason: 'done',
+  }]);
+
+  const withoutLog = await api(`/timeline?run=${run}`);
+  assert.equal(withoutLog.status, 200);
+  const { events, rawLog } = await withoutLog.json();
+  assert.equal(rawLog, false);
+  assert.deepEqual(events.map(event => event.type), ['run_start', 'run_end']);
+  assert.equal(events[0].v, 1);
+  assert.deepEqual(events[0].origin, agent);
+  const v2 = await (await api('/timeline?run=r_a')).json();
+  assert.equal(v2.events[0].v, 2);
+  const { t: _time, ...recorded } = v2.events[1];
+  assert.deepEqual(recorded, usage);
+
+  const tail = '\nBearer SyntheticTokenOnlyForTesting\n';
+  const logPath = statePath(`agy-${run}.log`);
+  writeFileSync(logPath, 'OLD\n' + 'x'.repeat(retention.logBytes - tail.length) + tail, { mode: 0o600 });
+  assert.deepEqual(await (await api(`/timeline?run=${run}`)).json(), { events, rawLog: true });
+  const raw = await api(`/log?run=${run}`);
+  assert.equal(raw.status, 200);
+  assert.deepEqual(await raw.json(), {
+    text: 'OLD\n' + 'x'.repeat(retention.logBytes - tail.length) + '\n[token omitted]\n', truncated: true,
+  });
+});
+
+test('timeline redacts OAuth values in embedded tool JSON before writing and serving it', async t => {
+  isolate(t);
+  const run = 'r_embedded-oauth';
+  const oauth = 'synthetic-opaque-value';
+  const content = JSON.stringify({ access_token: oauth, label: 'example' });
+  const timeline = openTimeline(run, '');
+  timeline.report(0, { type: 'tool', tool: { name: 'Write', input: { file_path: 'example.json', content } } });
+  timeline.close();
+
+  const { api } = await historyApi(t);
+  const response = await api(`/timeline?run=${run}`);
+  assert.equal(response.status, 200);
+  const { events } = await response.json();
+  const stored = readFileSync(statePath(`timelines/${run}.jsonl`), 'utf8');
+  assert.equal(stored.includes(oauth), false);
+  assert.equal(events[0].summary, 'example.json');
+  assert.deepEqual(JSON.parse(JSON.parse(events[0].input).content), {
+    access_token: '[token omitted]', label: 'example',
+  });
+});
+
+test('Claude hashes primary and late child session IDs on disk and over authenticated HTTP', async t => {
+  const root = isolate(t);
+  const primary = '69f0a838-ed0b-47a9-b370-4f10e48eae53';
+  const child = '0d213cbb-950f-472f-b55f-bbd9502eae7a';
+  const requestId = '92343f3b-22ad-4a29-ac61-8064ee84cec1';
+  const hash = id => createHash('sha256').update(id).digest('hex');
+  const prompt = 'Verification only café 🧪';
+  saveConfig({ version: 1, accounts: [{
+    id: 'claude', provider: 'claude', home: join(root, 'usage-private'),
+    bin: fileURLToPath(new URL('./fake-cli/claude', import.meta.url)),
+  }], classes: [{ name: 'coding', routes: [{ account: 'claude', model: 'haiku', effort: 'low' }] }] });
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+  const result = spawnSync(process.execPath, [cli, 'run', 'coding', '--', prompt], {
+    cwd: root, encoding: 'utf8', timeout: 10_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const { run } = readRuns(1)[0];
+  const path = statePath(`timelines/${run}.jsonl`);
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  const { base, api } = await historyApi(t);
+  assert.equal((await fetch(`${base}/timeline?run=${run}`)).status, 401);
+  const response = await api(`/timeline?run=${run}`);
+  assert.equal(response.status, 200);
+  const stored = readFileSync(path, 'utf8');
+  const served = await response.text();
+  for (const value of [stored, served]) {
+    for (const raw of [primary, child, prompt]) assert.equal(value.includes(raw), false);
+  }
+  for (const events of [stored.trim().split('\n').map(line => JSON.parse(line)), JSON.parse(served).events]) {
+    const start = events.find(event => event.type === 'tool');
+    const end = events.find(event => event.type === 'tool_end');
+    assert.equal(start.id, `read-${hash(primary)}`);
+    assert.equal(end.id, start.id);
+    assert.ok(Number.isFinite(end.ms) && end.ms >= 0);
+    assert.deepEqual(JSON.parse(end.output), {
+      session_id: hash(primary), status: `Child ${hash(child)} is done`, request_id: requestId,
+    });
+    const usage = events.find(event => event.type === 'usage');
+    assert.equal(events[events.indexOf(usage) + 1].type, 'attempt_end');
+    assert.equal(usage.sessionHash, hash(primary));
+    assert.equal(usage.outputTokens, 16);
+    assert.equal(usage.cacheWriteTokens, 0);
+    assert.equal(usage.cacheReadTokens, undefined);
+    assert.equal(usage.requestCount, 2);
+    assert.deepEqual(usage.requestIds, [requestId]);
+  }
+});
+
+test('Antigravity session IDs are hashed in stored and served run telemetry', async t => {
+  const root = isolate(t);
+  const parent = '781a3967-41cd-4893-a2d9-753834d6e2fb';
+  const child = '047eaa5c-f418-441d-bc7e-f5ec3e774a40';
+  const parentHash = createHash('sha256').update(parent).digest('hex');
+  const childHash = createHash('sha256').update(child).digest('hex');
+  const prompt = 'Verification only café 🧪';
+  saveConfig({ version: 1, accounts: [{
+    id: 'agy', provider: 'agy', home: join(root, 'usage-private'), riskAccepted: true,
+    bin: fileURLToPath(new URL('./fake-cli/agy', import.meta.url)),
+  }], classes: [{ name: 'coding', routes: [{ account: 'agy', model: 'gemini-test', effort: null }] }] });
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+  const result = spawnSync(process.execPath, [cli, 'run', 'coding', '--', prompt], {
+    cwd: root, encoding: 'utf8', timeout: 10_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const { run } = readRuns(1)[0];
+  const timelinePath = statePath(`timelines/${run}.jsonl`);
+  const logPath = statePath(`agy-${run}.log`);
+  const { base, api } = await historyApi(t);
+  for (const [endpoint, file] of [['timeline', timelinePath], ['log', logPath]]) {
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.equal((await fetch(`${base}/${endpoint}?run=${run}`)).status, 401);
+    const response = await api(`/${endpoint}?run=${run}`);
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    for (const value of [readFileSync(file, 'utf8'), body]) {
+      assert.equal(value.includes(parent), false, `raw parent in ${endpoint}`);
+      assert.equal(value.includes(child), false, `raw child in ${endpoint}`);
+      assert.equal(value.includes(prompt), false, `prompt in ${endpoint}`);
+      assert.ok(value.includes(parentHash), `parent hash in ${endpoint}`);
+      assert.ok(value.includes(childHash), `child hash in ${endpoint}`);
+    }
+    if (endpoint === 'timeline') {
+      const { events } = JSON.parse(body);
+      const usage = events.find(event => event.type === 'usage');
+      assert.equal(usage.sessionHash, parentHash);
+      assert.equal(usage.promptBytes, 28);
+      assert.equal(usage.requestCount, 3);
+      assert.deepEqual(usage.requestIds, ['req_gy_1', 'req_gy_2']);
+      const outputs = events.filter(event => event.type === 'tool_end').map(event => JSON.parse(event.output));
+      assert.equal(outputs[0].conversation_id, parentHash);
+      assert.equal(outputs[0].description, `parent ${parentHash} finished`);
+      assert.equal(outputs[0].note, `child ${childHash} queued`);
+      assert.deepEqual(outputs[1], [{ role: 'reviewer', conversation: childHash }]);
+    } else {
+      assert.ok(JSON.parse(body).text.includes(`child ${childHash} finished`));
+    }
+  }
+});
+
+test('the history API hashes labelled Antigravity conversation IDs in retained files', async t => {
+  isolate(t);
+  const run = 'r_old-conversation';
+  const sessionId = '4bdcc0a5-5253-419a-859f-9b02706103af';
+  const hash = createHash('sha256').update(sessionId).digest('hex');
+  const timeline = openTimeline(run, '');
+  timeline.close();
+  const output = JSON.stringify({ embedded: JSON.stringify({ conversation_id: sessionId, unrelated: 'notes.txt' }) });
+  writeFileSync(statePath(`timelines/${run}.jsonl`), JSON.stringify({ type: 'tool_end', output }) + '\n');
+  writeFileSync(statePath(`agy-${run}.log`), `conversationID=${sessionId}\nfinished\n`);
+
+  const { api } = await historyApi(t);
+  const { events } = await (await api(`/timeline?run=${run}`)).json();
+  assert.deepEqual(JSON.parse(JSON.parse(events[0].output).embedded), { conversation_id: hash, unrelated: 'notes.txt' });
+  const log = await (await api(`/log?run=${run}`)).json();
+  assert.deepEqual(log, { text: `conversationID=${hash}\nfinished\n`, truncated: false });
+});
+
+test('the provider log API retains the redaction marker for a bearer token across the tail boundary', async t => {
+  isolate(t);
+  const run = 'r_partial-log';
+  const nextLine = 'provider finished\n';
+  const tailBytes = retention.logBytes - nextLine.length - 1;
+  mkdirSync(statePath(''), { recursive: true });
+  writeFileSync(statePath(`agy-${run}.log`), `Bearer ${'x'.repeat(tailBytes + 32)}\n${nextLine}`, { mode: 0o600 });
+
+  const { api } = await historyApi(t);
+  const response = await api(`/log?run=${run}`);
+  assert.equal(response.status, 200);
+  const { text, truncated } = await response.json();
+  assert.equal(truncated, true);
+  assert.equal(text, `[token omitted]\n${nextLine}`);
+});
+
+test('the provider log tail starts at a UTF-8 character boundary', async t => {
+  isolate(t);
+  mkdirSync(statePath(''), { recursive: true });
+  const end = 'x'.repeat(retention.logBytes - 1) + '\n';
+  writeFileSync(statePath('agy-r_utf8.log'), `previous line\n🙂${end.slice(1)}`);
+  const { api } = await historyApi(t);
+  const { text, truncated } = await (await api('/log?run=r_utf8')).json();
+  assert.equal(truncated, true);
+  assert.equal(text === end.slice(1), true);
+});
+
+test('agy log reads and publication redact complete secrets before cutting the tail', async t => {
+  isolate(t);
+  mkdirSync(statePath(''), { recursive: true });
+  const { api } = await historyApi(t);
+  const nextLine = 'provider finished\n';
+  const prefix = 'earlier ordinary line\n'.repeat(1000);
+  const prompt = 'synthetic multiline\nrun prompt';
+  const cases = [
+    ['pem', '-----BEGIN RSA PRIVATE KEY-----\nkeyFragmentOne\nkeyFragmentTwo\n-----END RSA PRIVATE KEY-----\n', 38, /keyFragment|END RSA PRIVATE KEY/],
+    ['bearer', 'Authorization: Bearer ' + 'fakeBearerChunk'.repeat(40) + '\n', 100, /fakeBearerChunk/],
+    ['oauth', '{"access_token":"' + 'fakeOauthChunk\\\"'.repeat(40_000) + '\nlastOauthFragment","label":"safe"}\n', 500_000, /fakeOauthChunk|lastOauthFragment/],
+  ];
+
+  for (const [name, secret, offset, forbidden] of cases) {
+    for (const publish of [false, true]) {
+      const run = `r_${name}-${publish ? 'published' : 'legacy'}`;
+      const path = statePath(`agy-${run}.log`);
+      const pending = statePath(`agy-${run}.pending.log`);
+      const end = publish ? `\n${prompt}\n${nextLine}` : `\n${nextLine}`;
+      const overlap = publish ? retention.reserveBytes : 0;
+      const pad = retention.logBytes + overlap - (secret.length - offset) - end.length;
+      writeFileSync(publish ? pending : path, prefix + secret + 'x'.repeat(pad) + end, { mode: 0o600 });
+      if (publish) {
+        publishProviderLog(run, prompt);
+        assert.equal(existsSync(pending), false);
+        assert.equal((statSync(path).mode & 0o777), 0o600);
+        const stored = readFileSync(path, 'utf8');
+        assert.equal(forbidden.test(stored), false, `${name} in published file`);
+        assert.equal(stored.includes(prompt), false);
+        assert.equal(stored.endsWith(nextLine), true);
+      }
+      const response = await api(`/log?run=${run}`);
+      assert.equal(response.status, 200);
+      const { text, truncated } = await response.json();
+      assert.equal(forbidden.test(text), false, `${name} in API response`);
+      assert.equal(text.endsWith(nextLine), true);
+      assert.equal(truncated, true);
+      assert.ok(Buffer.byteLength(text) <= retention.logBytes);
+      if (publish) assert.equal(text.includes(prompt), false);
+    }
+  }
+});
+
+test('agy log omits oversized, undecodable and previously cut input and keeps serving', async t => {
+  isolate(t);
+  mkdirSync(statePath(''), { recursive: true });
+  const { api } = await historyApi(t);
+  const omission = 'Switchboard: provider log omitted because it could not be safely redacted\n';
+  const legacy = statePath('agy-r_legacy.log');
+  writeFileSync(legacy, 'Switchboard: earlier provider log omitted\nlegacy secret suffix\n');
+
+  for (const [name, contents] of [
+    ['oversized', 'ordinary heading\n'],
+    ['invalid', Buffer.from([0xff, 0xfe, 0x0a])],
+  ]) {
+    for (const publish of [false, true]) {
+      const run = `r_${name}-${publish ? 'published' : 'raw'}`;
+      const path = statePath(`agy-${run}.log`);
+      const input = publish ? statePath(`agy-${run}.pending.log`) : path;
+      writeFileSync(input, contents, { mode: 0o600 });
+      if (name === 'oversized') truncateSync(input, 16 * 1024 ** 2 + 1);
+      if (publish) {
+        publishProviderLog(run, 'fixture prompt');
+        assert.equal(readFileSync(path, 'utf8'), omission);
+      }
+      const response = await api(`/log?run=${run}`);
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.text === omission, true, `${name} (${publish ? 'published' : 'raw'})`);
+      assert.equal(body.truncated, true);
+    }
+  }
+  assert.deepEqual(await (await api('/log?run=r_legacy')).json(), { text: omission, truncated: true });
+
+  const healthy = statePath('agy-r_healthy.log');
+  writeFileSync(healthy, 'a fresh log\n');
+  symlinkSync(healthy, statePath('agy-r_symlink.log'));
+  assert.equal((await api('/log?run=r_symlink')).status, 404);
+  assert.deepEqual(await (await api('/log?run=r_healthy')).json(), { text: 'a fresh log\n', truncated: false });
+});
+
+async function recoveryServer(t, accounts) {
+  const root = isolate(t);
+  process.env.XDG_CONFIG_HOME = join(root, 'home', '.config');
+  saveConfig({ version: 1, accounts, classes: [] });
+  const { server, launchToken } = createUiServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = 'http://127.0.0.1:' + server.address().port + '/api/';
+  const redeemed = await fetch(url + 'session', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken },
+  });
+  const { token } = await redeemed.json();
+  const requestApi = (endpoint, body, authorization = token) => fetch(url + endpoint, {
+    method: body ? 'POST' : 'GET',
+    headers: { Authorization: 'Bearer ' + authorization, 'Content-Type': 'application/json' },
+    body: body && JSON.stringify(body),
+  });
+  const { revision } = await (await requestApi('config')).json();
+  return { root, requestApi, revision };
+}
+
+test('saved account checks return provider-specific sign-in instructions and keep setup, API-key and error states distinct', async t => {
+  const accounts = [
+    { id: 'claude', provider: 'claude', home: '~/.config/claude-signed-out' },
+    { id: 'codex', provider: 'codex', home: '~/codex-signed-out' },
+    { id: 'agy', provider: 'agy', home: 'agy-signed-out' },
+    { id: 'go', provider: 'opencode-go', home: '~/go-from-store' },
+    { id: 'other', provider: 'codex', home: '~/api-key' },
+    { id: 'broken', provider: 'claude', home: '~/broken', bin: '/missing/claude' },
+    { id: 'setup', provider: 'agy', home: '~/agy-available' },
+  ];
+  const { requestApi, revision } = await recoveryServer(t, accounts);
+  const { accounts: checked } = await (await requestApi('doctor')).json();
+  assert.deepEqual(checked.slice(0, 4).map(({ signIn }) => signIn.reason + ' ' + signIn.folder + '.'), [
+    'No Claude Code sign-in in ~/.config/claude-signed-out.',
+    'No ChatGPT sign-in in ~/codex-signed-out.',
+    'No Antigravity sign-in in ~/.config/switchboard/agy-signed-out.',
+    'No OpenCode Go sign-in in ~/go-from-store.',
+  ]);
+  assert.deepEqual(checked.slice(0, 3).map(({ signIn }) => signIn.command), [
+    'CLAUDE_CONFIG_DIR="$HOME/.config/claude-signed-out" claude',
+    'CODEX_HOME="$HOME/codex-signed-out" codex login',
+    'HOME="$HOME/.config/switchboard/agy-signed-out" agy',
+  ]);
+  assert.equal(checked[3].signIn.command.split('\n').length, 3);
+  assert.match(checked[3].signIn.command, /^go_account="\$HOME\/go-from-store"/);
+  assert.equal(checked[3].reuse, undefined);
+  assert.match(checked[4].reason, /API key detected/);
+  assert.equal(checked[4].signIn, undefined);
+  assert.equal(checked[5].signIn, undefined);
+  assert.match(checked[5].reason, /cannot start CLI/);
+  assert.equal(checked[6].subscription, true);
+  assert.equal(checked[6].usable, false);
+  assert.equal(checked[6].reason, 'agy risk not accepted');
+
+  const recheck = await requestApi('account-check', { account: 'go', revision });
+  assert.equal(recheck.status, 200);
+  assert.deepEqual((await recheck.json()).accounts.map(row => row.id), ['go']);
+  assert.equal((await requestApi('account-check', { account: 'go', revision: 'stale' })).status, 409);
+  assert.equal((await requestApi('account-check', { account: 'unsaved', revision })).status, 404);
+});
+
+test('confirmed Go reuse copies exactly one entry with private permissions and rejects stale or mismatched destinations', async t => {
+  stubGoUsageFetch(t);
+  const go = { id: 'go', provider: 'opencode-go', home: '~/.config/go-from-store', overageOffConfirmed: true };
+  const { root, requestApi, revision } = await recoveryServer(t, [
+    go, { ...go, id: 'alias' }, { ...go, id: 'new', home: '~/go-signed-out' }, { ...go, id: 'linked', home: '~/go-linked-signed-out' },
+  ]);
+  const h = join(root, 'home');
+  const source = join(h, '.local/share/opencode/auth.json');
+  const destination = join(h, '.config/go-from-store/data/opencode/auth.json');
+  const newDestination = join(h, 'go-signed-out/data/opencode/auth.json');
+  const entry = { type: 'api', key: 'synthetic-go-key' };
+  const other = { type: 'oauth', access: 'synthetic-other-key', refresh: 'synthetic-refresh', expires: 1 };
+  const original = { 'opencode-go': entry, other };
+  const existing = { another: { type: 'api', key: 'synthetic-dest-key' } };
+  for (const parent of [join(h, '.local/share/opencode'), join(h, '.config/go-from-store/data/opencode'), join(h, 'go-linked-signed-out')]) {
+    mkdirSync(parent, { recursive: true });
+  }
+  symlinkSync(join(h, '.local/share'), join(h, 'go-linked-signed-out/data'));
+  // A discovery result should also expose the offer for a matched, configured folder.
+  for (const dir of ['config', 'cache', 'state']) mkdirSync(join(h, '.config/go-from-store', dir));
+  writeFileSync(source, JSON.stringify(original), { mode: 0o640 });
+  writeFileSync(destination, JSON.stringify(existing), { mode: 0o644 });
+  const check = async (account = 'go') => {
+    const response = await requestApi('account-check', { account, revision });
+    assert.equal(response.status, 200);
+    const raw = await response.text();
+    assert.doesNotMatch(raw, /synthetic-(?:go|other|refresh|dest|changed)-/);
+    return JSON.parse(raw).accounts[0];
+  };
+  const offer = (await check()).reuse;
+  assert.equal(offer.from, '~/.local/share/opencode/auth.json');
+  assert.equal(offer.to, '~/.config/go-from-store/data/opencode/auth.json');
+  assert.equal((await check('linked')).reuse, undefined);
+
+  const found = await requestApi('discover', { accounts: [go] });
+  assert.equal(found.status, 200);
+  const discovered = await found.text();
+  assert.doesNotMatch(discovered, /synthetic-/);
+  assert.deepEqual(JSON.parse(discovered).find(row => row.configuredAs === 'go').reuse, offer);
+
+  const copy = (data, authorization) => requestApi('account-sign-in', { account: 'go', revision, proof: offer.proof, ...data }, authorization);
+  assert.equal((await copy({ confirmed: true }, '')).status, 401);
+  assert.equal((await copy({ confirmed: false })).status, 400);
+  assert.equal((await copy({ confirmed: true, revision: 'stale' })).status, 409);
+  assert.equal((await copy({ confirmed: true, proof: 'unissued' })).status, 409);
+  assert.equal((await copy({ confirmed: true, account: 'alias' })).status, 409);
+  assert.deepEqual(JSON.parse(readFileSync(destination, 'utf8')), existing);
+
+  writeFileSync(source, JSON.stringify({ ...original, 'opencode-go': { ...entry, key: 'synthetic-changed-key' } }));
+  const stale = await copy({ confirmed: true });
+  assert.equal(stale.status, 409);
+  assert.doesNotMatch(await stale.text(), /synthetic-/);
+  writeFileSync(source, JSON.stringify(original));
+  const own = { ...existing, 'opencode-go': { ...entry, key: 'synthetic-dest-key' } };
+  writeFileSync(destination, JSON.stringify(own));
+  assert.equal((await copy({ confirmed: true })).status, 409);
+  assert.deepEqual(JSON.parse(readFileSync(destination, 'utf8')), own);
+  assert.equal((await check()).reuse, undefined);
+
+  writeFileSync(destination, JSON.stringify(existing));
+  const results = await Promise.all([copy({ confirmed: true }), copy({ confirmed: true })]);
+  assert.deepEqual(results.map(result => result.status).sort(), [200, 409]);
+  assert.deepEqual(await results.find(response => response.ok).json(), { copied: true });
+  assert.deepEqual(JSON.parse(readFileSync(destination, 'utf8')), { ...existing, 'opencode-go': entry });
+  assert.equal(statSync(destination).mode & 0o777, 0o600);
+  assert.equal(readFileSync(source, 'utf8'), JSON.stringify(original));
+  assert.equal(statSync(source).mode & 0o777, 0o640);
+  assert.equal((await check()).usable, true);
+
+  const fresh = (await check('new')).reuse;
+  assert.equal(existsSync(newDestination), false);
+  assert.equal((await copy({ account: 'new', confirmed: true, proof: fresh.proof })).status, 200);
+  assert.deepEqual(JSON.parse(readFileSync(newDestination, 'utf8')), { 'opencode-go': entry });
+  assert.equal(statSync(newDestination).mode & 0o777, 0o600);
+  assert.doesNotMatch(await (await requestApi('runs')).text(), /synthetic-/);
+});
+
+async function freePort() {
+  const probe = createNetServer();
+  probe.listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const { port } = probe.address();
+  await new Promise(resolve => probe.close(resolve));
+  return port;
+}
+
+async function probePortFree(port) {
+  const probe = createNetServer();
+  return new Promise((resolve, reject) => {
+    probe.once('error', error => {
+      if (error.code === 'EADDRINUSE') resolve(false);
+      else reject(error);
+    });
+    probe.listen(port, '127.0.0.1', () => {
+      probe.close(error => (error ? reject(error) : resolve(true)));
+    });
+  });
+}
+
+async function launchUiCli(t, args) {
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+  const child = spawn(process.execPath, [cli, 'ui', ...args], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const exited = once(child, 'exit').catch(() => {});
+  let stdout = '';
+  let stderr = '';
+  const stop = async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGTERM');
+      await exited;
+    }
+  };
+  t.after(stop);
+  const line = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Timed out waiting for switchboard ui output. stdout=${stdout} stderr=${stderr}`));
+    }, 10_000);
+    timer.unref();
+    const onStdout = chunk => {
+      stdout += chunk.toString('utf8');
+      const newline = stdout.indexOf('\n');
+      if (newline !== -1) {
+        cleanup();
+        child.stdout.resume();
+        child.stderr.resume();
+        resolve(stdout.slice(0, newline).trim());
+      }
+    };
+    const onStderr = chunk => {
+      stderr += chunk.toString('utf8');
+    };
+    const onExit = (code, signal) => {
+      cleanup();
+      reject(new Error(`switchboard ui exited early (${code ?? signal}): ${stderr}`));
+    };
+    const onError = error => {
+      cleanup();
+      reject(error);
+    };
+    function cleanup() {
+      clearTimeout(timer);
+      child.stdout.off('data', onStdout);
+      child.stderr.off('data', onStderr);
+      child.off('exit', onExit);
+      child.off('error', onError);
+    }
+    child.stdout.on('data', onStdout);
+    child.stderr.on('data', onStderr);
+    child.once('exit', onExit);
+    child.once('error', onError);
+  });
+  return { child, line, stop };
+}
+
+test('switchboard ui --port keeps the requested port across restarts and preserves launch-token and Host checks', async t => {
+  isolate(t);
+  const port = await freePort();
+  const pattern = new RegExp(`^http://127\\.0\\.0\\.1:${port}/\\?token=([0-9a-f]{64})$`);
+
+  const first = await launchUiCli(t, ['--port', String(port)]);
+  const firstMatch = pattern.exec(first.line);
+  assert.ok(firstMatch, `unexpected launch URL: ${first.line}`);
+  const token1 = firstMatch[1];
+
+  const wrongHost = await new Promise((resolve, reject) => {
+    const req = request(`http://127.0.0.1:${port}`, { headers: { Host: `example.invalid:${port}` } }, response => {
+      response.resume();
+      resolve(response);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(wrongHost.statusCode, 403);
+
+  const localhostResponse = await new Promise((resolve, reject) => {
+    const req = request(`http://127.0.0.1:${port}/?token=${token1}`, { headers: { Host: `localhost:${port}` } }, response => {
+      response.resume();
+      resolve(response);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(localhostResponse.statusCode, 200);
+
+  const redeem = await fetch(`http://127.0.0.1:${port}/api/session`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token1}` },
+  });
+  assert.equal(redeem.status, 200);
+  assert.ok((await redeem.json()).token);
+  const secondRedeem = await fetch(`http://127.0.0.1:${port}/api/session`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token1}` },
+  });
+  assert.equal(secondRedeem.status, 401);
+  await first.stop();
+
+  const second = await launchUiCli(t, [`--port=${port}`]);
+  const secondMatch = pattern.exec(second.line);
+  assert.ok(secondMatch, `unexpected restart launch URL: ${second.line}`);
+  const token2 = secondMatch[1];
+  assert.notEqual(token2, token1);
+  assert.equal((await fetch(second.line)).status, 200);
+  await second.stop();
+});
+
+test('switchboard ui uses the fixed default port across restarts', async t => {
+  isolate(t);
+  assert.equal(defaultUiPort, 24719);
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+  if (await probePortFree(defaultUiPort)) {
+    const pattern = new RegExp(`^http://127\\.0\\.0\\.1:${defaultUiPort}/\\?token=([0-9a-f]{64})$`);
+    const first = await launchUiCli(t, []);
+    const firstMatch = pattern.exec(first.line);
+    assert.ok(firstMatch, `unexpected default launch URL: ${first.line}`);
+    await first.stop();
+
+    const second = await launchUiCli(t, []);
+    const secondMatch = pattern.exec(second.line);
+    assert.ok(secondMatch, `unexpected default restart launch URL: ${second.line}`);
+    assert.notEqual(secondMatch[1], firstMatch[1]);
+    await second.stop();
+  } else {
+    const busy = spawnSync(process.execPath, [cli, 'ui'], { encoding: 'utf8', timeout: 10_000 });
+    assert.equal(busy.status, 1);
+    assert.equal(busy.stdout, '');
+    assert.match(busy.stderr, new RegExp(`Port ${defaultUiPort} is already in use`));
+    assert.match(busy.stderr, /--port/);
+  }
+});
+
+test('switchboard ui exits clearly when the port is in use while keeping the first server running', async t => {
+  isolate(t);
+  const port = await freePort();
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+
+  const first = await launchUiCli(t, ['--port', String(port)]);
+  const token1 = new URL(first.line).searchParams.get('token');
+
+  const second = spawnSync(process.execPath, [cli, 'ui', '--port', String(port)], {
+    encoding: 'utf8', timeout: 10_000,
+  });
+  assert.equal(second.status, 1);
+  assert.equal(second.stdout, '');
+  assert.match(second.stderr, new RegExp(`Port ${port} is already in use`));
+  assert.match(second.stderr, /Another switchboard ui may already be running/);
+  assert.match(second.stderr, /--port/);
+
+  assert.equal(first.child.exitCode, null);
+  assert.equal((await fetch(first.line)).status, 200);
+  const redeem = await fetch(`http://127.0.0.1:${port}/api/session`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token1}` },
+  });
+  assert.equal(redeem.status, 200);
+
+  await assert.rejects(() => startUi({ port }), /Port \d+ is already in use.*--port/);
+  for (const badPort of [0, -1, 65536, 3000.5, Number.NaN]) {
+    await assert.rejects(() => startUi({ port: badPort }), /Invalid port/);
+  }
+  await first.stop();
+});
+
+test('switchboard ui rejects invalid --port values and unexpected arguments', t => {
+  isolate(t);
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+  for (const args of [
+    ['--port'],
+    ['--port='],
+    ['--port', '0'],
+    ['--port', '-1'],
+    ['--port', '65536'],
+    ['--port', 'abc'],
+    ['--port', '3000.5'],
+    ['--port', '08080'],
+    ['--port=99999'],
+  ]) {
+    const result = spawnSync(process.execPath, [cli, 'ui', ...args], { encoding: 'utf8', timeout: 10_000 });
+    assert.equal(result.status, 1, `expected exit 1 for ${args.join(' ')}`);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /Invalid --port value/);
+  }
+  for (const args of [['--unknown'], ['24719'], ['--port', '24719', 'extra']]) {
+    const result = spawnSync(process.execPath, [cli, 'ui', ...args], { encoding: 'utf8', timeout: 10_000 });
+    assert.equal(result.status, 1, `expected exit 1 for ${args.join(' ')}`);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /switchboard ui \[--port N\]/);
+  }
+});
+
+function findNodes(root, predicate, found = []) {
+  if (!root || typeof root === 'string') return found;
+  if (predicate(root)) found.push(root);
+  for (const child of root.children ?? []) findNodes(child, predicate, found);
+  return found;
+}
+
+function hasClass(node, name) {
+  return Boolean(node?.classList?.contains(name) || String(node?.className ?? '').split(/\s+/).includes(name));
+}
+
+function connectUiHarness(t, { hostsResponse, narrow = false, clipboardReject = false } = {}) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.parse('2026-11-30T20:00:00Z') });
+  const copied = [];
+  const selectedNodes = [];
+  let hostsCallCount = 0;
+  let hostsHandler = hostsResponse ?? (() => ({
+    binaries: {
+      switchboard: { path: '/opt/bin/switchboard', onPath: true },
+      switchboardClaude: { path: '/opt/bin/switchboard-claude', onPath: true },
+    },
+    path: "/opt/bin:/tmp/it's/bin",
+    classes: ['review', 'coding', 'fast'],
+    hosts: hostDefinitions.map(host => ({
+      ...host,
+      status: host.id === 'openbot'
+        ? { state: 'connected', entryName: '<img src=x onerror=1>' }
+        : host.id === 'multica'
+          ? { state: 'used', lastUsed: '2026-11-30T19:00:00.000Z' }
+          : host.id === 'orca-chat'
+            ? { state: 'not-detected' }
+            : { state: 'cant-check' },
+    })),
+  }));
+
+  const ui = loadUi({
+    timers: { setInterval },
+    fetch: async url => {
+      if (url === '/api/hosts') {
+        hostsCallCount++;
+        const res = await hostsHandler(hostsCallCount);
+        const status = res?.status ?? 200;
+        const body = res?.body ?? res;
+        return { ok: status >= 200 && status < 300, status, json: async () => body };
+      }
+      const payloads = {
+        '/api/config': { revision: 'r1', config: { accounts: [], classes: [{ name: 'coding', routes: [] }] } },
+        '/api/doctor': { revision: 'r1', accounts: [] },
+        '/api/runs': [],
+        '/api/templates': [],
+        '/api/cli-versions': { tools: [], checkedAt: '2026-11-30T20:00:00.000Z' },
+        '/api/usage': { revision: 'r1', accounts: [] },
+      };
+      return { ok: true, status: 200, json: async () => payloads[url] ?? {} };
+    },
+    globals: {
+      document: {
+        createRange: () => {
+          let target;
+          return {
+            selectNodeContents(node) { target = node; },
+            get target() { return target; },
+          };
+        },
+      },
+      window: {
+        getSelection: () => ({
+          removeAllRanges() {},
+          addRange(range) { selectedNodes.push(range.target); },
+        }),
+      },
+      extra: {
+        navigator: {
+          clipboard: {
+            writeText: async text => {
+              if (clipboardReject) throw new Error('denied');
+              copied.push(text);
+            },
+          },
+        },
+        matchMedia: query => ({ matches: narrow && query === '(max-width:640px)' }),
+      },
+    },
+  });
+
+  t.after(() => ui.evaluate('clearTimeout(toastTimer);'));
+  ui.byId('tab-classes').setAttribute('data-tab', 'classes');
+  ui.evaluate('setupPage = () => el("div"); checkRoutes = () => {};');
+  return {
+    ...ui,
+    copied,
+    selectedNodes,
+    setHostsHandler: next => { hostsHandler = next; },
+    hostsCalls: () => hostsCallCount,
+    flush: () => new Promise(resolve => setImmediate(resolve)),
+  };
+}
+
+test('Connect apps renders ordered hosts, substitutes tokens, escapes quotes, and avoids innerHTML', async t => {
+  const ui = connectUiHarness(t);
+  await ui.evaluate('connect()');
+
+  ui.byId('connect-button').dispatch('click');
+  await ui.flush();
+
+  const panel = ui.byId('panel');
+  assert.ok(hasClass(panel.children[0], 'insights'));
+  assert.ok(hasClass(panel.children[0], 'connect-page'));
+  assert.equal(ui.byId('connect-button').getAttribute('aria-pressed'), 'true');
+  assert.equal(panel.getAttribute('role'), 'region');
+  assert.equal(panel.getAttribute('aria-labelledby'), 'connect-heading');
+  assert.equal(ui.document.activeElement?.id, 'connect-heading');
+
+  const hostButtons = ['openbot', 'multica', 'orca-chat', 'orca-scm'].map(id => ui.byId(`host-select-${id}`));
+  assert.deepEqual(hostButtons.map(btn => nodeText(btn.children[0])), [
+    'OpenBot', 'Multica', 'Orca chat', 'Orca Source Control AI',
+  ]);
+  assert.equal(hostButtons[0].getAttribute('aria-current'), 'true');
+
+  // Entry name with HTML markup renders as plain text, with zero <img> elements created.
+  assert.equal(findNodes(panel, node => node.tag === 'img').length, 0);
+  assert.ok(nodeText(panel).includes('<img src=x onerror=1>'));
+
+  // Copying OpenBot Command copies binaries.switchboard.path and shows toast.
+  const copyCommandBtn = findNodes(panel, node => node.tag === 'button' && node.getAttribute('aria-label') === 'Copy Command')[0];
+  assert.ok(copyCommandBtn);
+  copyCommandBtn.dispatch('click');
+  await ui.flush();
+  assert.equal(ui.copied.at(-1), '/opt/bin/switchboard');
+  assert.equal(nodeText(ui.byId('toast')), 'Command copied.');
+
+  // Class picker defaults to coding; switching to fast updates Orca SCM custom command.
+  const classSelect = ui.byId('host-class');
+  assert.ok(classSelect.children.find(opt => opt.attrs.value === 'coding')?.attrs.selected === '');
+  classSelect.dispatch('change', { target: { value: 'fast' } });
+  assert.equal(nodeText(ui.byId('announcer')), 'Commands now use fast.');
+
+  ui.byId('host-select-orca-scm').dispatch('click');
+  assert.ok(nodeText(panel).includes('Not verified'));
+  assert.ok(nodeText(panel).includes("Can't check"));
+  const scmCopyBtn = findNodes(panel, node => node.tag === 'button' && node.getAttribute('aria-label') === 'Copy Custom command')[0];
+  scmCopyBtn.dispatch('click');
+  await ui.flush();
+  assert.equal(ui.copied.at(-1), '/opt/bin/switchboard run fast -- {prompt}');
+
+  // Orca chat script code-block copy escapes single quotes in PATH and uses .ln/.w wrapping.
+  ui.byId('host-select-orca-chat').dispatch('click');
+  const pre = findNodes(panel, node => node.tag === 'pre')[0];
+  const lineSpans = pre.children.filter(child => hasClass(child, 'ln'));
+  assert.equal(lineSpans.length, 5);
+  assert.ok(findNodes(pre, node => hasClass(node, 'w')).length > 0);
+
+  const scriptCopyBtn = findNodes(panel, node => node.tag === 'button' && node.getAttribute('aria-label') === 'Copy step 2 script')[0];
+  scriptCopyBtn.dispatch('click');
+  await ui.flush();
+  assert.match(ui.copied.at(-1), /export PATH='\/opt\/bin:\/tmp\/it'\\''s\/bin'/);
+  assert.match(ui.copied.at(-1), /exec '\/opt\/bin\/switchboard' acp fast/);
+  assert.doesNotMatch(ui.copied.at(-1), /\{\{/);
+
+  // Multica undo code block uses "Copy undo step N command" aria-label.
+  ui.byId('host-select-multica').dispatch('click');
+  const undoCopyBtn = findNodes(panel, node => node.tag === 'button' && node.getAttribute('aria-label') === 'Copy undo step 1 command')[0];
+  assert.ok(undoCopyBtn);
+});
+
+test('Connect apps handles copy failure fallback, edge states, and narrow-width focus flow', async t => {
+  await t.test('copy failure selects value node and shows fallback toast', async st => {
+    const copyFailUi = connectUiHarness(st, { clipboardReject: true });
+    await copyFailUi.evaluate('connect()');
+    copyFailUi.byId('connect-button').dispatch('click');
+    await copyFailUi.flush();
+    const cmdBtn = findNodes(copyFailUi.byId('panel'), node => node.getAttribute('aria-label') === 'Copy Command')[0];
+    cmdBtn.dispatch('click');
+    await copyFailUi.flush();
+    assert.equal(copyFailUi.selectedNodes.length, 1);
+    assert.ok(hasClass(copyFailUi.selectedNodes[0], 'val'));
+    assert.equal(nodeText(copyFailUi.byId('toast')), "Couldn't copy. The text is selected, so press ⌘C or Ctrl+C.");
+  });
+
+  await t.test('first-load skeleton, error retry, no-classes banner, and off-PATH warnings', async st => {
+    let resolveInitial;
+    const edgeUi = connectUiHarness(st, {
+      hostsResponse: () => new Promise(resolve => { resolveInitial = resolve; }),
+    });
+    await edgeUi.evaluate('connect()');
+    edgeUi.byId('connect-button').dispatch('click');
+    assert.ok(hasClass(edgeUi.byId('panel').children[0], 'insights'));
+    assert.ok(hasClass(edgeUi.byId('panel').children[0], 'connect-page'));
+    assert.equal(edgeUi.byId('refresh-hosts').getAttribute('aria-disabled'), 'true');
+    assert.equal(nodeText(edgeUi.byId('refresh-hosts')), 'Refreshing…');
+    assert.equal(findNodes(edgeUi.byId('panel'), node => node.id === 'host-class').length, 0);
+    assert.equal(findNodes(edgeUi.byId('panel'), node => node.getAttribute('aria-busy') === 'true').length, 1);
+
+    resolveInitial({ status: 500, body: { error: 'Server error' } });
+    await edgeUi.flush();
+    assert.ok(hasClass(edgeUi.byId('panel').children[0], 'insights'));
+    assert.ok(hasClass(edgeUi.byId('panel').children[0], 'connect-page'));
+    assert.ok(nodeText(edgeUi.byId('panel')).includes("Couldn't load setup steps. Server error"));
+    assert.equal(findNodes(edgeUi.byId('panel'), node => node.id === 'refresh-hosts').length, 0);
+    assert.ok(edgeUi.byId('retry-hosts'));
+
+    edgeUi.setHostsHandler(() => ({
+      binaries: {
+        switchboard: { path: '/dev/dist/cli.js', onPath: false },
+        switchboardClaude: { path: '/dev/dist/shim/claude.js', onPath: false },
+      },
+      path: '/usr/bin',
+      classes: [],
+      hosts: hostDefinitions.map(host => ({ ...host, status: { state: 'not-detected' } })),
+    }));
+    edgeUi.byId('retry-hosts').dispatch('click');
+    await edgeUi.flush();
+    assert.ok(hasClass(edgeUi.byId('panel').children[0], 'insights'));
+    assert.ok(hasClass(edgeUi.byId('panel').children[0], 'connect-page'));
+    assert.equal(findNodes(edgeUi.byId('panel'), node => node.id === 'host-class').length, 0);
+    assert.ok(nodeText(edgeUi.byId('panel')).includes('No classes yet, so commands show <class>'));
+    assert.ok(nodeText(edgeUi.byId('panel')).includes('Add one on the Classes tab.'));
+    assert.ok(nodeText(edgeUi.byId('panel')).includes("switchboard isn't on your PATH"));
+    edgeUi.byId('host-select-multica').dispatch('click');
+    assert.ok(nodeText(edgeUi.byId('panel')).includes("switchboard-claude isn't on your PATH"));
+    edgeUi.byId('connect-add-class').dispatch('click');
+    assert.equal(edgeUi.evaluate('Boolean(connectView)'), false);
+    assert.equal(edgeUi.evaluate('pane'), 'classes');
+  });
+
+  await t.test('narrow width list -> detail -> back focus flow and close focus restore', async st => {
+    const narrowUi = connectUiHarness(st, { narrow: true });
+    await narrowUi.evaluate('connect()');
+    narrowUi.byId('connect-button').dispatch('click');
+    await narrowUi.flush();
+    assert.equal(findNodes(narrowUi.byId('panel'), node => hasClass(node, 'list-view')).length, 1);
+    narrowUi.byId('host-select-multica').dispatch('click');
+    assert.equal(findNodes(narrowUi.byId('panel'), node => hasClass(node, 'list-view')).length, 0);
+    assert.equal(narrowUi.document.activeElement?.id, 'host-name');
+    narrowUi.byId('back-hosts').dispatch('click');
+    assert.equal(findNodes(narrowUi.byId('panel'), node => hasClass(node, 'list-view')).length, 1);
+    assert.equal(narrowUi.document.activeElement?.id, 'host-select-multica');
+    narrowUi.byId('connect-button').dispatch('click');
+    assert.equal(narrowUi.document.activeElement?.id, 'connect-button');
+  });
+});

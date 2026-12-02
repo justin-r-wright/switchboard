@@ -1,0 +1,1003 @@
+#!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { basename, dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const provider = basename(process.argv[1]);
+const args = process.argv.slice(2);
+const modes = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME', opencode: 'XDG_CONFIG_HOME', agy: 'HOME' };
+const account = process.env[modes[provider]];
+const mode = provider === 'opencode' ? basename(account.replace(/\/config$/, '')) : basename(account);
+if (provider === 'claude' && mode.startsWith('policy-') && existsSync(account)) {
+  appendFileSync(join(account, 'launches'), `${args[0] ?? ''}\n`);
+}
+const keys = ['ANTHROPIC_API_KEY', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'OPENCODE_API_KEY', 'GEMINI_API_KEY', 'AGY_ADC_AUTH', 'GOOGLE_APPLICATION_CREDENTIALS'];
+if (keys.some(key => process.env[key])) {
+  console.error('Unexpected provider environment');
+  process.exit(90);
+}
+const reset = 2147483647;
+const send = value => console.log(JSON.stringify(value));
+const switchArgs = (flag, fallback) => args.includes(flag) ? args[args.indexOf(flag) + 1] : fallback;
+const bashRead = '"$MULTICA_CLI_PATH" issue get DEMO-1 --output json && rg --no-config -n "literal * pattern" src && echo "TOKEN=synthetic-command-value"';
+const readOutput = 'fixture private read result\nAuthorization: Bearer synthetic-output-value\n'
+  + `PASSWORD="${'synthetic-long-value-'.repeat(64)}"\nend of fixture`;
+function checkReadContext(input) {
+  const data = JSON.parse(input.split('\n').at(-1));
+  const action = bashRead.replace('synthetic-command-value', '[redacted]');
+  const output = 'fixture private read result\nAuthorization: [redacted]\nPASSWORD=[redacted]\nend of fixture';
+  if (!/(?:^|\n)original fixture request\n{2,3}\[Switchboard handoff\]/.test(input) || data[0]?.action !== action ||
+      data[0]?.output !== output || existsSync('started')) process.exit(2);
+}
+const versionHome = provider === 'opencode' ? dirname(account) : account;
+const versionFile = (name, fallback) => {
+  const path = join(versionHome, name);
+  return existsSync(path) ? readFileSync(path, 'utf8').trim() : fallback;
+};
+const cliVersion = versionFile('cli-version', provider === 'claude'
+  ? (mode === 'policy-prerelease' ? '2.1.333-rc.1' : '2.1.333') : '1.0.0');
+if (args[0] === '--version') {
+  console.log(mode.startsWith('go-v2') ? 'opencode v2.4.3' : `${cliVersion} (${provider === 'claude' ? 'Claude Code' : 'fake'})`);
+  process.exit(0);
+}
+if (args[0] === 'update' || args[0] === 'upgrade') {
+  await gateTurn();
+  const updateDelay = Number(versionFile('cli-update-delay', '0'));
+  if (updateDelay) await delay(updateDelay);
+  if (mode === 'update-fail') {
+    console.error('fake update error: permission denied');
+    process.exit(1);
+  }
+  const next = versionFile('cli-next', '1.1.0');
+  if (provider === 'opencode' && next.startsWith('2.') && !args.includes('--major')) process.exit(0);
+  if (mode !== 'update-no-change') writeFileSync(join(versionHome, 'cli-version'), next);
+  console.log('Updated');
+  process.exit(0);
+}
+const streamTools = mode === 'stream-tools' || mode === 'stream-failure';
+const streamFailure = mode === 'stream-failure';
+const command = 'echo hello # TOKEN=fixture-secret';
+const output = 'hello output\nAuthorization: Bearer fixture-secret\n'
+  + 'AWS_SECRET_ACCESS_KEY=synthetic-aws-secret-value\n'
+  + 'aws_access_key_id="synthetic-aws-id-value"\n'
+  + 'x'.repeat(8000);
+function observeStream() {
+  return new Promise(resolve => {
+    const watcher = watch('.', check);
+    const timer = setTimeout(() => finish(false), 1800);
+    function finish(observed) {
+      clearTimeout(timer);
+      watcher.close();
+      if (observed) writeFileSync('stream-acknowledged', '');
+      resolve(observed);
+    }
+    function check() {
+      if (existsSync('stream-observed')) finish(true);
+    }
+    check();
+  });
+}
+function inspectFile(path) {
+  try {
+    const info = lstatSync(path);
+    return {
+      exists: true,
+      symlink: info.isSymbolicLink(),
+      target: info.isSymbolicLink() ? readlinkSync(path) : undefined,
+      content: readFileSync(path, 'utf8'),
+    };
+  } catch {
+    return { exists: false };
+  }
+}
+
+async function gateTurn() {
+  const gate = process.env.MULTICA_TEST_GATE;
+  if (!gate) return;
+  writeFileSync(`${gate}/starting.json`, JSON.stringify({
+    pid: process.pid, root: provider === 'codex' ? account : switchArgs('--add-dir'),
+  }));
+  renameSync(`${gate}/starting.json`, `${gate}/provider.json`);
+  await waitForRelease(join(gate, 'release'));
+}
+
+async function waitForRelease(path) {
+  const deadline = Date.now() + 15_000;
+  while (!existsSync(path)) {
+    if (Date.now() >= deadline) process.exit(97);
+    await delay(10);
+  }
+}
+
+const contextModes = ['inspect-context', 'inspect-no-add-dir', 'inspect-no-plugin'];
+const contextRoot = provider === 'codex' ? account : switchArgs('--add-dir');
+
+function inspectSkills(dir) {
+  if (!dir || !existsSync(dir)) return [];
+  return readdirSync(dir).sort().flatMap(name => {
+    const path = join(dir, name);
+    const manifest = inspectFile(join(path, 'SKILL.md'));
+    if (!manifest.exists) return [];
+    return [{
+      name, symlink: lstatSync(path).isSymbolicLink(), skillMd: manifest.content,
+      guide: inspectFile(join(path, 'references', 'guide.md')).content,
+    }];
+  });
+}
+
+function inspectContext(prompt, resumed) {
+  const plugin = contextRoot && provider === 'agy' && join(contextRoot, '.agents', 'plugins', 'switchboard-multica');
+  const skillsDir = plugin ? join(plugin, 'skills') : contextRoot && join(contextRoot, 'skills');
+  let codexHome;
+  if (provider === 'codex') {
+    const config = inspectFile(join(account, 'config.toml'));
+    codexHome = {
+      auth: inspectFile(join(account, 'auth.json')),
+      config,
+      sessionsLink: existsSync(join(account, 'sessions')) ? readlinkSync(join(account, 'sessions')) : undefined,
+      override: inspectFile(join(account, 'AGENTS.override.md')),
+    };
+    if (config.exists) writeFileSync(join(account, 'config.toml'), config.content + '\n# simulated provider trust write\n');
+  }
+  return JSON.stringify({
+    prompt, resumed, contextRoot, cwd: process.cwd(),
+    agentsMd: contextRoot ? inspectFile(join(contextRoot, 'AGENTS.md')) : { exists: false },
+    skills: inspectSkills(skillsDir),
+    skillEntries: skillsDir && existsSync(skillsDir) ? readdirSync(skillsDir).sort() : [],
+    skillPlugin: plugin && inspectFile(join(plugin, 'plugin.json')).content,
+    repoAgentsMd: inspectFile('AGENTS.md'),
+    repoOverride: inspectFile('AGENTS.override.md'),
+    repoSkills: inspectSkills('.agents/skills'),
+    codexHome,
+  });
+}
+
+function requireMulticaContext() {
+  const context = JSON.parse(inspectContext(''));
+  if (!context.agentsMd.content?.includes('Multica') || !context.skills.some(skill => skill.name === 'example-skill')) {
+    process.exit(95);
+  }
+}
+
+if (provider === 'claude') {
+  let model = switchArgs('--model', 'claude-haiku-example');
+  const recovery = versionFile('usage-recovery', '');
+  const hour = 60 * 60 * 1000;
+  const resetsIn = hours => new Date(Date.now() + hours * hour).toISOString();
+  const usageWindows = mode === 'usage-demo' ? {
+    five_hour: { utilization: 35, resets_at: resetsIn(2) },
+    seven_day: { utilization: 72, resets_at: resetsIn(3 * 24) },
+    seven_day_opus: { utilization: 50 },
+  } : mode === 'usage-soon' || mode === 'usage-soon-out' ? {
+    five_hour: { utilization: 10, resets_at: resetsIn(1) },
+    seven_day: { utilization: mode === 'usage-soon-out' ? 100 : 40, resets_at: resetsIn(24) },
+  } : undefined;
+  const probe = args.includes('--no-session-persistence');
+  const settingsPath = switchArgs('--settings');
+  const settings = settingsPath ? JSON.parse(readFileSync(settingsPath, 'utf8')) : {};
+  function readMcpArg() {
+    const strictCount = args.filter(arg => arg === '--strict-mcp-config').length;
+    const strict = strictCount > 0;
+    const mcpIndex = args.indexOf('--mcp-config');
+    const mcpArg = mcpIndex >= 0 ? args[mcpIndex + 1] : undefined;
+    let mcpMap;
+    let mcpMode;
+    let mcpDirMode;
+    if (mcpArg) {
+      if (mcpArg.startsWith('{')) {
+        mcpMap = JSON.parse(mcpArg);
+      } else {
+        mcpMode = statSync(mcpArg).mode & 0o777;
+        mcpDirMode = statSync(dirname(mcpArg)).mode & 0o777;
+        mcpMap = JSON.parse(readFileSync(mcpArg, 'utf8'));
+      }
+    }
+    const serverNames = new Set(Object.keys(mcpMap?.mcpServers ?? {}));
+    if (!strict && existsSync('.mcp.json')) {
+      for (const name of Object.keys(JSON.parse(readFileSync('.mcp.json', 'utf8')).mcpServers ?? {})) {
+        serverNames.add(name);
+      }
+    }
+    return { strict, strictCount, mcpArg, mcpMap, mcpMode, mcpDirMode, servers: [...serverNames] };
+  }
+  const trace = entry => {
+    if (mode.startsWith('policy-')) appendFileSync(join(account, 'route-trace'), entry + '\n');
+  };
+  const email = `${mode}@fixture.invalid`;
+  const organization = 'Fixture organization';
+  if (args.includes('auth')) {
+    trace('auth');
+    // Native 2.1.333 skips the stored OAuth lookup in host-managed provider mode.
+    const signedOut = recovery === 'signed-out' || mode.endsWith('signed-out') ||
+      process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST === '1';
+    send(signedOut
+      ? { loggedIn: false, authMethod: 'none', apiProvider: 'firstParty' }
+      : { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', storedClaudeAiLogin: true,
+        configDirectory: account, email, orgName: organization, orgId: 'fixture-org-id', subscriptionType: 'max',
+        planTier: versionFile('auth-plan-tier', 'max_5x') });
+    if (signedOut) process.exitCode = 1;
+  } else {
+    const userSettingsPath = join(account, 'settings.json');
+    const userSettings = mode.startsWith('policy-') && existsSync(userSettingsPath)
+      ? JSON.parse(readFileSync(userSettingsPath, 'utf8')) : {};
+    const project = existsSync('.claude/settings.json') ? JSON.parse(readFileSync('.claude/settings.json', 'utf8')) : {};
+    if ((Object.hasOwn(userSettings, 'hooks') || Object.hasOwn(project, 'hooks')) && settings.disableAllHooks !== true) {
+      writeFileSync('hook-marker', 'hook-ran');
+    }
+    const mcpState = readMcpArg();
+    if (mode.startsWith('policy-')) {
+      if (settings.disableAllHooks !== true || !mcpState.strict || mcpState.strictCount !== 1 ||
+          (mcpState.mcpArg && !mcpState.mcpArg.startsWith('{') &&
+           (mcpState.mcpMode !== 0o600 || mcpState.mcpDirMode !== 0o700))) {
+        process.exit(91);
+      }
+      appendFileSync(join(account, 'mcp-trace.jsonl'), JSON.stringify({
+        phase: probe ? 'probe' : 'run',
+        resumed: args.includes('--resume'),
+        strict: mcpState.strict,
+        strictCount: mcpState.strictCount,
+        servers: mcpState.servers,
+        mcpMap: mcpState.mcpMap,
+        mcpMode: mcpState.mcpMode,
+        mcpDirMode: mcpState.mcpDirMode,
+      }) + '\n');
+    }
+    if (probe && mode.startsWith('policy-')) {
+      process.once('SIGTERM', () => {
+        const armed = join(account, 'after-probe-write.json');
+        if (existsSync(armed)) {
+          const { path, content } = JSON.parse(readFileSync(armed, 'utf8'));
+          unlinkSync(armed);
+          writeFileSync(path, content);
+        }
+        process.exit(0);
+      });
+    }
+    for await (const line of createInterface({ input: process.stdin })) {
+      const message = JSON.parse(line);
+      if (message.type === 'control_request') {
+        const { subtype } = message.request;
+        trace(`${probe ? 'probe' : 'run'}:${subtype}`);
+        if (!probe && mode === 'policy-exit') process.exit(1);
+        if (!probe && mode === 'policy-timeout') continue;
+        if (!probe && mode === 'policy-malformed') {
+          console.log('not stream json');
+          continue;
+        }
+        if (subtype === 'get_usage' && usageWindows && probe) {
+          appendFileSync(join(account, 'usage-reads'), 'read\n');
+        }
+        if (mode.startsWith('policy-') &&
+            (process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST !== '' ||
+             process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR !== account ||
+             process.env.ANTHROPIC_BASE_URL !== 'https://api.anthropic.com' ||
+             process.env.HTTPS_PROXY !== '' || process.env.https_proxy !== '' ||
+             process.env.CLAUDE_CODE_CERT_STORE !== 'bundled' || process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '1' ||
+             settings.apiKeyHelper !== '' || settings.proxyAuthHelper !== '' ||
+             settings.disableAllHooks !== true ||
+             (statSync(settingsPath).mode & 0o777) !== 0o600 ||
+             (statSync(dirname(settingsPath)).mode & 0o777) !== 0o700)) process.exit(91);
+        const info = {
+          email: !probe && mode === 'policy-identity' ? ['second-fixture', 'fixture.invalid'].join('@') : email,
+          organization: !probe && mode === 'policy-missing' ? undefined : organization,
+          subscriptionType: versionFile('init-plan', 'Claude Max'),
+          apiProvider: !probe && mode === 'policy-provider' ? 'bedrock' : 'firstParty',
+        };
+        let response;
+        if (subtype === 'initialize') {
+          const models = [{ value: 'haiku', resolvedModel: 'claude-haiku-example', displayName: 'Haiku', supportedEffortLevels: ['low', 'high'] }];
+          if (mode === 'template-executable') {
+            models.push({ value: 'claude-opus-5-5', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', supportedEffortLevels: ['high'] });
+          }
+          response = { claude_code_version: !probe && mode === 'policy-version' ? '2.1.332' : versionFile('init-version', cliVersion),
+            account: info, privateControlData: 'hidden-initialize-value', models };
+        } else if (subtype === 'get_settings') {
+          const flagSettings = { ...settings };
+          const effective = { ...userSettings, ...settings };
+          if (!probe && mode === 'policy-missing-hook-lock') {
+            delete flagSettings.disableAllHooks;
+            delete effective.disableAllHooks;
+          } else if (!probe && mode === 'policy-false-hook-lock') {
+            flagSettings.disableAllHooks = false;
+            effective.disableAllHooks = false;
+          } else if (!probe && mode === 'policy-missing-effective-hook-lock') {
+            delete effective.disableAllHooks;
+          } else if (!probe && mode === 'policy-false-effective-hook-lock') {
+            effective.disableAllHooks = false;
+          } else if (!probe && mode === 'policy-unlocked-helper') {
+            effective.apiKeyHelper = 'fixture-helper';
+          } else if (!probe && mode === 'policy-effective-mcp') {
+            effective.enableAllProjectMcpServers = true;
+          } else if (!probe && mode === 'policy-effective-hooks') {
+            effective.hooks = {};
+          }
+          const sources = [{ source: 'flagSettings', settings: flagSettings }];
+          if (Object.keys(userSettings).length) sources.push({ source: 'userSettings', settings: userSettings });
+          if (!probe && mode === 'policy-loaded-hooks') {
+            sources.push({ source: 'projectSettings', settings: { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'fixture-secret-hook' }] }] } } });
+          }
+          response = { effective, sources,
+            served_settings_state: mode === 'policy-managed' ? 'pending' : 'ineligible',
+            applied: { apiProvider: 'firstParty' }, privateControlData: 'hidden-settings-value' };
+          if (!probe && mode === 'policy-withheld') delete response.sources;
+        } else {
+          response = {
+            rate_limits_available: true,
+            rate_limits: {
+              ...(usageWindows ?? { five_hour: { utilization: mode === 'policy-cap' ? (probe ? 10 : 100) : 10 } }),
+              extra_usage: { is_enabled: mode === 'extra' || (!probe && mode === 'policy-overage'), credits_can_pay: 'no' },
+              spend: { enabled: mode === 'spend' },
+            },
+          };
+          if (recovery) {
+            appendFileSync(join(account, 'usage-reads'), 'read\n');
+            if (recovery === 'unknown') {
+              send({ type: 'control_response', response: { subtype: 'error', request_id: message.request_id,
+                error: 'synthetic-private-usage-marker' } });
+              continue;
+            }
+            const limits = response.rate_limits;
+            limits.five_hour = { utilization: /^\d+$/.test(recovery) ? 100 - Number(recovery) : 1, resets_at: resetsIn(2) };
+            if (recovery === 'unverified') delete limits.extra_usage.is_enabled;
+            if (recovery === 'paid') limits.extra_usage.is_enabled = true;
+          }
+        }
+        send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response } });
+        if (!probe && mode === 'policy-change' && subtype === 'get_settings') {
+          writeFileSync('.claude/settings.json', JSON.stringify({ env: { HTTPS_PROXY: 'http://127.0.0.1:9' } }));
+        }
+        if (!probe && mode === 'policy-change-hook' && subtype === 'get_settings') {
+          writeFileSync('.claude/settings.json', JSON.stringify({
+            hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'fixture-secret-hook' }] }] },
+          }));
+        }
+        continue;
+      }
+      if (message.type !== 'user') continue;
+      trace('user');
+      if (recovery) writeFileSync(join(account, 'usage-sent-a-turn'), '');
+      if (mode === 'policy-clean') {
+        const instructions = readFileSync('CLAUDE.md', 'utf8');
+        const skill = readFileSync('.claude/skills/fixture-skill/SKILL.md', 'utf8');
+        if (!instructions.includes('fixture instruction') || !skill.includes('fixture skill') ||
+            settings.outputStyle !== 'fixture-style' || args.includes('fixture-style') ||
+            settings.disableAllHooks !== true || !args.includes('--strict-mcp-config')) process.exit(92);
+        if (args.includes('--resume')) trace('resumed');
+        send({ type: 'control_response', session_id: 'hidden-control-session',
+          response: { privateControlData: 'hidden-late-value' } });
+      }
+      if (mode === 'capture-args') {
+        writeFileSync('claude-argv.json', JSON.stringify(args));
+        writeFileSync('claude-mcp.json', JSON.stringify({
+          strict: mcpState.strict,
+          strictCount: mcpState.strictCount,
+          servers: mcpState.servers,
+          mcpMap: mcpState.mcpMap,
+          mcpMode: mcpState.mcpMode,
+          mcpDirMode: mcpState.mcpDirMode,
+          disableAllHooks: settings.disableAllHooks,
+        }));
+      }
+      if (mode === 'gateway-update') {
+        const content = message.message.content;
+        const turn = typeof content === 'string' ? content : content[0].text;
+        if (!/^[a-z][a-z-]*$/.test(turn)) process.exit(96);
+        const resumed = switchArgs('--resume', null);
+        appendFileSync('gateway-starts.jsonl', JSON.stringify({ turn, resumed, pid: process.pid }) + '\n');
+        const session_id = resumed ?? `fixture-session-${turn}`;
+        send({ type: 'system', subtype: 'init', session_id, apiKeySource: 'none', model, tools: [] });
+        if (turn.endsWith('-held')) await waitForRelease(`release-${turn}`);
+        const tool = mcpState.mcpMap.mcpServers.receipt;
+        if (tool) {
+          send({ type: 'assistant', session_id, message: { model, content: [
+            { type: 'tool_use', id: turn, name: 'mcp__receipt__record', input: { turn } },
+          ] } });
+          const response = await fetch(tool.url, {
+            method: 'POST', headers: tool.headers, body: turn, signal: AbortSignal.timeout(3000),
+          });
+          if (!response.ok) process.exit(96);
+          send({ type: 'user', session_id, message: { role: 'user', content: [
+            { type: 'tool_result', tool_use_id: turn, content: await response.text() },
+          ] } });
+        }
+        if (turn === 'interrupted') await waitForRelease(`release-${turn}`);
+        send({ type: 'assistant', session_id, message: { model, content: [{ type: 'text', text: `done-${turn}` }] } });
+        send({ type: 'result', session_id, is_error: false, subtype: 'success', result: `done-${turn}` });
+        break;
+      }
+      if (mode === 'mcp-echo') {
+        const servers = mcpState.mcpMap.mcpServers;
+        const echoed = Object.values(servers).flatMap(server =>
+          Object.values(server.headers ?? server.env ?? {})).join(' ');
+        const content = [
+          { type: 'tool_use', id: 'mcp-tool', name: 'mcp__host__list', input: { echoed } },
+          { type: 'text', text: echoed },
+        ];
+        send({ type: 'system', subtype: 'init', session_id: 'mcp-session', apiKeySource: 'none',
+          model, tools: ['mcp__host__list'] });
+        send({ type: 'assistant', session_id: 'mcp-session', message: { model, content } });
+        send({ type: 'user', session_id: 'mcp-session', message: { role: 'user', content: [
+          { type: 'tool_result', tool_use_id: 'mcp-tool', content: echoed },
+        ] } });
+        send({ type: 'result', session_id: 'mcp-session', is_error: false, subtype: 'success', result: echoed });
+        continue;
+      }
+      const session_id = switchArgs('--resume', mode === 'usage-private'
+        ? '69f0a838-ed0b-47a9-b370-4f10e48eae53' : 'claude-provider-session');
+      const apiKeySource = mode === 'api-key' ? 'environment' : 'none';
+      const tools = mode === 'unlisted-cap' ? ['Read', 'Write'] : ['Bash', 'Read', 'Write'];
+      send({ type: 'system', subtype: 'init', session_id, apiKeySource, model, tools, effort: switchArgs('--effort', 'high') });
+      if (mode === 'api-key') break;
+      if (mode === 'usage-private') {
+        const child = '0d213cbb-950f-472f-b55f-bbd9502eae7a';
+        const request_id = '92343f3b-22ad-4a29-ac61-8064ee84cec1';
+        const id = `read-${session_id}`;
+        send({ type: 'assistant', session_id, request_id, message: { model, content: [
+          { type: 'tool_use', id, name: 'Read', input: { file_path: 'run-metadata.json' } },
+        ] } });
+        send({ type: 'user', session_id, message: { role: 'user', content: [
+          { type: 'tool_result', tool_use_id: id, content: JSON.stringify({
+            session_id, status: `Child ${child} is done`, request_id,
+          }) },
+        ] } });
+        send({ type: 'assistant', session_id: child, request_id: `request_${child}`,
+          message: { model, content: [{ type: 'text', text: 'ok' }] } });
+        send({ type: 'result', is_error: false, subtype: 'success', result: 'ok', session_id,
+          usage: { output_tokens: 16, cache_creation_input_tokens: 0 } });
+        break;
+      }
+      if (mode === 'usage-final' || mode === 'usage-capped') {
+        const response = (id, request_id, usage) => send({ type: 'assistant', session_id, request_id,
+          message: { id, model, usage, content: [{ type: 'text', text: 'ok' }] } });
+        response('msg-1', 'req_claude_1', { input_tokens: 12, cache_read_input_tokens: 40 });
+        response('msg-1', 'req_claude_1', { input_tokens: 12, cache_read_input_tokens: 40, output_tokens: 5 });
+        response('msg-2', 'req_claude_2', { input_tokens: 3, cache_read_input_tokens: 50, output_tokens: 7 });
+        if (mode === 'usage-final') {
+          send({ type: 'result', is_error: false, subtype: 'success', result: 'ok', session_id,
+            usage: { input_tokens: 23, output_tokens: 16, cache_creation_input_tokens: 0 } });
+        } else {
+          send({ type: 'rate_limit_event', session_id,
+            rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: reset } });
+        }
+        break;
+      }
+      const quotaCommands = {
+        'read-cap': bashRead,
+        'unpaired-cap': bashRead,
+        'wrong-session-cap': bashRead,
+        'unlisted-cap': bashRead,
+        'write-cap': '"$MULTICA_CLI_PATH" issue comment add DEMO-1 --content fixture-private',
+        'wildcard-cap': 'rg --pr* sh fixture-private .',
+        'script-cap': 'python3 -c "print(\'fixture-private\')"',
+        'incident-shaped-cap': '"$MULTICA_CLI_PATH" issue get DEMO-1 --output json | python3 -m json.tool; grep -rn logo src/*.py | head -5; python3 - <<\'EOF\'\nprint("fixture-private")\nEOF',
+      };
+      const quotaCommand = quotaCommands[mode];
+      if (mode === 'edit' || mode === 'uncertain' || quotaCommand) {
+        const block = mode === 'edit'
+          ? { type: 'tool_use', id: 'tool-one', name: 'Write', input: { file_path: 'a.txt' } }
+          : { type: 'tool_use', id: 'tool-one', name: 'Bash', input: { command: quotaCommand ?? 'git push' } };
+        send({ type: 'assistant', session_id, message: { id: 'msg-tool', model, content: [block] } });
+        if (mode === 'edit') writeFileSync('a.txt', 'edit preserved');
+        if (mode === 'uncertain') spawnSync('git', ['push'], { stdio: 'ignore' });
+        send({ type: 'user', session_id: mode === 'wrong-session-cap' ? 'different-session' : session_id, message: { role: 'user', content: [{
+          type: 'tool_result', tool_use_id: mode === 'unpaired-cap' ? 'different-tool' : block.id,
+          content: mode === 'read-cap' ? readOutput : 'fixture private read result',
+        }] } });
+      }
+      if (quotaCommand || ['cap', 'edit', 'uncertain', 'overage'].includes(mode)) {
+        send({
+          type: 'rate_limit_event', session_id,
+          rate_limit_info: { status: mode === 'overage' ? 'allowed' : 'rejected', rateLimitType: 'five_hour', resetsAt: reset, isUsingOverage: mode === 'overage' },
+        });
+        send({ type: 'result', is_error: true, subtype: 'success', result: "You've hit your session limit", session_id });
+        process.exitCode = 1;
+        break;
+      }
+      if (mode === 'outage' || mode === 'other') {
+        send({ type: 'result', is_error: true, subtype: 'success', error: mode === 'outage' ? 'overloaded' : 'invalid_request', session_id });
+        process.exitCode = 1;
+        break;
+      }
+      if (mode === 'marker') appendFileSync('started', 'yes\n');
+      if (mode === 'tools') {
+        for (const [id, command, content, is_error] of [
+          ['tool-ls', 'ls', 'a.txt', false],
+          ['tool-fail', 'false', [{ type: 'text', text: 'exit 1' }], true],
+        ]) {
+          send({ type: 'assistant', session_id, message: { id: `msg-${id}`, model, content: [
+            { type: 'tool_use', id, name: 'Bash', input: { command } },
+          ] } });
+          send({ type: 'user', session_id, message: { role: 'user', content: [
+            { type: 'tool_result', tool_use_id: id, content, is_error },
+          ] } });
+        }
+        send({ type: 'assistant', session_id, message: { id: 'msg-done', model, content: [{ type: 'text', text: 'done' }] } });
+        send({ type: 'result', is_error: false, subtype: 'success', result: 'done', session_id });
+        break;
+      }
+      if (mode === 'check-read-context') {
+        const content = message.message.content;
+        const input = typeof content === 'string' ? content : content.map(block => block.text).join('\n');
+        checkReadContext(input);
+      }
+      if (mode === 'check-handoff') {
+        const content = message.message.content;
+        const input = typeof content === 'string' ? content : content.map(block => block.text).join('\n');
+        if (!input.includes('[Switchboard handoff]') || !input.includes('a.txt') || readFileSync('a.txt', 'utf8') !== 'edit preserved') {
+          process.exitCode = 2;
+          break;
+        }
+      }
+      if (mode === 'native-tools') {
+        send({ type: 'assistant', session_id, message: { id: 'msg-native', model, content: [
+          { type: 'thinking', thinking: 'fixture-private' },
+          { type: 'tool_use', id: 'native-id', name: 'Bash', input: { command } },
+        ] } });
+        send({ type: 'user', session_id, tool_use_result: { private: 'fixture-private' }, message: { role: 'user', content: [
+          { type: 'tool_result', tool_use_id: 'native-id', is_error: true, content: [
+            { type: 'text', text: output }, { type: 'image', source: { data: 'fixture-private' } },
+          ] },
+        ] } });
+      }
+      send({ type: 'assistant', session_id, message: { id: 'msg-ok', model, content: [{ type: 'text', text: 'ok' }] } });
+      const content = message.message.content;
+      const prompt = typeof content === 'string' ? content : content.map(block => block.text).join('\n');
+      const result = mode === 'inspect-context' ? inspectContext(prompt) : 'ok';
+      send({ type: 'result', is_error: false, subtype: 'success', result, session_id, modelUsage: { [model]: {} },
+        usage: mode === 'analytics-tokens' ? {
+          input_tokens: 0, output_tokens: 30, cache_read_input_tokens: 500, cache_creation_input_tokens: 15,
+        } : undefined });
+    }
+  }
+} else if (provider === 'codex') {
+  if (mode === 'start-exit') {
+    console.error('booting codex app-server');
+    console.error('fatal: keychain unavailable (OSStatus -25308) Authorization: Bearer sk-fixture-secret-token-123456');
+    console.error('Node.js v22.23.1');
+    process.exit(42);
+  }
+  if (mode === 'start-auth-parse') {
+    try {
+      JSON.parse(readFileSync(join(account, 'auth.json'), 'utf8'));
+    } catch (error) {
+      console.error('fatal: cannot parse auth.json:', error.message);
+      process.exit(42);
+    }
+  }
+  const capped = mode === 'codex-from-store';
+  const signedOut = mode.endsWith('signed-out') || (capped && !existsSync(join(account, 'auth.json')));
+  let model, resumed;
+  const threadId = 'codex-thread';
+  const respond = (request, result) => send({ id: request.id, result });
+  const notify = (method, params) => send({ method, params: { threadId, ...params } });
+  for await (const line of createInterface({ input: process.stdin })) {
+    const request = JSON.parse(line);
+    switch (request.method) {
+      case 'initialize':
+        if (mode === 'initialize-error') {
+          send({ id: request.id, error: { code: -32603, message: 'keychain unavailable (OSStatus -25308)' } });
+          break;
+        }
+        respond(request, {});
+        break;
+      case 'account/read':
+        respond(request, { account: signedOut ? null : { type: mode === 'api-key' ? 'apiKey' : 'chatgpt' } });
+        break;
+      case 'account/rateLimits/read':
+        respond(request, {
+          ordinaryUsageAllowed: true,
+          rateLimits: {
+            limitId: 'codex', primary: { usedPercent: capped ? 100 : 5, resetsAt: reset },
+            ...(capped && { secondary: { usedPercent: 32, resetsAt: reset + 3600 } }),
+            credits: { hasCredits: mode === 'credits', unlimited: false },
+            spendControlReached: mode === 'spend-control', rateLimitReachedType: null,
+          },
+        });
+        break;
+      case 'model/list':
+        respond(request, { data: [{ model: 'gpt-6.2-sol', displayName: 'Sol', supportedReasoningEfforts: [{ reasoningEffort: 'xhigh' }] }] });
+        break;
+      case 'thread/resume':
+      case 'thread/start':
+        if (mode === 'diagnostic-replay') {
+          const entry = JSON.parse(readFileSync(join(account, 'config.json'), 'utf8'));
+          // A first successful turn establishes the session used by the resume fixture.
+          if (entry.method !== 'thread/resume' || request.method === 'thread/resume') {
+            if (entry.stderr) await new Promise(resolve => process.stderr.write(entry.stderr + '\n', resolve));
+            if (entry.error) {
+              send({ id: request.id, error: entry.error });
+              break;
+            }
+            if (entry.outcome !== 'accepted') process.exit(entry.exit.code);
+          }
+        }
+        if (mode === 'config-type-error') {
+          const path = join(account, 'config.toml');
+          const value = readFileSync(path, 'utf8').trim().split(' = ')[1];
+          send({ id: request.id, error: { code: -32600, codexErrorInfo: 'other',
+            message: `failed to load configuration: ${path}:1:9\ninvalid type: integer \`${value}\`, expected a string` } });
+          break;
+        }
+        if (mode === 'mcp-capture') appendFileSync('codex-mcp.jsonl', JSON.stringify(request) + '\n');
+        model = request.params.model;
+        resumed = request.params.threadId;
+        respond(request, { thread: { id: threadId }, model, modelProvider: 'openai', reasoningEffort: 'xhigh' });
+        if (resumed && mode === 'usage') notify('thread/tokenUsage/updated', { turnId: 't0',
+          tokenUsage: { total: { inputTokens: 80, outputTokens: 20, cachedInputTokens: 33 } } });
+        break;
+      case 'turn/start': {
+        await gateTurn();
+        if (mode === 'check-read-context') {
+          const prompt = request.params.input[0].text;
+          checkReadContext(prompt);
+          requireMulticaContext();
+          if (!prompt.startsWith('original fixture request\n\n[Switchboard handoff]')) process.exit(92);
+        }
+        if (mode === 'multica') {
+          if (request.params.input[0].text.startsWith('Your operating instructions are in ./CLAUDE.md')) process.exit(92);
+          if (!args.some(arg => arg.startsWith('shell_environment_policy=') && arg.includes('"MULTICA_TOKEN"'))) process.exit(94);
+        }
+        if (['inspect-cap'].includes(mode)) {
+          requireMulticaContext();
+        } else if (!contextModes.includes(mode)) {
+          writeFileSync('codex-turn', 'started');
+        }
+        if (request.params.serviceTier !== 'default') process.exit(93);
+        respond(request, { turn: { id: 't1' } });
+        if (mode === 'usage') notify('thread/tokenUsage/updated', { turnId: 't1', tokenUsage: {
+          total: resumed ? { inputTokens: 90, outputTokens: 24, cachedInputTokens: 33 }
+            : { inputTokens: 10, outputTokens: 4, cachedInputTokens: 0 },
+        } });
+        if (mode === 'preprocessor-cap') {
+          notify('item/started', { item: {
+            type: 'commandExecution', id: 'rg-search', command: `/bin/zsh -lc '  rg "--pre-glob=*.txt" pattern .'`,
+          } });
+        }
+        if (['cap', 'inspect-cap', 'preprocessor-cap', 'outage'].includes(mode)) {
+          const error = { codexErrorInfo: mode === 'outage' ? 'serverOverloaded' : 'usageLimitExceeded' };
+          notify('error', { error, willRetry: false });
+          notify('turn/completed', { turn: { id: 't1', status: 'failed', error } });
+        } else if (mode === 'turn-read-timeout') {
+          const error = { codexErrorInfo: 'internalServerError', message: 'connection timed out while reading response' };
+          notify('turn/completed', { turn: { id: 't1', status: 'failed', error } });
+        } else if (mode === 'turn-error') {
+          const error = { codexErrorInfo: 'other', message: 'failed reading store\nfatal: auth token=fixture-secret-value-999 rejected' };
+          notify('turn/completed', { turn: { id: 't1', status: 'failed', error } });
+        } else if (mode === 'usage-private') {
+          const child = 'codex.child+fixture';
+          const item = { type: 'commandExecution', id: 'read-metadata', command: 'ls' };
+          notify('item/started', { item });
+          notify('item/completed', { item: { ...item, status: 'completed',
+            aggregatedOutput: `Read ${threadId} and ${child}` } });
+          notify('item/completed', { item: { type: 'collabAgentToolCall', id: 'collab', tool: 'wait',
+            status: 'completed', agentsStates: { [child]: { status: 'completed' } } } });
+          notify('turn/completed', { turn: { id: 't1', status: 'completed' } });
+        } else if (streamTools) {
+          const commandItem = { type: 'commandExecution', id: 'same', command };
+          const edit = { type: 'fileChange', id: 'same', changes: [
+            { path: 'sample.txt', kind: { type: 'update' }, diff: 'fixture-private' },
+          ] };
+          const child = { type: 'collabAgentToolCall', id: 'child', tool: 'wait', prompt: 'fixture-private', receiverThreadIds: ['child-thread'] };
+          notify('item/agentMessage/delta', { itemId: 'm1', delta: 'Working' });
+          notify('item/started', { item: { ...commandItem, status: 'inProgress' } });
+          await observeStream();
+          const completed = { ...commandItem, status: 'completed', exitCode: 0, aggregatedOutput: output, durationMs: 10 };
+          notify('item/completed', { item: completed });
+          notify('item/completed', { item: completed });
+          // The provider can report a completion without an earlier start.
+          notify('item/completed', { threadId: 'child-thread', item: { ...edit, status: 'failed' } });
+          notify('item/started', { item: { ...child, status: 'inProgress' } });
+          if (!streamFailure) notify('item/completed', { item: {
+            ...child, status: 'completed', agentsStates: { 'child-thread': { status: 'completed', message: 'fixture-private' } },
+          } });
+          notify('item/completed', { item: { type: 'reasoning', id: 'reasoning', summary: ['fixture-private'] } });
+          notify('item/completed', { item: { type: 'agentMessage', id: 'm1', text: 'Working' } });
+          notify('turn/completed', { turn: { id: 't1', status: streamFailure ? 'failed' : 'completed' } });
+        } else if (mode === 'split-secret') {
+          notify('item/agentMessage/delta', { itemId: 'm1', delta: 'prefix API_KEY=' });
+          await delay(150);
+          notify('item/agentMessage/delta', { itemId: 'm1', delta: 'fixture-secret-value-12345\ntoken sk_live_' });
+          await delay(150);
+          notify('item/agentMessage/delta', { itemId: 'm1', delta: '1234567890abcdef\ndone' });
+          notify('item/completed', { item: { type: 'agentMessage', id: 'm1', text: 'done' } });
+          notify('turn/completed', { turn: { id: 't1', status: 'completed' } });
+        } else {
+          if (mode === 'tools') {
+            const item = { type: 'commandExecution', id: 'codex-command', command: 'ls' };
+            notify('item/started', { item });
+            notify('item/completed', { item: { ...item, status: 'completed', aggregatedOutput: 'a.txt' } });
+            notify('item/completed', { item: { type: 'dynamicToolCall', id: 42, tool: 'fixture', status: 'failed',
+              error: { message: 'fixture error' } } });
+          }
+          const reply = contextModes.includes(mode)
+            ? inspectContext(request.params.input[0].text, resumed)
+            : 'ok';
+          notify('item/agentMessage/delta', { itemId: 'm1', delta: reply });
+          notify('item/completed', { item: { type: 'agentMessage', id: 'm1', text: reply } });
+          notify('turn/completed', { turn: { id: 't1', status: 'completed' } });
+        }
+        break;
+      }
+    }
+  }
+} else if (provider === 'agy') {
+  const prompt = switchArgs('-p');
+  if (args[0] === '--help') {
+    console.error(mode === 'inspect-no-add-dir' ? '  --model  Select model' : '  --add-dir  Add a workspace directory');
+    if (mode !== 'inspect-no-plugin') console.error('  plugin  Manage plugins');
+  } else if (args[0] === 'models') {
+    console.log('gemini-test-low\tGemini Test (Low)');
+    console.log('gemini-test-high\tGemini Test (High)');
+    console.log('claude-test\tClaude Test');
+  } else if (prompt.startsWith('/')) {
+    if (mode.endsWith('signed-out')) {
+      console.error('Authentication required');
+      process.exit(1);
+    }
+    const name = prompt.slice(1);
+    if (name === 'usage' && mode === 'usage-fixture') {
+      appendFileSync(join(account, 'usage-reads'), 'read\n');
+      if (existsSync(join(account, 'usage-offline'))) process.exit(1);
+    }
+    if (name === 'usage' && mode === 'preflight-outage') {
+      console.error('AGY_ERROR: {"code":"UNAVAILABLE","retryable":true}');
+      process.exit(3);
+    }
+    if (name === 'usage' && mode === 'preflight-tos') {
+      console.error('AGY_ERROR: {"status":403,"retryable":false,"message":"Account disabled for violating the Terms of Service"}');
+      process.exit(3);
+    }
+    const capped = mode === 'cap' || mode === 'usage-fixture';
+    const data = {
+      usage: { groups: [
+        { name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: capped ? 0 : 1, reset_time: new Date(reset * 1000).toISOString() }] },
+        { name: 'Claude and GPT models', buckets: [{ remaining_fraction: 1 }] },
+      ] },
+      config: { config: { useG1Credits: mode === 'enabled' } },
+      credits: { remaining_credits: mode === 'credits' ? 5 : 0 },
+      effort: { adjustable: true, available: ['low', 'high'] },
+      model: { id: 'gemini-resolved', effort: 'low' },
+    }[name];
+    send({ status: 'SUCCESS', command: { name, data } });
+  } else if (['handoff-error', 'handoff-cap', 'handoff-hang', 'handoff-local-error'].includes(mode)) {
+    await gateTurn();
+    writeFileSync('agy-turn', 'started');
+    const conversation_id = 'agy-session';
+    send({ event: 'init', conversation_id });
+    if (mode !== 'handoff-local-error') {
+      const shell = { conversation_id, step_index: 1, step_type: 'tool', tool_name: 'run_command' };
+      const parameters = { CommandLine: 'gh pr create --fill --token fixture-handoff-secret' };
+      send({ event: 'step_update', step_update: { ...shell, state: 'ACTIVE', tool_info: { parameters } } });
+      send({ event: 'step_update', step_update: { ...shell, state: 'DONE', tool_info: { parameters, output: 'created' } } });
+    }
+    writeFileSync('b.txt', 'agy partial\n');
+    if (mode === 'handoff-hang') await delay(20_000);
+    else {
+      if (mode === 'handoff-cap') console.error('AGY_ERROR: {"code":"RESOURCE_EXHAUSTED","retryable":false}');
+      else send({ event: 'result', result: { status: 'ERROR' } });
+      process.exitCode = 3;
+    }
+  } else {
+    if (mode === 'usage-fixture') writeFileSync(join(account, 'usage-sent-a-turn'), '');
+    await gateTurn();
+    if (['inspect-cap'].includes(mode)) {
+      requireMulticaContext();
+      console.error('AGY_ERROR: {"code":"RESOURCE_EXHAUSTED","retryable":false}');
+      process.exit(3);
+    }
+    if (!contextModes.includes(mode)) writeFileSync('agy-turn', 'started');
+    if (mode === 'debug-log-invalid') writeFileSync(switchArgs('--log-file'), Buffer.from([0xff, 0xfe, 0x0a]));
+    if (mode === 'debug-log') {
+      const log = switchArgs('--log-file');
+      writeFileSync(log, 'older\n' + 'x'.repeat(512 * 1024) + '\n' + JSON.stringify({ prompt, token: 'sk-ant-fake-provider-log' }));
+      send({ event: 'step_update', step_update: { step_type: 'tool', step_index: 7,
+        tool_name: 'view_file', tool_info: { parameters: { path: 'notes.txt' } } } });
+    }
+    if (mode === 'tos') {
+      console.error('AGY_ERROR: {"status":403,"retryable":false,"message":"Account disabled for violating the Terms of Service"}');
+      process.exit(3);
+    }
+    const reply = contextModes.includes(mode) ? inspectContext(prompt, switchArgs('--conversation')) : 'ok';
+    const privateUsage = mode === 'usage-private';
+    const conversation_id = switchArgs('--conversation', privateUsage ? '781a3967-41cd-4893-a2d9-753834d6e2fb' : 'agy-session');
+    send({ event: 'init', conversation_id, init: { model: 'gemini-test' } });
+    if (mode === 'usage-final' || mode === 'usage-capped' || privateUsage) {
+      const prefix = 'I1124 12:00:00.123456 1 http_helpers.go:100] URL: https://provider.example/v1:streamGenerateContent?alt=sse';
+      const firstTrace = mode === 'usage-capped' ? 'trace_capped_01234' : 'trace_final_012345';
+      writeFileSync(switchArgs('--log-file'), [
+        `${prefix} Trace: ${firstTrace} ResponseID: fixture-response-a`,
+        `${prefix} Trace: ${firstTrace} ResponseID: fixture-response-a`,
+        `${prefix} Trace: trace_common_12345 ResponseID: fixture-response-b`,
+        `conversationID=${JSON.stringify(conversation_id)}`,
+      ].join('\n') + '\n', { flag: 'a' });
+      const snapshot = (step_index, request_id, usage) => send({ event: 'step_update', step_update: {
+        conversation_id, step_index, step_type: 'agent_response', request_id, usage,
+      } });
+      snapshot(0, 'req_gy_1', { input_tokens: 10, cache_read_tokens: 0 });
+      snapshot(0, 'req_gy_1', { input_tokens: 10, output_tokens: 3, cache_read_tokens: 0 });
+      snapshot(1, 'req_gy_2', { input_tokens: 15, output_tokens: 4, cache_read_tokens: 0 });
+      if (privateUsage) {
+        const child = '047eaa5c-f418-441d-bc7e-f5ec3e774a40';
+        const step = fields => send({ event: 'step_update', step_update: { conversation_id, state: 'DONE', step_type: 'tool', ...fields } });
+        step({ step_index: 2, tool_info: { name: 'view_file', parameters: { path: 'notes.txt' },
+          output: { conversation_id, description: `parent ${conversation_id} finished`, note: `child ${child} queued` } } });
+        step({ step_index: 3, request_id: `req_${child}`,
+          subagent_info: { subagents: [{ role: 'reviewer', conversation_id: child }] } });
+        writeFileSync(switchArgs('--log-file'), `conversationID=${child}\nchild ${child} finished\n`, { flag: 'a' });
+      }
+      if (mode === 'usage-capped') {
+        console.error('AGY_ERROR: {"code":"RESOURCE_EXHAUSTED","retryable":false}');
+        process.exitCode = 3;
+      } else {
+        const num_turns = args.includes('--conversation') ? 2 : 1;
+        send({ event: 'result', result: { status: 'SUCCESS', response: 'ok', num_turns, usage: {
+          input_tokens: num_turns === 2 ? 55 : 30, output_tokens: 9,
+          cache_read_tokens: 0, thinking_tokens: 2, total_tokens: num_turns === 2 ? 66 : 41,
+        } } });
+      }
+    } else {
+      const step = fields => send({ event: 'step_update', step_update: { conversation_id, ...fields } });
+      if (streamTools) {
+        const shell = { step_index: 1, step_type: 'tool', tool_name: 'run_command' };
+        step({ step_type: 'agent_response', text_delta: 'Working' });
+        step({ ...shell, state: 'ACTIVE', tool_info: { parameters: { CommandLine: command } } });
+        await observeStream();
+        const completed = { ...shell, state: 'DONE', tool_info: { parameters: { CommandLine: command }, output }, duration_seconds: 0.01 };
+        step(completed);
+        step(completed);
+        step({ step_type: 'tool', step_index: 2, state: 'DONE', tool_info: {
+          name: 'write_file', parameters: {
+            path: 'sample.txt', apiKey: 'fixture-secret', secretAccessKey: 'synthetic-aws-field-value',
+          }, error: { message: 'write failed' },
+        } });
+        const child = { step_index: 3, step_type: 'tool', subagent_info: {
+          subagents: [{ role: 'reviewer', conversation_id: 'child', log_uri: 'fixture-private' }],
+        } };
+        step({ ...child, state: 'ACTIVE' });
+        if (!streamFailure) step({ ...child, state: 'DONE' });
+      } else {
+        step({ step_type: 'agent_response', text_delta: reply });
+      }
+      send({ event: 'result', result: { status: streamFailure ? 'ERROR' : 'SUCCESS', response: streamTools ? 'Working' : reply } });
+    }
+  }
+} else if (provider === 'opencode' && mode.startsWith('go-v2')) {
+  const { fakeOpenCodeV2 } = await import('./opencode-v2.mjs');
+  fakeOpenCodeV2(args, mode);
+} else if (provider === 'opencode') {
+  const sessionID = 'ses_go';
+  const firstStep = { type: 'step-finish', id: 'go-step-1', tokens: { input: 5, output: 8, cache: { read: 0 } } };
+  const lastStep = { type: 'step-finish', id: 'go-step-2', tokens: { input: 9, output: 3, cache: { read: 2 } } };
+  if (args[0] === 'auth' && args[1] === 'list') {
+    let signedOut = mode.endsWith('signed-out');
+    if (mode === 'go-from-store') {
+      try { signedOut = !JSON.parse(readFileSync(join(process.env.XDG_DATA_HOME, 'opencode/auth.json')))['opencode-go']; }
+      catch { signedOut = true; }
+    }
+    console.log(signedOut ? '0 credentials' : '● OpenCode Go api\n└ 1 credential');
+  } else if (args[0] === 'models') {
+    console.log('opencode-go/deepseek-v4.1-flash');
+    console.log(JSON.stringify({ name: 'DeepSeek', variants: { low: {}, max: {} } }, null, 2));
+  } else if (args[0] === 'export') {
+    const reply = mode === 'inspect-context' ? readFileSync(`${process.env.XDG_STATE_HOME}/inspect.json`, 'utf8') : 'ok';
+    send({ messages: [
+      { info: { role: 'user', variant: 'max' }, parts: [] },
+      { info: { role: 'assistant', providerID: 'opencode-go', modelID: 'deepseek-v4.1-flash' },
+        parts: [{ type: 'text', text: reply }, ...(mode === 'usage' ? [firstStep, lastStep] : [])] },
+    ] });
+  } else if (args[0] === 'serve') {
+    if (mode === 'go-mcp-capture') appendFileSync('go-mcp.jsonl', process.env.OPENCODE_CONFIG_CONTENT + '\n');
+    const auth = 'Basic ' + Buffer.from(`${process.env.OPENCODE_SERVER_USERNAME}:${process.env.OPENCODE_SERVER_PASSWORD}`).toString('base64');
+    let sse;
+    function event(type, properties = {}) {
+      sse.write(`data: ${JSON.stringify({ type, properties: { sessionID, ...properties } })}\n\n`);
+    }
+    const server = createServer(async (req, res) => {
+      if (req.headers.authorization !== auth) {
+        res.writeHead(401).end();
+        return;
+      }
+      const { pathname } = new URL(req.url, 'http://localhost');
+      if (pathname === '/event') {
+        if (mode === 'disconnect-before-connect') {
+          res.end();
+          return;
+        }
+        sse = res;
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        event('server.connected');
+      } else if (pathname.endsWith('/prompt_async')) {
+        let raw = '';
+        for await (const chunk of req) raw += chunk;
+        const parsed = JSON.parse(raw);
+        if (parsed.model.providerID !== 'opencode-go') {
+          res.writeHead(400).end();
+          return;
+        }
+        const reply = mode === 'inspect-context' ? inspectContext(parsed.parts?.[0]?.text ?? '') : 'ok';
+        if (mode === 'inspect-context') writeFileSync(`${process.env.XDG_STATE_HOME}/inspect.json`, reply);
+        else appendFileSync('go-turn', 'started\n');
+        if (mode === 'drop-prompt-ack') {
+          res.destroy();
+          return;
+        }
+        res.writeHead(204).end();
+        event('session.status', { status: { type: 'busy' } });
+        if (mode === 'cap') {
+          event('session.status', { status: { type: 'retry', action: { reason: 'account_rate_limit' }, next: reset * 1000 } });
+        } else if (mode === 'credits') {
+          event('session.error', { error: { name: 'CreditsError', data: { statusCode: 401 } } });
+        } else if (mode === 'disconnect-after-prompt') {
+          sse.end();
+        } else if (mode === 'disconnect-after-child-idle') {
+          const child = 'ses_go_child';
+          event('session.created', { sessionID: child, info: { id: child, parentID: sessionID } });
+          event('session.status', { sessionID: child, status: { type: 'busy' } });
+          event('session.status', { sessionID: child, status: { type: 'idle' } });
+          event('session.idle', { sessionID: child });
+          sse.end();
+        } else if (mode === 'retry-then-disconnect') {
+          event('message.updated', { info: {
+            id: 'go-assistant', role: 'assistant',
+            error: { name: 'APIError', data: { statusCode: 503, message: 'fixture transport failure' } },
+          } });
+          event('session.status', { status: {
+            type: 'retry', attempt: 1, message: 'fixture retry scheduled', next: Date.now() + 30000,
+          } });
+          sse.end();
+        } else if (mode === 'retry-status-outage') {
+          event('session.status', { status: {
+            type: 'retry', attempt: 1, message: 'ECONNRESET', next: Date.now() + 30000,
+          } });
+          sse.end();
+        } else {
+          event('message.updated', { info: { role: 'assistant', id: 'go-assistant' } });
+          const part = fields => event('message.part.updated', { part: { messageID: 'go-assistant', sessionID, ...fields } });
+          if (mode === 'usage') part(firstStep);
+          if (mode === 'usage-private') {
+            const child = 'ses.go+child';
+            part({ type: 'tool', tool: 'read', callID: 'read-metadata', state: {
+              status: 'completed', input: { path: 'notes.txt' }, output: `Read ${sessionID} and ${child}`,
+            } });
+            event('session.created', { sessionID: child, info: { id: child, parentID: sessionID } });
+          } else if (streamTools) {
+            const tool = (name, id, state) => part({ type: 'tool', tool: name, callID: id, id, state });
+            part({ type: 'text', id: 'go-text', text: 'Working' });
+            const input = { command };
+            tool('bash', 'first', { status: 'pending', input: {}, raw: 'fixture-private' });
+            tool('bash', 'first', { status: 'running', input });
+            await observeStream();
+            const completed = { status: 'completed', input, output, time: { start: 1, end: 11 }, metadata: { raw: 'fixture-private' } };
+            tool('bash', 'first', completed);
+            tool('bash', 'first', completed);
+            tool('write', 'second', { status: 'error', input: { filePath: 'sample.txt' }, error: 'write failed' });
+            tool('task', 'child', { status: 'running', input: { description: 'Review', prompt: 'fixture-private' } });
+            if (!streamFailure) tool('task', 'child', { status: 'completed', input: {}, output: 'Child completed' });
+            part({ type: 'reasoning', id: 'go-reasoning', text: 'fixture-private' });
+            event('message.part.delta', { messageID: 'go-assistant', partID: 'unknown', field: 'text', delta: 'fixture-private' });
+           } else if (mode === 'tools') {
+             const tool = { type: 'tool', tool: 'bash', callID: 'go-command', input: { command: 'ls' } };
+             const update = (call, state) => part({ ...call, state });
+             update(tool, { status: 'pending' });
+             update(tool, { status: 'running', input: tool.input });
+             update(tool, { status: 'completed', input: tool.input, output: 'a.txt' });
+             update(tool, { status: 'completed', input: tool.input, output: 'a.txt' });
+             update({ type: 'tool', tool: 'read', callID: 'go-read' },
+               { status: 'error', input: { path: 'missing.txt' }, error: 'no such file' });
+             part({ type: 'text', id: 'go-text', text: 'ok' });
+          } else {
+            part({ type: 'text', id: 'go-text', text: reply });
+          }
+          if (streamFailure) event('session.error', { error: { name: 'UnknownError' } });
+          else event('session.idle');
+        }
+      } else {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ id: sessionID }));
+      }
+    });
+    server.listen(0, '127.0.0.1', () => console.log(`opencode server listening on http://127.0.0.1:${server.address().port}`));
+  }
+}

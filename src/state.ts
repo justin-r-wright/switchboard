@@ -1,0 +1,357 @@
+import { homedir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
+import { releaseIdPattern } from './gateway.js';
+import { atomicJson, privateDirectory, readPrivate, withLock } from './storage.js';
+import {
+  closeSync, constants, fchmodSync, fstatSync, linkSync, lstatSync, openSync, readdirSync, readSync, rmSync, writeFileSync,
+} from 'node:fs';
+import type { Account, Attempt, Job, Origin, Provider, Route, Session, Window } from './types.js';
+
+export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiKeySource'> &
+  Partial<Pick<Attempt, 'sideEffects' | 'uncertainActions'>> & {
+    provider: Provider;
+    account: string;
+    model: string;
+    effort: Route['effort'];
+    outcome: Attempt['outcome'] | 'skipped';
+    resetAt?: string;
+    phase?: 'preflight';
+    handoff?: boolean;
+    handoffText?: string;
+    alarm?: boolean;
+    started?: string;
+    ended?: string;
+    tokens?: Partial<Record<'input' | 'output' | 'cacheRead' | 'cacheWrite', number>>;
+  };
+
+export type RunLog = {
+  run: string;
+  class: string;
+  platform: Job['platform'];
+  started: string;
+  ended: string;
+  outcome: 'ok' | 'failed' | 'review';
+  build?: string;
+  cwd?: string;
+  origin?: Origin;
+  review?: { reason: 'uncertain_side_effects'; recovery: 'inspect_and_resume' };
+  attempts: RouteLog[];
+};
+
+export type Cap = { account: string; scope: string; until: string | null; reason: string; resetAt?: string };
+const unknownResetMs = 15 * 60 * 1000;
+
+export function statePath(name: string): string {
+  return join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'switchboard', name);
+}
+
+export const runIdPattern = /^r_[a-z0-9-]{1,64}$/;
+
+type RunCheckpoint = Pick<RunLog, 'run' | 'class' | 'platform' | 'started' | 'build'> & {
+  pid: number;
+  cwd: string;
+  host?: string;
+  route?: Pick<RouteLog, 'provider' | 'account' | 'model' | 'effort'>;
+};
+
+function checkpointDirectory(create = false): string | undefined {
+  const root = statePath('');
+  const path = join(root, 'checkpoints');
+  for (const [directory, forbiddenMode] of [[root, 0o022], [path, 0o077]] as const) {
+    if (create) privateDirectory(directory);
+    const info = lstatSync(directory, { throwIfNoEntry: false });
+    if (!info) return;
+    if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & forbiddenMode) !== 0) {
+      throw new Error('Run checkpoints require private, owner-controlled state directories');
+    }
+  }
+  return path;
+}
+
+export function startCheckpoint(log: RunLog, cwd: string): RunCheckpoint {
+  const { run, class: className, platform, started, build } = log;
+  if (!runIdPattern.test(run)) throw new Error('Invalid run ID');
+  const checkpoint = {
+    run, class: className, platform, started, build, cwd: resolve(cwd), pid: process.pid, host: log.origin?.agentName,
+  };
+  atomicJson(join(checkpointDirectory(true)!, `${run}.json`), checkpoint, linkSync);
+  return checkpoint;
+}
+
+export function checkpointRoute(checkpoint: RunCheckpoint, provider: Provider, route: Route): void {
+  const { account, model, effort } = route;
+  atomicJson(join(checkpointDirectory(true)!, `${checkpoint.run}.json`),
+    { ...checkpoint, route: { provider, account, model, effort } });
+}
+
+export function retireCheckpoint(checkpoint: RunCheckpoint): void {
+  try {
+    const directory = checkpointDirectory();
+    if (directory) rmSync(join(directory, `${checkpoint.run}.json`), { force: true });
+  } catch { /* the terminal summary takes precedence if cleanup fails */ }
+}
+
+type Recovery = {
+  run: string;
+  state: 'live' | 'terminal' | 'interrupted' | 'unknown';
+  build?: string;
+  platform?: Job['platform'];
+  cwd?: string;
+  outcome?: RunLog['outcome'];
+  nextAction: string;
+};
+
+function readCheckpoint(dir: string, id: string): RunCheckpoint | undefined {
+  const path = join(dir, `${id}.json`);
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (!info) return;
+  if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) {
+    throw new Error('Invalid run checkpoint file');
+  }
+  const raw = readPrivate(path, { readOnly: true });
+  if (raw === undefined) return;
+  const entry = JSON.parse(raw) as RunCheckpoint;
+  if (!entry || entry.run !== id || !Number.isSafeInteger(entry.pid) || entry.pid <= 0 || entry.pid > 0x7fffffff ||
+      typeof entry.cwd !== 'string' || !isAbsolute(entry.cwd) ||
+      (entry.build !== undefined && (typeof entry.build !== 'string' || !releaseIdPattern.test(entry.build))) ||
+      !['cli', 'acp', 'multica'].includes(entry.platform)) throw new Error('Invalid run checkpoint');
+  return entry;
+}
+
+function unresolved({ run, build, platform, cwd, pid }: RunCheckpoint): Recovery {
+  // A PID can be reused. If it is present, defer to the host rather than infer an interruption.
+  if (isAlive(pid)) {
+    return { run, build, platform, cwd, state: 'live',
+      nextAction: 'The recorded worker PID is present. Check the original host connection for its result.' };
+  }
+  const nextTurn = platform === 'acp'
+    ? 'For unfinished work, open a fresh ACP session with the host tools and a handoff.'
+    : platform === 'multica'
+      ? 'For unfinished work, use a matching saved host/provider conversation for a confirmed next turn.'
+      : 'For unfinished work, submit only the confirmed remaining steps using a handoff.';
+  return { run, build, platform, cwd, state: 'interrupted',
+    nextAction: `Review the host result, tool receipts, original worktree and any timeline or handoff. The provider may have continued after the worker stopped. ${nextTurn}` };
+}
+
+export function recoverRuns(run: string): Recovery;
+export function recoverRuns(): Recovery[];
+export function recoverRuns(run?: string): Recovery | Recovery[] {
+  if (run !== undefined && !runIdPattern.test(run)) throw new Error('Invalid run ID');
+  if (!run) {
+    const dir = checkpointDirectory();
+    if (!dir) return [];
+    const ids = readdirSync(dir).sort().filter(name => name.endsWith('.json'))
+      .map(name => name.slice(0, -5)).filter(id => runIdPattern.test(id));
+    if (!ids.length) return [];
+    const completed = new Set(readRuns(Number.MAX_SAFE_INTEGER, { readOnly: true }).map(entry => entry.run));
+    return ids.filter(id => !completed.has(id)).flatMap(id => {
+      const checkpoint = readCheckpoint(dir, id);
+      return checkpoint ? [unresolved(checkpoint)] : [];
+    });
+  }
+  const summary = readRuns(Number.MAX_SAFE_INTEGER, { readOnly: true }).find(entry => entry.run === run);
+  if (summary) {
+    const { build, platform, cwd, outcome } = summary;
+    return { run, build, platform, cwd, outcome, state: 'terminal',
+      nextAction: outcome === 'review'
+        ? 'Reconcile delivery with the host, then inspect original tool results and the worktree before resuming unfinished work.'
+        : 'Reconcile the recorded result with the host history before taking any further action. Keep completed work in history.' };
+  }
+  const dir = checkpointDirectory();
+  const checkpoint = dir && readCheckpoint(dir, run);
+  return checkpoint ? unresolved(checkpoint) : {
+    run, state: 'unknown', nextAction: 'Check the original host history for the run and its result.',
+  };
+}
+
+export type ActiveRun = {
+  run: string;
+  pid: number;
+  class: string;
+  started: string;
+  provider?: Provider;
+  account?: string;
+};
+
+const activeRunName = /^[a-z0-9_-]{1,128}$/i;
+
+function isAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+function writeActiveRun(run: ActiveRun): void {
+  if (!activeRunName.test(run.run)) return;
+  try { atomicJson(statePath(`active/${run.run}.json`), run); } catch { /* advisory registry */ }
+}
+
+export function markRunActive(log: Pick<RunLog, 'run' | 'class' | 'started'>): ActiveRun {
+  const run = { run: log.run, class: log.class, started: log.started, pid: process.pid };
+  writeActiveRun(run);
+  return run;
+}
+
+export function markAttempt(run: ActiveRun, account: Pick<Account, 'provider' | 'id'>): void {
+  writeActiveRun({ ...run, provider: account.provider, account: account.id });
+}
+
+export function clearRunActive(run: ActiveRun): void {
+  if (!activeRunName.test(run.run)) return;
+  try { rmSync(statePath(`active/${run.run}.json`), { force: true }); } catch { /* advisory registry */ }
+}
+
+export function activeRuns(): ActiveRun[] {
+  let entries: string[];
+  try { entries = readdirSync(statePath('active')); } catch { return []; }
+  const runs: ActiveRun[] = [];
+  for (const entry of entries) {
+    if (!entry.endsWith('.json') || !activeRunName.test(entry.slice(0, -5))) continue;
+    const path = statePath(`active/${entry}`);
+    try {
+      const run: ActiveRun = JSON.parse(readPrivate(path) ?? 'null');
+      if (!run || run.run !== entry.slice(0, -5)) continue;
+      if (isAlive(run.pid)) runs.push(run);
+      else rmSync(path, { force: true });
+    } catch { /* unreadable registry entry */ }
+  }
+  return runs;
+}
+
+type UpdateMarker = { pid: number; tool: string; started: string };
+export const cliUpdateTimeoutMs = 10 * 60_000;
+
+function updatePath(provider: Provider): string {
+  return statePath(`updating/${provider}.json`);
+}
+
+function readUpdate(path: string): UpdateMarker | undefined {
+  return JSON.parse(readPrivate(path) ?? 'null') ?? undefined;
+}
+
+export function updatingProvider(provider: Provider): UpdateMarker | undefined {
+  try {
+    const update = readUpdate(updatePath(provider));
+    if (update && Date.now() - Date.parse(update.started) < cliUpdateTimeoutMs && isAlive(update.pid)) return update;
+  } catch { /* advisory router hold */ }
+}
+
+export async function markUpdating(provider: Provider, tool: string): Promise<UpdateMarker | undefined> {
+  const path = updatePath(provider);
+  return withLock(path, () => {
+    if (updatingProvider(provider)) return;
+    const update = { pid: process.pid, tool, started: new Date().toISOString() };
+    atomicJson(path, update);
+    return update;
+  });
+}
+
+export async function clearUpdating(provider: Provider, marker: UpdateMarker): Promise<void> {
+  const path = updatePath(provider);
+  await withLock(path, () => {
+    const update = readUpdate(path);
+    if (update?.pid === marker.pid && update.tool === marker.tool && update.started === marker.started) {
+      rmSync(path, { force: true });
+    }
+  });
+}
+
+function readObject<T>(path: string, { readOnly = false } = {}): Record<string, T> {
+  return JSON.parse(readPrivate(path, { readOnly }) ?? '{}') as Record<string, T>;
+}
+
+export function activeCaps({ readOnly = false } = {}): Cap[] {
+  return Object.values(readObject<Cap>(statePath('caps.json'), { readOnly }))
+    .filter(cap => cap.until === null || Date.parse(cap.until) > Date.now());
+}
+
+export async function recordCap(account: string, scope: string, reason: string, resetAt?: string): Promise<void> {
+  const path = statePath('caps.json');
+  const until = scope === 'blocked' ? null
+    : resetAt && Number.isFinite(Date.parse(resetAt)) ? resetAt
+    : new Date(Date.now() + unknownResetMs).toISOString();
+  await withLock(path, () => {
+    const caps = readObject<Cap>(path);
+    const key = `${account}:${scope}`;
+    const previous = caps[key];
+    if (!previous || until === null || (previous.until && Date.parse(until) >= Date.parse(previous.until))) {
+      caps[key] = { account, scope, until, reason, resetAt };
+    }
+    atomicJson(path, caps);
+  });
+}
+
+/** Lifts this account's pool caps where every live window for that pool has quota left. Returns the lifted scopes. */
+export async function liftPoolCaps(account: string, windows: Window[] = []): Promise<string[]> {
+  const path = statePath('caps.json');
+  return withLock(path, () => {
+    const caps = readObject<Cap>(path);
+    const lifted: string[] = [];
+    for (const [key, cap] of Object.entries(caps)) {
+      if (cap.account !== account) continue;
+      const pool = windows.filter(({ appliesTo }) => appliesTo && 'pool' in appliesTo && appliesTo.pool === cap.scope);
+      if (pool.length && pool.every(window => (window.remainingPercent ?? 0) > 0)) {
+        delete caps[key];
+        lifted.push(cap.scope);
+      }
+    }
+    if (lifted.length) atomicJson(path, caps);
+    return lifted;
+  });
+}
+
+export async function appendRun(run: RunLog): Promise<void> {
+  const path = statePath('runs.jsonl');
+  await withLock(path, () => {
+    const fd = openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600);
+    try {
+      const info = fstatSync(fd);
+      if (!info.isFile() || info.uid !== process.getuid?.()) throw new Error('run log must be a regular file owned by the current user');
+      if ((info.mode & 0o777) !== 0o600) fchmodSync(fd, 0o600);
+      const byte = Buffer.alloc(1);
+      const incomplete = info.size > 0 && readSync(fd, byte, 0, 1, info.size - 1) === 1 && byte[0] !== 10;
+      writeFileSync(fd, (incomplete ? '\n' : '') + JSON.stringify(run) + '\n');
+    } finally {
+      closeSync(fd);
+    }
+  });
+}
+
+export function readRuns(limit = 50, { readOnly = false } = {}): RunLog[] {
+  if (!Number.isSafeInteger(limit) || limit < 0) throw new Error('limit must be a non-negative integer');
+  if (!limit) return [];
+  const lines = (readPrivate(statePath('runs.jsonl'), { readOnly }) ?? '').split('\n');
+  // An append interrupted by a process crash can leave a partial final line.
+  const entries: { run: RunLog; started: number }[] = [];
+  for (const line of lines) {
+    if (!line) continue;
+    try {
+      const run = JSON.parse(line) as RunLog;
+      if (!run || typeof run !== 'object' || !Array.isArray(run.attempts)) continue;
+      const started = typeof run.started === 'string' ? Date.parse(run.started) : NaN;
+      entries.push({ run, started: Number.isFinite(started) ? started : -Infinity });
+    } catch {
+      continue;
+    }
+  }
+  return entries.sort((a, b) => b.started - a.started).slice(0, limit).map(({ run }) => run);
+}
+
+export function readSession(id: string): Session | undefined {
+  const sessions = readObject<Session>(statePath('sessions.json'));
+  return Object.hasOwn(sessions, id) ? sessions[id] : undefined;
+}
+
+export async function saveSession(id: string, session: Session): Promise<void> {
+  if (!/^sb_[a-z0-9-]+$/.test(id)) throw new Error('Invalid shim session id');
+  const path = statePath('sessions.json');
+  await withLock(path, () => {
+    const sessions = readObject<Session>(path);
+    sessions[id] = session;
+    atomicJson(path, sessions);
+  });
+}

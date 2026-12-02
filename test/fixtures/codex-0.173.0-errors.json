@@ -1,0 +1,450 @@
+[
+ {
+  "name": "baseline-empty-home",
+  "planted": [],
+  "method": "thread/start",
+  "outcome": "accepted",
+  "ms": 9,
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": ""
+ },
+ {
+  "name": "verifier-case-model-integer",
+  "planted": [
+   "824531987613"
+  ],
+  "method": "thread/start",
+  "outcome": "error",
+  "ms": 1,
+  "error": {
+   "code": -32600,
+   "message": "failed to load configuration: /private<ROOT>/codex/config.toml:1:9: invalid type: integer `824531987613`, expected a string"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_app_server\u001b[0m\u001b[2m:\u001b[0m Invalid configuration; using defaults. /private<ROOT>/codex/config.toml:1:9: invalid type: integer `824531987613`, expected a string\n"
+ },
+ {
+  "name": "B toml unterminated secret string",
+  "planted": [
+   "CANARYb7Qk2xLm9"
+  ],
+  "method": "thread/start",
+  "outcome": "error",
+  "ms": 0,
+  "error": {
+   "code": -32600,
+   "message": "failed to load configuration: /private<ROOT>/codex/config.toml:4:29: invalid basic string, expected `\"`"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_app_server\u001b[0m\u001b[2m:\u001b[0m Invalid configuration; using defaults. /private<ROOT>/codex/config.toml:4:29: invalid basic string, expected `\"`\n"
+ },
+ {
+  "name": "C approval_policy bad enum",
+  "planted": [
+   "CANARYc8Rt3yNp4"
+  ],
+  "method": "thread/start",
+  "outcome": "error",
+  "ms": 1,
+  "error": {
+   "code": -32600,
+   "message": "failed to load configuration: /private<ROOT>/codex/config.toml:1:19: unknown variant `CANARYc8Rt3yNp4`, expected one of `untrusted`, `on-failure`, `on-request`, `granular`, `never`"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_app_server\u001b[0m\u001b[2m:\u001b[0m Invalid configuration; using defaults. /private<ROOT>/codex/config.toml:1:19: unknown variant `CANARYc8Rt3yNp4`, expected one of `untrusted`, `on-failure`, `on-request`, `granular`, `never`\n"
+ },
+ {
+  "name": "D sandbox_mode bad enum",
+  "planted": [
+   "CANARYd5Wz6vHs1"
+  ],
+  "method": "thread/start",
+  "outcome": "error",
+  "ms": 1,
+  "error": {
+   "code": -32600,
+   "message": "failed to load configuration: /private<ROOT>/codex/config.toml:1:16: unknown variant `CANARYd5Wz6vHs1`, expected one of `read-only`, `workspace-write`, `danger-full-access`"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_app_server\u001b[0m\u001b[2m:\u001b[0m Invalid configuration; using defaults. /private<ROOT>/codex/config.toml:1:16: unknown variant `CANARYd5Wz6vHs1`, expected one of `read-only`, `workspace-write`, `danger-full-access`\n"
+ },
+ {
+  "name": "E1 auth.json bare token",
+  "planted": [
+   "CANARYe2Jf7uGq8"
+  ],
+  "method": "thread/start",
+  "outcome": "accepted",
+  "ms": 12,
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": ""
+ },
+ {
+  "name": "E2 auth.json trailing comma",
+  "planted": [
+   "CANARYf3Kg8vHr9"
+  ],
+  "method": "thread/start",
+  "outcome": "accepted",
+  "ms": 10,
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": ""
+ },
+ {
+  "name": "E3 auth.json wrong type",
+  "planted": [
+   "918273645546"
+  ],
+  "method": "thread/start",
+  "outcome": "accepted",
+  "ms": 10,
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": ""
+ },
+ {
+  "name": "F required stdio MCP missing command",
+  "planted": [
+   "CANARYh5Lh9wJs1"
+  ],
+  "method": "thread/start",
+  "outcome": "error",
+  "ms": 7,
+  "error": {
+   "code": -32603,
+   "message": "error creating thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: demo: No such file or directory (os error 2)"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_core::session\u001b[0m\u001b[2m:\u001b[0m Failed to create session: required MCP servers failed to initialize: demo: No such file or directory (os error 2)\n"
+ },
+ {
+  "name": "F2 required stdio MCP exits at once",
+  "planted": [
+   "CANARYi6Mi1xKt2"
+  ],
+  "method": "thread/start",
+  "outcome": "error",
+  "ms": 527,
+  "error": {
+   "code": -32603,
+   "message": "error creating thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: demo: handshaking with MCP server failed: connection closed: initialize response: connection closed: initialize response"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_core::session\u001b[0m\u001b[2m:\u001b[0m Failed to create session: required MCP servers failed to initialize: demo: handshaking with MCP server failed: connection closed: initialize response: connection closed: initialize response\n"
+ },
+ {
+  "name": "F3 required stdio MCP prints non-protocol text",
+  "planted": [
+   "CANARYj7Nj2yLu3"
+  ],
+  "method": "thread/start",
+  "outcome": "error",
+  "ms": 2535,
+  "error": {
+   "code": -32603,
+   "message": "error creating thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: demo: handshaking with MCP server failed: connection closed: initialize response: connection closed: initialize response"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_core::session\u001b[0m\u001b[2m:\u001b[0m Failed to create session: required MCP servers failed to initialize: demo: handshaking with MCP server failed: connection closed: initialize response: connection closed: initialize response\n"
+ },
+ {
+  "name": "G required http MCP refused",
+  "planted": [
+   "CANARYk8Ok3zMv4"
+  ],
+  "method": "thread/start",
+  "outcome": "error",
+  "ms": 1263,
+  "error": {
+   "code": -32603,
+   "message": "error creating thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: demo: handshaking with MCP server failed: Send message error Transport [codex_rmcp_client::tool_list_changes::ToolListChanges<codex_rmcp_client::event_notification_transport::EventNotificationTransport<rmcp::transport::worker::WorkerTransport<rmcp::transport::streamable_http_client::StreamableHttpClientWorker<codex_rmcp_client::http_client_adapter::StreamableHttpClientAdapter>>>>] error: Client error: HTTP request failed: http/request failed: error sending request for url (http://127.0.0.1:9/mcp?key=CANARYk8Ok3zMv4), when send initialize request: Send message error Transport [codex_rmcp_client::tool_list_changes::ToolListChanges<codex_rmcp_client::event_notification_transport::EventNotificationTransport<rmcp::transport::worker::WorkerTransport<rmcp::transport::streamable_http_client::StreamableHttpClientWorker<codex_rmcp_client::http_client_adapter::StreamableHttpClientAdapter>>>>] error: Client error: HTTP request failed: http/request failed: error sending request for url (http://127.0.0.1:9/mcp?key=CANARYk8Ok3zMv4), when send initialize request"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mrmcp::transport::worker\u001b[0m\u001b[2m:\u001b[0m worker quit with fatal: Transport channel closed, when Client(HttpRequest(HttpRequest(\"http/request failed: error sending request for url (http://127.0.0.1:9/mcp?key=CANARYk8Ok3zMv4)\")))\n\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mrmcp::transport::worker\u001b[0m\u001b[2m:\u001b[0m worker quit with fatal: Transport channel closed, when Client(HttpRequest(HttpRequest(\"http/request failed: error sending request for url (http://127.0.0.1:9/mcp?key=CANARYk8Ok3zMv4)\")))\n\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mrmcp::transport::worker\u001b[0m\u001b[2m:\u001b[0m worker quit with fatal: Transport channel closed, when Client(HttpRequest(HttpRequest(\"http/request failed: error sending request for url (http://127.0.0.1:9/mcp?key=CANARYk8Ok3zMv4)\")))\n\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_core::session\u001b[0m\u001b[2m:\u001b[0m Failed to create session: required MCP servers failed to initialize: demo: handshaking with MCP server failed: Send message error Transport [codex_rmcp_client::tool_list_changes::ToolListChanges<codex_rmcp_client::event_notification_transport::EventNotificationTransport<rmcp::transport::worker::WorkerTransport<rmcp::transport::streamable_http_client::StreamableHttpClientWorker<codex_rmcp_client::http_client_adapter::StreamableHttpClientAdapter>>>>] error: Client error: HTTP request failed: http/request failed: error sending request for url (http://127.0.0.1:9/mcp?key=CANARYk8Ok3zMv4), when send initialize request: Send message error Transport [codex_rmcp_client::tool_list_changes::ToolListChanges<codex_rmcp_client::event_notification_transport::EventNotificationTransport<rmcp::transport::worker::WorkerTransport<rmcp::transport::streamable_http_client::StreamableHttpClientWorker<codex_rmcp_client::http_client_adapter::StreamableHttpClientAdapter>>>>] error: Client error: HTTP request failed: http/request failed: error sending request for url (http://127.0.0.1:9/mcp?key=CANARYk8Ok3zMv4), when send initialize request\n"
+ },
+ {
+  "name": "H mcp command wrong type",
+  "planted": [
+   "12345678901"
+  ],
+  "method": "thread/start",
+  "outcome": "error",
+  "ms": 1,
+  "error": {
+   "code": -32600,
+   "message": "failed to load configuration: /private<ROOT>/codex/config.toml:2:11: invalid type: integer `12345678901`, expected a string"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_app_server\u001b[0m\u001b[2m:\u001b[0m Invalid configuration; using defaults. /private<ROOT>/codex/config.toml:2:11: invalid type: integer `12345678901`, expected a string\n"
+ },
+ {
+  "name": "I unknown profile",
+  "planted": [
+   "CANARYl9Pl4aNw5"
+  ],
+  "method": "thread/start",
+  "outcome": "error",
+  "ms": 1,
+  "error": {
+   "code": -32600,
+   "message": "failed to load configuration: legacy `profile = \"CANARYl9Pl4aNw5\"` config is no longer supported; use `--profile CANARYl9Pl4aNw5` with `CANARYl9Pl4aNw5.config.toml` instead"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_app_server\u001b[0m\u001b[2m:\u001b[0m Invalid configuration; using defaults. legacy `profile = \"CANARYl9Pl4aNw5\"` config is no longer supported; use `--profile CANARYl9Pl4aNw5` with `CANARYl9Pl4aNw5.config.toml` instead\n"
+ },
+ {
+  "name": "J bad reasoning effort in file",
+  "planted": [
+   "CANARYm1Qm5bOx6"
+  ],
+  "method": "thread/start",
+  "outcome": "accepted",
+  "ms": 11,
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": ""
+ },
+ {
+  "name": "J2 bad reasoning effort in thread/start config",
+  "planted": [
+   "CANARYn2Rn6cPy7"
+  ],
+  "method": "thread/start",
+  "outcome": "accepted",
+  "ms": 23,
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": ""
+ },
+ {
+  "name": "K toml duplicate secret key",
+  "planted": [
+   "CANARYo3So7dQz8"
+  ],
+  "method": "thread/start",
+  "outcome": "error",
+  "ms": 0,
+  "error": {
+   "code": -32600,
+   "message": "failed to load configuration: /private<ROOT>/codex/config.toml:5:1: duplicate key"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_app_server\u001b[0m\u001b[2m:\u001b[0m Invalid configuration; using defaults. /private<ROOT>/codex/config.toml:5:1: duplicate key\n"
+ },
+ {
+  "name": "L mcp both url and command",
+  "planted": [
+   "CANARYp4Tp8eRa9"
+  ],
+  "method": "thread/start",
+  "outcome": "error",
+  "ms": 2,
+  "error": {
+   "code": -32600,
+   "message": "failed to load configuration: /private<ROOT>/codex/config.toml:1:1: url is not supported for stdio"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_app_server\u001b[0m\u001b[2m:\u001b[0m Invalid configuration; using defaults. /private<ROOT>/codex/config.toml:1:1: url is not supported for stdio\n"
+ },
+ {
+  "name": "N toml bare unquoted secret",
+  "planted": [
+   "CANARYq5Uq9fSb1"
+  ],
+  "method": "thread/start",
+  "outcome": "error",
+  "ms": 1,
+  "error": {
+   "code": -32600,
+   "message": "failed to load configuration: /private<ROOT>/codex/config.toml:1:29: string values must be quoted, expected literal string"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_app_server\u001b[0m\u001b[2m:\u001b[0m Invalid configuration; using defaults. /private<ROOT>/codex/config.toml:1:29: string values must be quoted, expected literal string\n"
+ },
+ {
+  "name": "O config.toml unreadable",
+  "planted": [],
+  "method": "thread/start",
+  "outcome": "error",
+  "ms": 0,
+  "error": {
+   "code": -32600,
+   "message": "failed to load configuration: Failed to read config file /private<ROOT>/codex/config.toml: Permission denied (os error 13)"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_app_server\u001b[0m\u001b[2m:\u001b[0m Invalid configuration; using defaults. Failed to read config file /private<ROOT>/codex/config.toml: Permission denied (os error 13)\n"
+ },
+ {
+  "name": "P resume unknown thread",
+  "planted": [
+   "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001"
+  ],
+  "method": "thread/resume",
+  "outcome": "error",
+  "ms": 3,
+  "error": {
+   "code": -32600,
+   "message": "no rollout found for thread id 0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": ""
+ },
+ {
+  "name": "Q cwd missing",
+  "planted": [],
+  "method": "thread/start",
+  "outcome": "accepted",
+  "ms": 8,
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": ""
+ },
+ {
+  "name": "R model_providers bad table",
+  "planted": [
+   "CANARYr6Vr1gTc2"
+  ],
+  "method": "thread/start",
+  "outcome": "error",
+  "ms": 1,
+  "error": {
+   "code": -32600,
+   "message": "failed to load configuration: /private<ROOT>/codex/config.toml:3:11: invalid type: sequence, expected a string"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_app_server\u001b[0m\u001b[2m:\u001b[0m Invalid configuration; using defaults. /private<ROOT>/codex/config.toml:3:11: invalid type: sequence, expected a string\n"
+ },
+ {
+  "name": "S mcp env non-string",
+  "planted": [
+   "77441122336655"
+  ],
+  "method": "thread/start",
+  "outcome": "error",
+  "ms": 0,
+  "error": {
+   "code": -32600,
+   "message": "failed to load configuration: /private<ROOT>/codex/config.toml:4:13: invalid type: integer `77441122336655`, expected a string"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_app_server\u001b[0m\u001b[2m:\u001b[0m Invalid configuration; using defaults. /private<ROOT>/codex/config.toml:4:13: invalid type: integer `77441122336655`, expected a string\n"
+ },
+ {
+  "name": "T required http MCP answers 401",
+  "planted": [
+   "CANARYt7Wt2hUd3"
+  ],
+  "method": "thread/start",
+  "outcome": "error",
+  "ms": 10,
+  "error": {
+   "code": -32603,
+   "message": "error creating thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: github: handshaking with MCP server failed: Send message error Transport [codex_rmcp_client::tool_list_changes::ToolListChanges<codex_rmcp_client::event_notification_transport::EventNotificationTransport<rmcp::transport::worker::WorkerTransport<rmcp::transport::streamable_http_client::StreamableHttpClientWorker<codex_rmcp_client::http_client_adapter::StreamableHttpClientAdapter>>>>] error: Auth required, when send initialize request: Send message error Transport [codex_rmcp_client::tool_list_changes::ToolListChanges<codex_rmcp_client::event_notification_transport::EventNotificationTransport<rmcp::transport::worker::WorkerTransport<rmcp::transport::streamable_http_client::StreamableHttpClientWorker<codex_rmcp_client::http_client_adapter::StreamableHttpClientAdapter>>>>] error: Auth required, when send initialize request"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mrmcp::transport::worker\u001b[0m\u001b[2m:\u001b[0m worker quit with fatal: Transport channel closed, when AuthRequired(AuthRequiredError { www_authenticate_header: \"Bearer error=\\\"invalid_token\\\"\" })\n\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_core::session\u001b[0m\u001b[2m:\u001b[0m Failed to create session: required MCP servers failed to initialize: github: handshaking with MCP server failed: Send message error Transport [codex_rmcp_client::tool_list_changes::ToolListChanges<codex_rmcp_client::event_notification_transport::EventNotificationTransport<rmcp::transport::worker::WorkerTransport<rmcp::transport::streamable_http_client::StreamableHttpClientWorker<codex_rmcp_client::http_client_adapter::StreamableHttpClientAdapter>>>>] error: Auth required, when send initialize request: Send message error Transport [codex_rmcp_client::tool_list_changes::ToolListChanges<codex_rmcp_client::event_notification_transport::EventNotificationTransport<rmcp::transport::worker::WorkerTransport<rmcp::transport::streamable_http_client::StreamableHttpClientWorker<codex_rmcp_client::http_client_adapter::StreamableHttpClientAdapter>>>>] error: Auth required, when send initialize request\n"
+ },
+ {
+  "name": "U required http MCP answers 500",
+  "planted": [
+   "CANARYu8Xu3iVe4"
+  ],
+  "method": "thread/start",
+  "outcome": "error",
+  "ms": 1271,
+  "error": {
+   "code": -32603,
+   "message": "error creating thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: github: handshaking with MCP server failed: Send message error Transport [codex_rmcp_client::tool_list_changes::ToolListChanges<codex_rmcp_client::event_notification_transport::EventNotificationTransport<rmcp::transport::worker::WorkerTransport<rmcp::transport::streamable_http_client::StreamableHttpClientWorker<codex_rmcp_client::http_client_adapter::StreamableHttpClientAdapter>>>>] error: unexpected server response: HTTP 500: {\"message\":\"Bad credentials\"}, when send initialize request: Send message error Transport [codex_rmcp_client::tool_list_changes::ToolListChanges<codex_rmcp_client::event_notification_transport::EventNotificationTransport<rmcp::transport::worker::WorkerTransport<rmcp::transport::streamable_http_client::StreamableHttpClientWorker<codex_rmcp_client::http_client_adapter::StreamableHttpClientAdapter>>>>] error: unexpected server response: HTTP 500: {\"message\":\"Bad credentials\"}, when send initialize request"
+  },
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mrmcp::transport::worker\u001b[0m\u001b[2m:\u001b[0m worker quit with fatal: Transport channel closed, when UnexpectedServerResponse(\"HTTP 500: {\\\"message\\\":\\\"Bad credentials\\\"}\")\n\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mrmcp::transport::worker\u001b[0m\u001b[2m:\u001b[0m worker quit with fatal: Transport channel closed, when UnexpectedServerResponse(\"HTTP 500: {\\\"message\\\":\\\"Bad credentials\\\"}\")\n\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mrmcp::transport::worker\u001b[0m\u001b[2m:\u001b[0m worker quit with fatal: Transport channel closed, when UnexpectedServerResponse(\"HTTP 500: {\\\"message\\\":\\\"Bad credentials\\\"}\")\n\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_core::session\u001b[0m\u001b[2m:\u001b[0m Failed to create session: required MCP servers failed to initialize: github: handshaking with MCP server failed: Send message error Transport [codex_rmcp_client::tool_list_changes::ToolListChanges<codex_rmcp_client::event_notification_transport::EventNotificationTransport<rmcp::transport::worker::WorkerTransport<rmcp::transport::streamable_http_client::StreamableHttpClientWorker<codex_rmcp_client::http_client_adapter::StreamableHttpClientAdapter>>>>] error: unexpected server response: HTTP 500: {\"message\":\"Bad credentials\"}, when send initialize request: Send message error Transport [codex_rmcp_client::tool_list_changes::ToolListChanges<codex_rmcp_client::event_notification_transport::EventNotificationTransport<rmcp::transport::worker::WorkerTransport<rmcp::transport::streamable_http_client::StreamableHttpClientWorker<codex_rmcp_client::http_client_adapter::StreamableHttpClientAdapter>>>>] error: unexpected server response: HTTP 500: {\"message\":\"Bad credentials\"}, when send initialize request\n"
+ },
+ {
+  "name": "V required stdio MCP never answers",
+  "planted": [
+   "CANARYv9Yv4jWf5"
+  ],
+  "method": "thread/start",
+  "outcome": "no reply in 60 s",
+  "ms": 60000,
+  "exit": {
+   "code": 0,
+   "signal": null
+  },
+  "stderr": "\u001b[2m<TIME>\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_core::session\u001b[0m\u001b[2m:\u001b[0m Failed to create session: required MCP servers failed to initialize: slow: timed out handshaking with MCP server after 29.999999875s: deadline has elapsed\n"
+ }
+]
