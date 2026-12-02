@@ -60,6 +60,7 @@ async function preflightRoute(account: Account, route: Route, job: Job): Promise
       kind: 'other',
       reason: missingExecutableReason(account),
       terminalPreflight: true,
+      claudeRefusalKind: account.provider === 'claude' ? 'route_policy' : undefined,
     };
   }
   return adapters[account.provider].preflight(account, route, job);
@@ -300,6 +301,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       Object.assign(attempt, {
         phase: 'preflight', outcome: preflight.kind === 'cap' ? 'cap' : 'skipped',
         reason: sanitize(preflight.reason, job.prompt), resetAt: preflight.resetAt, alarm: preflight.alarm,
+        claudeRefusalKind: preflight.claudeRefusalKind,
         claudeUsageDiagnostic: preflight.claudeUsageDiagnostic,
       });
       if (preflight.kind === 'cap') await recordCap(account.id, preflight.capScope ?? capScope(account, route), attempt.reason, preflight.resetAt);
@@ -398,6 +400,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       outcome: result.outcome, reason: sanitize(job.mcpServers?.length ? redactValue(result.reason) : result.reason, job.prompt),
       modelRan: result.modelRan, effortRan: result.effortRan ?? (route.effort === null ? 'default' : undefined),
       apiKeySource: result.apiKeySource, resetAt: failure?.resetAt, alarm: failure?.alarm,
+      claudeRefusalKind: failure?.claudeRefusalKind,
       claudeUsageDiagnostic: failure?.claudeUsageDiagnostic,
       sideEffects: actions.length ? 'uncertain' : local ? 'local' : 'none',
       uncertainActions: actions.length ? actions : undefined,

@@ -19,6 +19,8 @@ export type Class = { name: string; requires?: string[]; safeCommands?: string[]
 export type Config = { version: 1; accounts: Account[]; classes: Class[]; groups?: Group[] };
 export type Model = { id: string; label: string; efforts: string[] };
 export type UsageFailure = 'extra_usage_unverified' | 'paid_usage_enabled';
+export type ClaudeRefusalKind = 'overage_on' | 'spend_on' | 'unreadable' | 'signed_out' | 'identity_mismatch'
+  | 'usage_cap' | 'route_policy';
 export type Failure = {
   outcome: 'cap' | 'outage' | 'other';
   reason: string;
@@ -27,6 +29,7 @@ export type Failure = {
   alarm?: boolean;
   blockProvider?: boolean;
   terminalPreflight?: boolean;
+  claudeRefusalKind?: ClaudeRefusalKind;
   claudeUsageDiagnostic?: string;
   usageFailure?: UsageFailure;
 };

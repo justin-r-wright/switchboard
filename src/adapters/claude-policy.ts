@@ -10,7 +10,7 @@ import { privateContextRoot } from '../context.js';
 import { childPath, resolveExecutable } from '../executables.js';
 import { stdioCommand, type McpServer } from '../mcp.js';
 import { redact } from '../redact.js';
-import type { Account, Job } from '../types.js';
+import type { Account, ClaudeRefusalKind, Job } from '../types.js';
 import { collect, defaultBins, environment, ProviderError } from './process.js';
 import { text } from './shared.js';
 
@@ -67,8 +67,8 @@ export function dictionary(value: unknown): value is Settings {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function claudeRefusal(reason: string) {
-  return new ProviderError({ outcome: 'other', reason: `Claude route policy: ${reason}` });
+export function claudeRefusal(reason: string, claudeRefusalKind: ClaudeRefusalKind = 'route_policy') {
+  return new ProviderError({ outcome: 'other', reason: `Claude route policy: ${reason}`, claudeRefusalKind });
 }
 
 export function formatInspectCause(error: unknown, fallback?: { op?: string; path?: string }): string {

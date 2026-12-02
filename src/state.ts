@@ -5,9 +5,10 @@ import { atomicJson, privateDirectory, readPrivate, withLock } from './storage.j
 import {
   closeSync, constants, fchmodSync, fstatSync, linkSync, lstatSync, openSync, readdirSync, readSync, rmSync, writeFileSync,
 } from 'node:fs';
-import type { Account, Attempt, Job, Origin, Provider, Route, Session, Window } from './types.js';
+import type { Account, Attempt, Failure, Job, Origin, Provider, Route, Session, Window } from './types.js';
 
 export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiKeySource'> &
+  Pick<Failure, 'claudeRefusalKind' | 'claudeUsageDiagnostic'> &
   Partial<Pick<Attempt, 'sideEffects' | 'uncertainActions'>> & {
     provider: Provider;
     account: string;
@@ -18,7 +19,6 @@ export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiK
     phase?: 'preflight';
     handoff?: boolean;
     handoffText?: string;
-    claudeUsageDiagnostic?: string;
     alarm?: boolean;
     started?: string;
     ended?: string;

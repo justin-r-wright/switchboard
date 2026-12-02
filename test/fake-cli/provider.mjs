@@ -217,6 +217,7 @@ if (provider === 'claude') {
       ? { loggedIn: false, authMethod: 'none', apiProvider: 'firstParty' }
       : { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', storedClaudeAiLogin: true,
         configDirectory: account, email, orgName: organization, orgId: 'fixture-org-id', subscriptionType: 'max',
+        ...(mode === 'auth-identity' && { storedLoginOrganizationUuid: 'fixture-other-org-id' }),
         planTier: versionFile('auth-plan-tier', 'max_5x') });
     if (signedOut) process.exitCode = 1;
   } else {
