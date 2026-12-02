@@ -145,7 +145,8 @@ function modelsFrom(response: Record<string, unknown>) {
 }
 
 export function claudeAllowance(response: Record<string, unknown>, model: string) {
-  const usage = object(response.rate_limits);
+  const usage = response.rate_limits;
+  if (!dictionary(usage)) return { windows: [], failure: outage('Claude Code returned no subscription usage data') };
   const extra = object(usage.extra_usage);
   const spend = object(usage.spend);
   const scopes = [
