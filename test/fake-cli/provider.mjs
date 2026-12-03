@@ -335,6 +335,13 @@ if (provider === 'claude') {
           };
           if (mode === 'usage-unverified' || mode === 'policy-overage') {
             response.details = { status: 'fixture private text', accessToken: ['fixture private credential'], retired: null };
+            response.phone = 15551234567;
+            response.rate_limits.extra_usage.pin = 1234;
+            response.rate_limits.spend.tracking = true;
+            response.rate_limits.model_scoped = [
+              { utilization: 42, resets_at: '2038-01-19T03:14:07.000Z', tracking: true },
+              6789,
+            ];
           }
           if (recovery) {
             appendFileSync(join(account, 'usage-reads'), 'read\n');

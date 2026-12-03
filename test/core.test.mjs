@@ -186,9 +186,15 @@ test('Claude logs a refusal kind and redacted get_usage payload when the overage
       assert.equal(attempt.outcome, outcome);
       assert.equal(attempt.claudeRefusalKind, kind);
       const payload = JSON.parse(attempt.claudeUsageDiagnostic);
-      assert.equal(payload.rate_limits_available, phase !== 'preflight');
-      assert.equal(payload.rate_limits.extra_usage.is_enabled, phase !== 'preflight');
-      assert.deepEqual(payload.details, { status: '[redacted]', accessToken: '[redacted]', retired: null });
+      assert.deepEqual(payload, {
+        rate_limits_available: phase !== 'preflight',
+        rate_limits: {
+          five_hour: { utilization: 10 },
+          extra_usage: { is_enabled: phase !== 'preflight', credits_can_pay: 'no' },
+          spend: { enabled: false },
+          model_scoped: [{ utilization: 42, resets_at: reset }],
+        },
+      });
       if (backup) assert.equal(backup.claudeUsageDiagnostic, undefined);
       const humanLog = await f.command('log', '--last', '1');
       assert.match(humanLog.stdout, /Claude get_usage: .*"rate_limits_available"/);
@@ -206,8 +212,12 @@ test('Claude doctor exposes distinct preflight refusals for each account', async
     ['usage', 'usage-unverified', 'unreadable'],
     ['login', 'first-signed-out', 'signed_out'],
     ['identity', 'auth-identity', 'identity_mismatch'],
+    ['usage-error', 'usage-error', 'unreadable'],
   ];
   const f = fixture(t, cases.map(([id, mode]) => account(id, 'claude', mode)), coding(route('healthy')));
+  const errorFixture = join(f.root, 'config', 'switchboard', 'usage-error');
+  mkdirSync(errorFixture, { recursive: true });
+  writeFileSync(join(errorFixture, 'usage-recovery'), 'unknown');
   const result = await f.command('doctor', '--json');
   assert.equal(result.code, 0, result.stderr);
   const { accounts } = JSON.parse(result.stdout);
@@ -217,6 +227,7 @@ test('Claude doctor exposes distinct preflight refusals for each account', async
   assert.equal(JSON.parse(accounts[2].claudeUsageDiagnostic).rate_limits.spend.enabled, true);
   assert.equal(JSON.parse(accounts[3].claudeUsageDiagnostic).rate_limits_available, false);
   assert.equal(accounts[4].subscription, false);
+  assert.deepEqual(JSON.parse(accounts[6].claudeUsageDiagnostic), { subtype: 'error' });
   assert.doesNotMatch(result.stdout, /fixture private|fixture-other-org-id/);
 });
 
