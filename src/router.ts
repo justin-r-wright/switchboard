@@ -375,7 +375,8 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     checkpointRoute(checkpoint, account.provider, resolved);
     attempt.started = new Date().toISOString();
     try {
-      result = await adapter.run(account, resolved, { ...job, prompt }, report, observeSession, preflight.binding);
+      result = await adapter.run(account, resolved, { ...job, prompt, requiredHostTools: selected.requiredHostTools },
+        report, observeSession, preflight.binding);
     } catch {
       const reason = 'provider execution failed unexpectedly';
       timeline.record({ type: 'error', attempt: index, message: reason });
@@ -402,6 +403,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       apiKeySource: result.apiKeySource, resetAt: failure?.resetAt, alarm: failure?.alarm,
       claudeRefusalKind: failure?.claudeRefusalKind,
       claudeUsageDiagnostic: failure?.claudeUsageDiagnostic,
+      hostTools: result.hostTools,
       sideEffects: actions.length ? 'uncertain' : local ? 'local' : 'none',
       uncertainActions: actions.length ? actions : undefined,
     });

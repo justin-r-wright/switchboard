@@ -7,8 +7,9 @@ import { optIn } from './adapters/shared.js';
 import { absoluteAccount, autoOrder, configPath, loadConfig, memberReset, validateConfig, type AutoReason } from './config.js';
 import type { CapabilityDetection } from './capabilities.js';
 import { findCandidates } from './discover.js';
+import { hostToolHealth } from './host-tools.js';
 import { blockedReason, recordProviderBlock, routeRestriction } from './router.js';
-import { activeCaps, liftPoolCaps, type Cap } from './state.js';
+import { activeCaps, liftPoolCaps, readRuns, type Cap } from './state.js';
 import type { Class, Account, Failure, Group, Preflight, Provider, Route, UsageFailure, Window } from './types.js';
 
 export { loadConfig, validateConfig, saveConfig } from './config.js';
@@ -71,7 +72,7 @@ async function check(account: Account, caps?: Cap[], { probeOptIn = false } = {}
 export async function doctor({ accountId, probeOptIn = false }: { accountId?: string; probeOptIn?: boolean } = {}) {
   const path = configPath();
   const config = loadConfig({ settingsDraft: true });
-  if (!config) return { configPath: path, configured: false, accounts: [], warnings: [] };
+  if (!config) return { configPath: path, configured: false, accounts: [], warnings: [], hostTools: [] };
   const warnings = config.accounts.filter(account => account.provider === 'opencode-go').length > 1
     ? ['OpenCode Go terms forbid using multiple accounts to circumvent usage limits.'] : [];
   const accounts = [];
@@ -90,7 +91,7 @@ export async function doctor({ accountId, probeOptIn = false }: { accountId?: st
       blocked: Boolean(blocked || caps.some(cap => cap.scope === 'blocked')),
     });
   }
-  return { configPath: path, configured: true, accounts, warnings };
+  return { configPath: path, configured: true, accounts, warnings, hostTools: hostToolHealth(readRuns(200, { readOnly: true })) };
 }
 
 export type DiscoveredAccount = {

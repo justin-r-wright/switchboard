@@ -206,7 +206,8 @@ test('acp: Codex start and resume both receive MCP configuration, and unsupporte
   ], [{ name: 'coding', routes: [
     { account: 'a1', model: 'gemini-test', effort: null },
     { account: 'x1', model: 'gpt-6.2-sol', effort: 'xhigh' },
-  ] }, { name: 'agy-only', routes: [{ account: 'a1', model: 'gemini-test', effort: null }] }]);
+  ] }, { name: 'agy-only', routes: [{ account: 'a1', model: 'gemini-test', effort: null }] },
+  { name: 'codex-only', routes: [{ account: 'x1', model: 'gpt-6.2-sol', effort: 'xhigh' }] }]);
   const acp = spawnAcp(env, 'coding');
   const created = await acp.request('session/new', { cwd: env.cwd, mcpServers: [
     { ...hostMcp[0], type: 'stdio', cwd: env.cwd }, hostMcp[1],
@@ -220,16 +221,83 @@ test('acp: Codex start and resume both receive MCP configuration, and unsupporte
   }
   const requests = readFileSync(join(env.cwd, 'codex-mcp.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.deepEqual(requests.map(request => request.method), ['thread/start', 'thread/resume']);
-  for (const { params } of requests) {
+  const graceArg = 'mcp_optional_startup_grace_ms=8000';
+  for (const { params, argv } of requests) {
     assert.deepEqual(params.config, { model_reasoning_effort: 'xhigh', mcp_servers: {
-      local: { command: 'example-mcp', args: ['--stdio'], cwd: env.cwd, env: stdioEnv, required: true },
-      host: { url: hostMcp[1].url, http_headers: httpHeaders, required: true },
+      local: { command: 'example-mcp', args: ['--stdio'], cwd: env.cwd, env: stdioEnv, required: false },
+      host: { url: hostMcp[1].url, http_headers: httpHeaders, required: false },
     } });
+    assert.equal(argv[argv.indexOf(graceArg) - 1], '-c');
   }
   const unsupported = spawnAcp(env, 'agy-only');
   const only = await unsupported.request('session/new', { cwd: env.cwd, mcpServers: hostMcp });
   assert.match((await sendPrompt(unsupported, only.result.sessionId)).error.message, /host tools unsupported/);
+  const argv = () => readFileSync(join(env.cwd, 'codex-argv.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(argv().map(args => args.includes(graceArg)), [false, true, false, true]);
+  const noTools = spawnAcp(env, 'codex-only');
+  const plain = await noTools.request('session/new', { cwd: env.cwd, mcpServers: [] });
+  assert.equal((await sendPrompt(noTools, plain.result.sessionId)).result.stopReason, 'end_turn');
+  assert.deepEqual(argv().slice(4).map(args => args.includes(graceArg)), [false, false]);
+  assert.equal(readRuns(1)[0].attempts.at(-1).hostTools, undefined);
 });
+
+const hostToolNotice = 'Switchboard: continuing without host (sign-in required). Reconnect it in fixture client to use its tools again.\n\n';
+const hostToolFailure = { name: 'host', cause: 'sign-in required' };
+
+function messageChunks(acp) {
+  return acp.notifications.map(msg => msg.params.update)
+    .filter(update => update.sessionUpdate === 'agent_message_chunk').map(update => update.content.text);
+}
+
+for (const mode of ['mcp-startup', 'mcp-startup-late']) {
+  test(`acp: Codex continues without an optional host tool (${mode})`, async t => {
+    const env = setupEnv(t, [account('x1', 'codex', mode)], [{
+      name: 'coding', routes: [{ account: 'x1', model: 'gpt-6.2-sol', effort: 'xhigh' }],
+    }]);
+    const acp = spawnAcp(env, 'coding');
+    await acp.request('initialize', { protocolVersion: 1, clientInfo: { name: 'fixture client' } });
+    const session = await acp.request('session/new', { cwd: env.cwd, mcpServers: hostMcp });
+    assert.equal((await sendPrompt(acp, session.result.sessionId)).result.stopReason, 'end_turn');
+    assert.deepEqual(messageChunks(acp), [hostToolNotice, 'ok']);
+
+    const run = readRuns(1)[0];
+    assert.equal(run.attempts.length, 1);
+    assert.equal(run.attempts[0].outcome, 'ok');
+    assert.deepEqual(run.attempts[0].hostTools, { forwarded: ['local', 'host'], unavailable: [hostToolFailure] });
+    const timeline = readTimeline(run.run);
+    const start = timeline.find(event => event.type === 'attempt_start');
+    const warnings = timeline.filter(event => event.type === 'host_tool_unavailable');
+    assert.deepEqual(warnings.map(({ t, ...event }) => event), [{
+      type: 'host_tool_unavailable', attempt: start.attempt, ...hostToolFailure, required: false,
+    }]);
+    assert.ok(timeline.indexOf(warnings[0]) < timeline.findIndex(event => event.type === 'text'));
+    assert.ok(!timeline.some(event => event.type === 'error'));
+    const artifacts = JSON.stringify({ updates: acp.notifications, run, timeline });
+    assert.ok(!artifacts.includes(headerValue) && !artifacts.includes(JSON.stringify(envValue).slice(1, -1)));
+    assert.doesNotMatch(artifacts, /codex mcp login/);
+  });
+}
+
+for (const name of ['host', '*']) {
+  test(`acp: requiring host tools with "${name}" preserves the startup failure and stops routing`, async t => {
+    const env = setupEnv(t, [account('x1', 'codex', 'mcp-startup'), account('backup', 'codex')], [{
+      name: 'coding', requiredHostTools: [name], routes: ['x1', 'backup']
+        .map(account => ({ account, model: 'gpt-6.2-sol', effort: 'xhigh' })),
+    }]);
+    const acp = spawnAcp(env, 'coding');
+    const session = await acp.request('session/new', { cwd: env.cwd, mcpServers: hostMcp });
+    const response = await sendPrompt(acp, session.result.sessionId);
+    assert.equal(response.error?.code, -32000, JSON.stringify(response));
+    assert.match(response.error.message, /Host MCP server "host"/);
+    assert.ok(!messageChunks(acp).some(text => text.includes('continuing without')));
+    const run = readRuns(1)[0];
+    assert.deepEqual(run.attempts.map(attempt => attempt.outcome), ['other']);
+    assert.deepEqual(run.attempts[0].hostTools, {
+      forwarded: ['local', 'host'], unavailable: [{ ...hostToolFailure, required: true }],
+    });
+    assert.ok(!existsSync(join(env.cwd, 'codex-turn')));
+  });
+}
 
 const mcpStartError = diagnostics.find(entry => entry.name === 'T required http MCP answers 401').error;
 const mcpResumeError = JSON.parse(readFileSync(
@@ -252,7 +320,7 @@ for (const [method, name] of [
       { id: 'a1', provider: 'agy', home: 'ok', bin: '/nonexistent/unexpected-agy', riskAccepted: true },
       account('x1', 'codex', 'diagnostic-replay'),
       account('backup', 'codex'),
-    ], [{ name: 'coding', routes: [
+    ], [{ name: 'coding', requiredHostTools: ['*'], routes: [
       { account: 'a1', model: 'gemini-test', effort: null },
       { account: 'x1', model: 'gpt-6.2-sol', effort: 'xhigh' },
       { account: 'backup', model: 'gpt-6.2-sol', effort: 'xhigh' },

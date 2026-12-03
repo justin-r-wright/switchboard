@@ -7,7 +7,7 @@ import {
 } from 'node:fs';
 import type { Account, Attempt, Failure, Job, Origin, Provider, Route, Session, Window } from './types.js';
 
-export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiKeySource'> &
+export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiKeySource' | 'hostTools'> &
   Pick<Failure, 'claudeRefusalKind' | 'claudeUsageDiagnostic'> &
   Partial<Pick<Attempt, 'sideEffects' | 'uncertainActions'>> & {
     provider: Provider;

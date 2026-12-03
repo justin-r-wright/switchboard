@@ -7,9 +7,9 @@ import { object } from '../config.js';
 import { prependContextPointer, privateContextRoot, taskContextPointer } from '../context.js';
 import { statePath } from '../state.js';
 import { privateDirectory } from '../storage.js';
-import type { Account, Adapter, Attempt, Failure, Job, Model, NormEvent, Route, TokenCounts, ToolEvent, ToolResult, Window } from '../types.js';
+import type { Account, Adapter, Attempt, Failure, HostTools, Job, Model, NormEvent, Route, TokenCounts, ToolEvent, ToolResult, Window } from '../types.js';
 import { counts, sessionHash } from '../usage.js';
-import { collectCodexCause } from './codex-causes.js';
+import { collectCodexCause, hostToolCause } from './codex-causes.js';
 import { cap, codexFailure, outage } from './errors.js';
 import { environment, launch, processFailure, ProviderError, type Exit } from './process.js';
 import { date, failed, json, latestReset, preflightError, records, resumeId, strings, text, toolEvents, validateModel } from './shared.js';
@@ -19,6 +19,8 @@ type Notify = (method: string, params: Fields) => void;
 type ServerJob = Pick<Job, 'cwd' | 'signal' | 'platform' | 'mcpServers'>;
 
 const codexCopiedFiles = ['config.toml', 'config.json', 'instructions.md', 'AGENTS.md'] as const;
+// The 1 s default is short for remote servers; 8 s stays under the default 10 s server timeout.
+const optionalMcpStartupGraceMs = 8000;
 
 async function prepareCodexHome(
   accountHome: string, job: ServerJob | undefined, probe: boolean,
@@ -110,6 +112,7 @@ async function withServer<T>(
     const process = launch(account, [
       'app-server', '--listen', 'stdio://', '-c', 'model_provider="openai"',
       '-c', 'service_tier="default"', '--disable', 'fast_mode', '-c', shellPolicy,
+      ...(!probe && job?.mcpServers?.length ? ['-c', `mcp_optional_startup_grace_ms=${optionalMcpStartupGraceMs}`] : []),
     ], { cwd: job?.cwd, signal: job?.signal, probe, onStderr: observed.observe, env: prepared.home ? { CODEX_HOME: prepared.home } : undefined });
     let nextId = 0;
     let notify: Notify = () => {};
@@ -346,17 +349,33 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
         const snapshot = counts(totals.inputTokens, totals.outputTokens, totals.cacheWriteInputTokens, totals.cachedInputTokens);
         if (Object.keys(snapshot).length) usageUpdates.set(turn, { thread, totals: snapshot });
       }
+      // Host-forwarded servers are optional unless the class requires their name or "*".
+      const requiredSet = new Set(job.requiredHostTools);
+      const isRequired = (name: string) => requiredSet.has('*') || requiredSet.has(name);
+      const forwarded = job.mcpServers?.map(server => server.name);
+      const hostTools: HostTools | undefined = forwarded?.length ? { forwarded } : undefined;
+      if (hostTools) attempt.hostTools = hostTools;
+      function observeHostTool(method: string, params: Fields) {
+        if (!hostTools || method !== 'mcpServer/startupStatus/updated' || params.status !== 'failed') return;
+        const name = text(params.name);
+        if (!name || !hostTools.forwarded.includes(name)) return;
+        const unavailable = hostTools.unavailable ??= [];
+        if (unavailable.some(entry => entry.name === name)) return;
+        const cause = hostToolCause(params.error, params.failureReason);
+        const required = isRequired(name);
+        unavailable.push({ name, cause, ...(required ? { required: true } : {}) });
+        emit({ type: 'host_tool_unavailable', name, cause, required });
+      }
       // The app-server can replay the previous turn's totals immediately after resume.
       server.subscribe((method, params) => {
+        observeHostTool(method, params);
         observeThread(params);
         if (method === 'thread/tokenUsage/updated') observeUsage(params);
       });
-      // The host supplied the tool set for this session. Starting with some
-      // tools missing would let the model proceed without knowing what was lost.
       const mcpServers = job.mcpServers?.length
         ? Object.fromEntries(job.mcpServers.map(({ name, ...server }) => [name, server.type === 'http'
-          ? { url: server.url, http_headers: server.headers, required: true }
-          : { command: server.command, args: server.args, env: server.env, cwd: server.cwd, required: true }]))
+          ? { url: server.url, http_headers: server.headers, required: isRequired(name) }
+          : { command: server.command, args: server.args, env: server.env, cwd: server.cwd, required: isRequired(name) }]))
         : undefined;
       const config = {
         model_reasoning_effort: route.effort ?? undefined,
@@ -386,6 +405,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
       const done = new Promise<Failure | undefined>(resolve => { finished = resolve; });
       let errorEvent: Failure | undefined;
       server.subscribe((method, params) => {
+        observeHostTool(method, params);
         observeThread(params);
         const main = params.threadId == null || params.threadId === threadId;
         if (method === 'thread/tokenUsage/updated' && main) {
