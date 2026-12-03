@@ -64,7 +64,8 @@ export function signInInstructions(account: Account) {
       'In OpenCode, enter /connect and choose OpenCode Go.'],
   };
   const [service, command, next] = steps[provider];
-  return { reason: `No ${service} sign-in in`, folder: display(home), command, next };
+  const instruction = { reason: `No ${service} sign-in in`, folder: display(home), command };
+  return profileLauncher ? { ...instruction, profileLauncher: true } : { ...instruction, next };
 }
 
 function defaultStore() {

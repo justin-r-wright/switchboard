@@ -3444,8 +3444,8 @@ function accountCapabilityTags(account) {
   }));
 }
 
-function signInCommand(account, signIn, { alternate = false, headingId } = {}) {
-  const command = el('pre', {}, signIn.command);
+function signInSteps(account, signIn, { alternate = false, headingId, next = signIn.next } = {}) {
+  const command = el(signIn.profileLauncher ? 'code' : 'pre', {}, signIn.command);
   const copyLabel = `Copy sign-in command for ${account.id}`;
   const copyCommand = button('Copy', async () => {
     try {
@@ -3465,11 +3465,21 @@ function signInCommand(account, signIn, { alternate = false, headingId } = {}) {
       toast('Select and copy the command manually.');
     }
   }, { id: `account-copy-${account.id}`, 'aria-label': copyLabel });
-  return el('div', { class: 'sign-in-command' },
-    el('div', { class: 'between' },
-      el(headingId ? 'h4' : 'h3', { class: 'row', id: headingId, tabindex: headingId ? -1 : undefined },
-        el('span', { class: 'muted mono', 'aria-hidden': 'true' }, '›_'),
-        alternate ? 'Or sign in from Terminal' : 'Sign in from Terminal'), copyCommand), command);
+  const heading = { id: headingId, tabindex: headingId ? -1 : undefined };
+  if (signIn.profileLauncher) {
+    return el('ol', { class: 'refusal-steps', role: 'list' },
+      el('li', {}, el('span', { ...heading, class: 'break' }, 'Open Terminal and run ', command, '.'), copyCommand),
+      el('li', {}, el('span', { class: 'break' }, 'Enter ', el('code', {}, '/login'),
+        ' and choose that subscription, then click ', el('b', {}, 'Check again'), '.')));
+  }
+  return [
+    el('div', { class: 'sign-in-command' },
+      el('div', { class: 'between' },
+        el(headingId ? 'h4' : 'h3', { ...heading, class: 'row' },
+          el('span', { class: 'muted mono', 'aria-hidden': 'true' }, '›_'),
+          alternate ? 'Or sign in from Terminal' : 'Sign in from Terminal'), copyCommand), command),
+    el('p', { class: 'muted small break' }, next),
+  ];
 }
 
 function accountRecovery(account, signIn, reuse) {
@@ -3480,8 +3490,7 @@ function accountRecovery(account, signIn, reuse) {
       id: `account-reuse-${account.id}`, class: 'btn pri reuse',
       'aria-label': `Use the sign-in from your default OpenCode for ${account.id}`,
     }),
-    signInCommand(account, signIn, { alternate: Boolean(reuse) }),
-    el('p', { class: 'muted small' }, signIn.next));
+    signInSteps(account, signIn, { alternate: Boolean(reuse) }));
 }
 
 function reuseSignInDialog(account, reuse, trigger) {
@@ -3712,13 +3721,13 @@ function claudeRecovery(account, { kind, copy, settings, report, run, checkAt, c
       el('p', { class: 'small muted refusal-indent' },
         'You don’t need to change anything. Switchboard rechecks on every run, or press ', el('b', {}, 'Check again'), '.'),
       refusalDetails(run?.diagnostic, 'account-diagnostic-' + account.id, 'refusal-indent'),
-    ] : signIn ? [
-      signInCommand(account, signIn, { headingId: titleId + '-command' }),
-      el('p', { class: 'muted small break' }, kind === 'identity_mismatch' ? [
+    ] : signIn ? signInSteps(account, signIn, {
+      headingId: titleId + '-command',
+      next: kind === 'identity_mismatch' ? [
         'In Claude, enter /login and choose ', email ? ['the subscription for ', el('b', {}, email)] :
           'the Pro or Max subscription this account should use', '. Then press ', el('b', {}, 'Check again'), '.',
-      ] : signIn.next),
-    ] : !copy.signIn && usageCreditSteps(kind, email, account.id));
+      ] : signIn.next,
+    }) : !copy.signIn && usageCreditSteps(kind, email, account.id));
 }
 
 function accountCard(account, index) {
@@ -5456,8 +5465,7 @@ function usageAccountRecovery(account, reading, checking) {
         'aria-disabled': String(Boolean(usagePending)), 'aria-label': `${retryLabel} for ${id}`,
       })),
     expanded && el('section', { class: 'usage-sign-in', id: panelId, 'aria-labelledby': headingId },
-      signInCommand(account, signIn, { headingId }),
-      el('p', { class: 'muted small' }, signIn.next),
+      signInSteps(account, signIn, { headingId }),
       button('Back to usage', () => toggleSignIn(false), {
         id: `usage-sign-in-back-${id}`, 'aria-label': `Back to usage for ${id}`,
       })));

@@ -2744,7 +2744,7 @@ test('loopback Accounts and Runs retain safe project setting evidence from the a
   assert.deepEqual((await history(project.run)).claudeSettingsRefusal, projectEvidence);
 });
 
-test('Claude sign-in instructions use matching profile launchers and fall back to the saved directory', async t => {
+test('Claude account cards show two sign-in steps for matching launchers and fall back to the saved directory', async t => {
   const profiles = [
     ['primary', 'studio-signed-out'],
     ['secondary', 'lab-signed-out'],
@@ -2766,15 +2766,40 @@ test('Claude sign-in instructions use matching profile launchers and fall back t
       `#!/bin/sh\nCLAUDE_CONFIG_DIR="$HOME/.claude-${target}" exec claude "$@"\n`, { mode: 0o700 });
   }
 
-  const { accounts } = await (await requestApi('doctor')).json();
+  const { config } = await (await requestApi('config')).json();
+  const report = await (await requestApi('doctor')).json();
+  const { accounts } = report;
   assert.deepEqual(accounts.map(({ signIn }) => signIn.command), [
     'claude-studio-signed-out',
     'claude-lab-signed-out',
     'CLAUDE_CONFIG_DIR="$HOME/.claude-missing-signed-out" claude',
     'CLAUDE_CONFIG_DIR="$HOME/.claude-different-signed-out" claude',
   ]);
-  for (const { signIn } of accounts) {
-    assert.equal(signIn.next, 'In Claude, enter /login and choose your subscription. Keep Extra Usage off.');
+  const { evaluate } = loadUi({ globals: { extra: { config, report } } });
+  evaluate('saved = config; draft = structuredClone(config); doctorReport = report');
+  const text = node => typeof node === 'string' ? node : node.children.map(text).join('');
+  for (const [index, { id, signIn }] of accounts.entries()) {
+    const card = evaluate(`accountCard(draft.accounts[${index}], ${index})`);
+    const recovery = card.children.find(node => node?.className === 'account-recovery');
+    assert.ok(recovery, 'the signed-out account shows recovery instructions');
+    const steps = recovery.children.find(node => node?.className === 'refusal-steps');
+    if (index < 2) {
+      assert.ok(steps, 'recognized launchers show an ordered list');
+      assert.equal(steps.tag, 'ol');
+      assert.deepEqual(steps.children.map(step => text(step.children[0])), [
+        `Open Terminal and run ${signIn.command}.`,
+        'Enter /login and choose that subscription, then click Check again.',
+      ]);
+      assert.doesNotMatch(text(recovery), /CLAUDE_CONFIG_DIR|\/status|auth status/);
+    } else {
+      assert.equal(steps, undefined);
+      const command = recovery.children.find(node => node?.className === 'sign-in-command');
+      assert.equal(text(command.children.find(node => node?.tag === 'pre')), signIn.command);
+      assert.match(text(recovery), /In Claude, enter \/login and choose your subscription/);
+    }
+    const actions = card.children.find(node => node?.className === 'row account-actions');
+    const retry = actions.children.find(node => node.getAttribute('aria-label') === `Check again for ${id}`);
+    assert.equal(retry.getAttribute('aria-disabled'), 'false');
   }
 });
 
