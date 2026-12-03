@@ -1178,13 +1178,14 @@ const usageFixtureTime = Date.parse('2026-07-21T20:00:00Z');
 const usageFixtures = [
   { id: 'claude-a', provider: 'claude', windows: [
     { name: 'five_hour', remainingPercent: 65, resetAt: '2026-07-21T23:00:00Z' },
-    { name: 'seven_day', remainingPercent: 28 }, { name: 'seven_day_opus', remainingPercent: 50 },
+    { name: 'seven_day', remainingPercent: 28 },
+    { name: 'seven_day_opus', remainingPercent: 50, appliesTo: { family: 'opus' } },
   ] },
   { id: 'claude-b', provider: 'claude', windows: [{ name: 'seven_day', remainingPercent: 60 }] },
   { id: 'codex-a', provider: 'codex', windows: [{ name: 'codex primary', remainingPercent: 95 }] },
   { id: 'agy-a', provider: 'agy', poolCapped: true, windows: [
-    { name: 'Claude and GPT models quota', remainingPercent: 0 },
-    { name: 'Gemini models quota', remainingPercent: 100 },
+    { name: 'Claude and GPT models quota', remainingPercent: 0, appliesTo: { pool: 'Claude and GPT models' } },
+    { name: 'Gemini models quota', remainingPercent: 100, appliesTo: { pool: 'Gemini models' } },
   ] },
   { id: 'go-a', provider: 'opencode-go', windows: [
     { name: 'five_hour', remainingPercent: 70 },
@@ -1193,7 +1194,7 @@ const usageFixtures = [
   ] },
 ];
 
-function usageDialUi(t, fixtures = usageFixtures) {
+function usageDialUi(t, fixtures = usageFixtures, groups = []) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: usageFixtureTime });
   const calls = [];
   const accounts = fixtures.map(({ id, provider }) => ({ id, provider, home: '~/' + id }));
@@ -1202,11 +1203,12 @@ function usageDialUi(t, fixtures = usageFixtures) {
   })) });
   const ui = loadUi({
     timers: { setInterval },
+    globals: { extra: { matchMedia: () => ({ matches: false }) } },
     fetch: async (url, { method }) => {
       let payload;
       let status = 200;
       switch (url) {
-        case '/api/config': payload = { revision: 'r1', config: { accounts, classes: [] } }; break;
+        case '/api/config': payload = { revision: 'r1', config: { accounts, classes: [], groups } }; break;
         case '/api/doctor': payload = { revision: 'r1', accounts: [] }; break;
         case '/api/runs':
         case '/api/templates': payload = []; break;
@@ -1246,19 +1248,85 @@ function usageDialUi(t, fixtures = usageFixtures) {
   };
 }
 
+test('group members and the dial prioritize all-models windows without changing Auto order or its reset', async t => {
+  const shortReset = '2026-07-21T23:00:00Z';
+  const weeklyReset = '2026-07-23T19:00:00Z';
+  const familyReset = '2026-07-25T19:00:00Z';
+  const window = (name, remainingPercent, resetAt, appliesTo) => ({ name, remainingPercent, resetAt, appliesTo });
+  const fable = (percent, resetAt) => window('seven_day_fable', percent, resetAt, { family: 'fable' });
+  const fixtures = [
+    { id: 'weekly-only', windows: [fable(92, familyReset), window('seven_day', 94, weeklyReset)] },
+    { id: 'both-windows', windows: [window('seven_day', 56, weeklyReset), fable(85, weeklyReset),
+      window('five_hour', 84, shortReset)] },
+    { id: 'partly-capped', poolCapped: true, windows: [window('five_hour', 90, shortReset), fable(0, familyReset)] },
+    { id: 'scope-only', windows: [window('seven_day_opus', 34, familyReset, { family: 'opus' }), fable(0, familyReset)] },
+  ].map(fixture => ({ provider: 'claude', ...fixture }));
+  const ui = usageDialUi(t, fixtures, [{ name: 'fixture', mode: 'auto', accounts: fixtures.map(({ id }) => id) }]);
+  await ui.start();
+  ui.byId('group-select-0').dispatch('click');
+
+  const members = ui.byId('group-accounts');
+  const [first, second, third, fourth] = members.children;
+  assert.match(nodeText(first), /both-windows.*Auto pick/);
+  assert.match(nodeText(second), /weekly-only/);
+  assert.match(nodeText(third), /partly-capped/);
+  assert.match(nodeText(fourth), /scope-only/);
+  const assertMeter = (member, account, label, percent, reset) => {
+    const [meter] = findNodes(member, node => hasClass(node, 'meter'));
+    const [heading, bar, time] = meter.children;
+    assert.match(nodeText(heading), new RegExp(`^${label}.*${percent}% left$`));
+    assert.equal(bar.getAttribute('value'), String(percent));
+    assert.match(bar.getAttribute('aria-label'), new RegExp(`^${account} ${label}`));
+    assert.equal(time.getAttribute('title'), reset);
+    return meter;
+  };
+  const both = assertMeter(first, 'both-windows', '5-hour', 84, 'Tue, Jul 21, 2026, 4:00 PM PDT');
+  assert.match(nodeText(both), /7-day 56%.*Fable 85%/);
+  const weekly = assertMeter(second, 'weekly-only', '7-day', 94, 'Thu, Jul 23, 2026, 12:00 PM PDT');
+  assert.match(nodeText(weekly), /Fable 92%/);
+  const partly = assertMeter(third, 'partly-capped', '5-hour', 90, 'Tue, Jul 21, 2026, 4:00 PM PDT');
+  assert.match(nodeText(partly), /Fable 0%.*Capped/);
+  assert.match(nodeText(assertMeter(fourth, 'scope-only', 'Fable', 0, 'Sat, Jul 25, 2026, 12:00 PM PDT')), /Capped/);
+
+  const [banner] = findNodes(ui.byId('panel'), node => hasClass(node, 'pick'));
+  assert.match(nodeText(banner), /both-windows first.*resets soonest.*Thu 12:00 PM PDT.*84% left/);
+  const dialLabel = ui.dial.getAttribute('aria-label');
+  assert.match(dialLabel, /weekly-only 94% left.*both-windows 84% left.*partly-capped 90% left.*Fable.*capped/i);
+  assert.match(dialLabel, /scope-only Fable 0% left.*capped/i);
+  assert.deepEqual(ui.rings().map(ring => ring.getAttribute('stroke-dasharray')).filter(Boolean), ['94 100', '84 100', '90 100']);
+  assert.equal(ui.dial.classList.contains('scoped-cap'), true);
+  assert.match(nodeText(ui.body), /partly-capped.*7-day Fable · Capped 0%/);
+});
+
+test('usage dial prefers Weekly to other windows and names a model-only limit', async t => {
+  const ui = usageDialUi(t, [
+    { id: 'weekly', provider: 'opencode-go', windows: [
+      { name: 'monthly', remainingPercent: 20 }, { name: 'weekly', remainingPercent: 70 },
+    ] },
+    { id: 'monthly', provider: 'opencode-go', windows: [{ name: 'monthly', remainingPercent: 40 }] },
+    { id: 'model', provider: 'codex', windows: [
+      { name: 'unavailable', appliesTo: { model: 'unknown' } },
+      { name: 'example primary', remainingPercent: 81, appliesTo: { model: 'example' } },
+      { name: 'example secondary', remainingPercent: 55, appliesTo: { model: 'example' } },
+    ] },
+  ]);
+  await ui.start();
+  assert.equal(ui.dial.getAttribute('aria-label'), 'Usage: weekly 70% left, monthly 40% left, model example 55% left');
+});
+
 test('usage dial shares the initial GET across the header and Usage view and draws the demo rings', async t => {
   const ui = usageDialUi(t);
   await ui.start();
   assert.deepEqual(ui.calls, ['GET']);
   assert.equal(ui.dial.getAttribute('aria-label'),
-    'Usage: claude-a 28% left, claude-b 60% left, codex-a 95% left, agy-a pool capped, go-a 45% left');
+    'Usage: claude-a 65% left, claude-b 60% left, codex-a 95% left, agy-a Claude and GPT models 0% left (capped), go-a 70% left');
   assert.equal(ui.byId('usage-more').textContent, '+1');
   assert.deepEqual(ui.rings().map(ring => [ring.attrs.class, ring.attrs.r, ring.attrs['stroke-dasharray']]), [
-    ['trk', '15', undefined], ['arc', '15', '28 100'], ['trk', '11.5', undefined], ['arc', '11.5', '60 100'],
-    ['trk', '8', undefined], ['cap', '8', undefined], ['trk', '4.5', undefined], ['arc', '4.5', '45 100'],
+    ['trk', '15', undefined], ['arc', '15', '65 100'], ['trk', '11.5', undefined], ['arc', '11.5', '60 100'],
+    ['trk', '8', undefined], ['cap', '8', undefined], ['trk', '4.5', undefined], ['arc', '4.5', '70 100'],
   ]);
   assert.match(nodeText(ui.body), /claude-a 5-hour 65% Resets 4:00 PM PDT 7-day 28% Reset time unknown 7-day Opus 50%/);
-  assert.match(nodeText(ui.body), /agy-a Pool capped Claude and GPT models quota 0% .*Gemini models quota 100%/);
+  assert.match(nodeText(ui.body), /agy-a Pool capped Claude and GPT models quota · Capped 0% .*Gemini models quota 100%/);
   assert.match(nodeText(ui.body), /go-a 5-hour 70% .*Weekly 45% .*Monthly 85%/);
   ui.dial.dispatch('click');
   assert.equal(ui.dial.getAttribute('aria-pressed'), 'true');
@@ -1333,7 +1401,7 @@ test('usage Refresh coalesces clicks, retains the oldest values on failure, and 
   await ui.advance(0);
   assert.deepEqual(ui.calls, ['GET', 'POST']);
   assert.equal(ui.dial.classList.contains('failed'), true);
-  assert.equal(ui.rings()[1].attrs['stroke-dasharray'], '28 100');
+  assert.equal(ui.rings()[1].attrs['stroke-dasharray'], '65 100');
   assert.equal(ui.age.textContent, "Couldn't refresh · Updated 18 min ago");
   ui.dial.dispatch('click');
   ui.response(() => ({ revision: 'r1', accounts: usageFixtures.map(({ windows, ...account }) => ({
@@ -1372,8 +1440,8 @@ test('usage dial handles first read, unknown windows, and overflow in saved acco
   resolve({ revision: 'r1', accounts: fixtures });
   await reading;
   assert.equal(ui.byId('usage-more').textContent, '+3');
-  assert.deepEqual(ui.rings().map(ring => ring.attrs['stroke-dasharray']).filter(Boolean), ['28 100', '45 100', '20 100']);
-  assert.match(ui.dial.getAttribute('aria-label'), /codex-a 95% left.*agy-a pool capped.*go-a 45% left.*claude-c couldn't read/);
+  assert.deepEqual(ui.rings().map(ring => ring.attrs['stroke-dasharray']).filter(Boolean), ['65 100', '60 100', '20 100']);
+  assert.match(ui.dial.getAttribute('aria-label'), /codex-a 95% left.*agy-a Claude and GPT models 0% left \(capped\).*go-a 70% left.*claude-c couldn't read/);
   assert.match(nodeText(ui.body), /Secondary Unknown Reset time unknown claude-c Couldn't read usage/);
 });
 

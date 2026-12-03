@@ -695,6 +695,10 @@ button[aria-pressed=true],button.btn[aria-pressed=true]{background:var(--accent-
 .gmem .who{display:flex;gap:var(--s2);flex-wrap:wrap;align-items:center;min-width:0}
 .gmem .who b{font-weight:600}
 .gmem .meter{min-width:0}
+.gmem .meter .l{gap:var(--s2)}
+.gmem .meter .l .trunc{white-space:normal;overflow-wrap:anywhere}
+.gmem .meter .l .num{white-space:nowrap}
+.group-window-details{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s2);margin-top:var(--s1);font-size:var(--fs-1)}
 .group-empty-bar{display:block;height:5px;width:100%;border-radius:var(--r-pill);background:var(--line)}
 .summary.g{grid-template-areas:"n t s st" ". . m m";row-gap:var(--s1)}
 .summary.g .pos{grid-area:n}.summary.g .provider{grid-area:t}.summary.g .say{grid-area:s}.summary.g .st{grid-area:st}
@@ -754,6 +758,7 @@ button[aria-pressed=true],button.btn[aria-pressed=true]{background:var(--accent-
 .dial .cap{stroke:var(--risk);stroke-dasharray:2 1.5}
 .dial.stale :is(.arc,.cap){opacity:.45}
 .dial:is(.stale,.failed)::after{content:"";position:absolute;top:1px;right:1px;width:var(--s2);height:var(--s2);border-radius:50%;background:var(--warn);box-shadow:0 0 0 2px var(--surface)}
+.dial.scoped-cap::before{content:"";position:absolute;bottom:1px;left:1px;width:var(--s2);height:var(--s2);border-radius:50%;background:var(--risk);box-shadow:0 0 0 2px var(--surface)}
 .dial .more{font-size:var(--fs-1);font-weight:600;color:var(--muted);padding-right:6px}
 .usage-pop{position:absolute;z-index:3;top:calc(100% + var(--s2));right:0;width:min(420px,calc(100vw - 2 * var(--s4)));max-height:calc(100vh - 52px - var(--s4));display:flex;flex-direction:column;padding:var(--s3);box-shadow:var(--shadow-1);opacity:0;visibility:hidden;transform:translateY(calc(-1 * var(--s1)));transition:opacity var(--dur) var(--ease),transform var(--dur) var(--ease),visibility var(--dur)}
 .usage-pop.open{opacity:1;visibility:visible;transform:none}
@@ -1936,10 +1941,23 @@ function memberReading(id) {
   return usageReading(account);
 }
 
-function lowestWindow(reading) {
-  return reading?.windows.reduce((lowest, window) =>
-    Number.isFinite(window.remainingPercent) && window.remainingPercent < (lowest?.remainingPercent ?? Infinity)
-      ? window : lowest, undefined);
+function usageSummary(reading) {
+  const windows = reading?.windows.filter(window => Number.isFinite(window.remainingPercent)) ?? [];
+  const allModels = windows.filter(window => !window.appliesTo);
+  const scoped = windows.filter(window => window.appliesTo);
+  const lowestScoped = scoped.reduce((lowest, window) =>
+    window.remainingPercent < (lowest?.remainingPercent ?? Infinity) ? window : lowest, undefined);
+  const main = allModels.find(window => window.name === 'five_hour') ??
+    allModels.find(window => window.name === 'seven_day' || window.name === 'weekly') ??
+    allModels[0] ?? lowestScoped;
+  const scopedCaps = scoped.filter(window => window.remainingPercent <= 0);
+  const scopedDetails = scopedCaps.length ? scopedCaps : [lowestScoped].filter(Boolean);
+  return { main, secondary: [...allModels, ...scopedDetails].filter(window => window !== main), scopedCaps };
+}
+
+function usageWindowLabel(window) {
+  const { family, pool, model } = window.appliesTo ?? {};
+  return (family && family[0].toUpperCase() + family.slice(1)) || pool || model || windowName(window.name);
 }
 
 function latestMemberReset(reading) {
@@ -1965,7 +1983,7 @@ function groupReason(group, auto) {
     tone = '';
     const reading = memberReading(order[0]);
     const resetAt = latestMemberReset(reading);
-    const remainingPercent = lowestWindow(reading)?.remainingPercent;
+    const remainingPercent = usagePercent(usageSummary(reading).main?.remainingPercent);
     content = [
       el('span', { class: 'pu' }, el('span', {}, el('b', { class: 'break' }, order[0]), ' first'),
         separator(), el('span', {}, autoReason[reason])),
@@ -2080,17 +2098,32 @@ function groupEditor(group) {
       })));
 }
 
+function groupMemberMeter(main, secondary, account, reset) {
+  const scoped = main?.appliesTo;
+  const name = scoped ? usageWindowLabel(main) + (main.remainingPercent <= 0 ? ' · Capped' : '') : main?.name;
+  const node = meter(main ? { ...main, name } : { name: 'Usage', resetAt: reset }, true, account, !main);
+  if (secondary.length) node.append(el('div', { class: 'group-window-details' }, secondary.map(window => {
+    const capped = window.remainingPercent <= 0;
+    return el('span', { class: capped ? 'tone risk break' : 'muted break',
+      title: window.resetAt ? `Resets ${nowLabel(window.resetAt, true)}` : undefined },
+      usageWindowLabel(window), ' ', el('span', { class: 'num' }, `${Math.round(usagePercent(window.remainingPercent))}%`),
+      capped && ' · Capped');
+  })));
+  return node;
+}
+
 function groupMember(group, order, index, ready, pick) {
   const id = order[index];
   const prefix = `member-${index}`;
   const account = accountById(id);
   const reading = memberReading(id);
-  const lowest = lowestWindow(reading);
-  const reset = lowest?.resetAt ?? latestMemberReset(reading);
+  const { main, secondary } = usageSummary(reading);
+  const exhausted = [main, ...secondary].find(window => window && !window.appliesTo && window.remainingPercent <= 0);
+  const reset = exhausted?.resetAt ?? latestMemberReset(reading);
   const status = reading?.capped ? chip(capLabel(reset), 'warn', nowLabel(reset, true)) :
     reading?.unavailable ? chip('Unavailable', 'risk') : null;
   const usage = !account || !savedAccount(account) ? el('div', { class: 'meter muted meta' }, 'Save to read usage') :
-    lowest || reading?.capped ? meter(lowest ?? { name: 'Usage', resetAt: reset }, true, id, reading?.capped) :
+    main || reading?.capped ? groupMemberMeter(main, secondary, id, reset) :
       el('div', { class: 'meter muted meta' }, 'Usage unknown', usagePending
         ? el('progress', { class: 'bar', 'aria-label': `Loading usage for ${id}` })
         : el('span', { class: 'group-empty-bar', 'aria-hidden': 'true' }));
@@ -5121,9 +5154,11 @@ function renderUsageDial() {
   const firstRead = !usageReport && !usageError;
   const accounts = (saved?.accounts ?? []).map(account => {
     const reading = usageReading(account);
-    const percent = usagePercent(lowestWindow(reading)?.remainingPercent);
-    const capped = reading?.capped ? 'capped' : reading?.poolCapped ? 'pool capped' : percent === 0 ? 'capped' : '';
-    return { account, reading, percent, capped };
+    const { main, scopedCaps } = usageSummary(reading);
+    const percent = usagePercent(main?.remainingPercent);
+    const capped = reading?.capped || (percent === 0 && !main.appliesTo) ? 'capped' :
+      reading?.poolCapped || scopedCaps.length ? 'pool capped' : '';
+    return { account, reading, main, percent, capped, scopedCaps };
   });
   const reporting = accounts;
   const priority = row => row.capped ? 0 : row.percent ?? Infinity;
@@ -5132,8 +5167,14 @@ function renderUsageDial() {
   const times = reporting.map(({ reading }) => reading?.updatedAt).filter(Number.isFinite);
   usageOldest = times.length ? Math.min(...times) : undefined;
   usageDialLabel = !reporting.length ? 'Usage: no accounts' : firstRead ? 'Usage: reading…' :
-    'Usage: ' + reporting.map(({ account, percent, capped }) =>
-      account.id + ' ' + (capped || (percent === undefined ? "couldn't read" : `${Math.round(percent)}% left`))).join(', ');
+    'Usage: ' + reporting.map(({ account, main, percent, capped, scopedCaps }) => {
+      const notes = scopedCaps.map(window => window === main ? 'capped' : `${usageWindowLabel(window)} capped`);
+      if (capped && (capped === 'capped' || !notes.length)) notes.unshift(capped);
+      if (percent === undefined) return `${account.id} ${notes.join(', ') || "couldn't read"}`;
+      const scope = main.appliesTo ? usageWindowLabel(main) + ' ' : '';
+      return `${account.id} ${scope}${Math.round(percent)}% left` + (notes.length ? ` (${notes.join(', ')})` : '');
+    }).join(', ');
+  usageDial.classList.toggle('scoped-cap', reporting.some(row => row.capped === 'pool capped' && row.percent > 0));
 
   const namespace = 'http://www.w3.org/2000/svg';
   function circle(radius, css, percent) {
@@ -5148,7 +5189,7 @@ function renderUsageDial() {
   const rings = visible.flatMap(({ percent, capped }, index) => {
     const radius = [15, 11.5, 8, 4.5][index];
     const track = circle(radius, 'trk');
-    if (capped) return [track, circle(radius, 'cap')];
+    if (percent === 0 || (percent === undefined && capped)) return [track, circle(radius, 'cap')];
     if (percent === undefined) return [track];
     return [track, circle(radius, percent <= 20 ? 'arc warn' : 'arc', percent)];
   });
@@ -5190,7 +5231,7 @@ function usagePopAccount(account, reading, capped, firstRead) {
     const tone = percent === 0 ? 'risk' : percent <= 20 ? 'warn' : '';
     const reset = nowLabel(window.resetAt);
     return el('div', { class: 'pop-win' },
-      el('span', { class: 'l' }, label),
+      el('span', { class: 'l' }, label, window.appliesTo && percent === 0 && ' · Capped'),
       percent !== undefined && el('progress', { class: `bar ${tone}`, value: percent, max: 100,
         'aria-label': `${label} remaining` }),
       el('span', { class: percent === undefined ? 'num unknown' : 'num' },
