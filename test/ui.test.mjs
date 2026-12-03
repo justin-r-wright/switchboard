@@ -852,14 +852,28 @@ test('Check again keeps a run refusal until the next passing run refreshes the A
 
   checks = [{ id, lastAt: 5000, runRefusal: { ...runRefusal, kind: 'overage_on', lastAt: 5000 } }];
   await evaluate('readClaudeRunChecks()');
-  doctor = { id, usable: true, checkedAt: 7000, startedAt: 6000, windows: [], overageGuard: 'ok' };
+  const resetAt = '2026-12-03T18:00:00Z';
+  doctor = { id, usable: false, checkedAt: 7000, startedAt: 6000, windows: [], overageGuard: 'ok',
+    claudeRefusalKind: 'usage_cap', failedResetAt: resetAt };
+  await evaluate('checkAccounts(draft.accounts[0])');
+  assert.match(card(), /Usage credits are on/);
+  assert.match(card(), /✕ Usage credits on/);
+  assert.match(card(), /last checked/);
+  const capResult = 'Capped · resets ' + evaluate(`nowLabel('${resetAt}')`);
+  assert.ok(card().includes(capResult));
+  assert.equal(nodeText(byId('account-status-' + id)), 'Usage credits on');
+  assert.equal(byId('account-refusal-count').textContent, 1);
+  assert.equal(byId('announcer').textContent, id + ' · Usage credits are on · ' + capResult);
+
+  doctor = { id, usable: true, checkedAt: 9000, startedAt: 8000, windows: [], overageGuard: 'ok' };
   await evaluate('checkAccounts(draft.accounts[0])');
   assert.match(card(), /Usage credits are on/);
   assert.match(card(), /✓ Check passed .* · next run confirms/);
+  assert.doesNotMatch(card(), /Capped/);
   assert.equal(byId('account-refusal-count').textContent, 1);
   assert.equal(byId('announcer').textContent, id + ' · Check passed. The next run confirms.');
 
-  checks = [{ id, lastAt: 8000 }];
+  checks = [{ id, lastAt: 10000 }];
   await evaluate('readClaudeRunChecks()');
   assert.match(card(), /✓ Usage credits off/);
   assert.doesNotMatch(card(), /Usage credits are on|next run confirms/);
