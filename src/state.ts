@@ -1,13 +1,15 @@
 import { homedir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { isAbsolute, join, resolve } from 'node:path';
 import { releaseIdPattern } from './gateway.js';
 import { atomicJson, privateDirectory, readPrivate, withLock } from './storage.js';
 import {
   closeSync, constants, fchmodSync, fstatSync, linkSync, lstatSync, openSync, readdirSync, readSync, rmSync, writeFileSync,
 } from 'node:fs';
-import type { Account, Attempt, Job, Origin, Provider, Route, Session, Window } from './types.js';
+import type { Account, Attempt, ClaudeRefusalKind, Failure, Job, Origin, Provider, Route, Session, Window } from './types.js';
 
 export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiKeySource'> &
+  Pick<Failure, 'claudeRefusalKind' | 'claudeUsageDiagnostic'> &
   Partial<Pick<Attempt, 'sideEffects' | 'uncertainActions'>> & {
     provider: Provider;
     account: string;
@@ -262,6 +264,48 @@ export async function clearUpdating(provider: Provider, marker: UpdateMarker): P
 
 function readObject<T>(path: string, { readOnly = false } = {}): Record<string, T> {
   return JSON.parse(readPrivate(path, { readOnly }) ?? '{}') as Record<string, T>;
+}
+
+type RunRefusal = {
+  kind: ClaudeRefusalKind;
+  firstAt: number;
+  lastAt: number;
+  skipped: number;
+  diagnostic?: string;
+  resetAt?: string;
+};
+type ClaudePreflightStatus = { lastAt: number; runRefusal?: RunRefusal };
+
+function claudeConnection(account: Account): string {
+  return createHash('sha256').update(JSON.stringify([account.id, account.home, account.bin])).digest('hex');
+}
+
+export function readClaudePreflights(accounts: Account[]) {
+  if (!accounts.length) return [];
+  const state = readObject<ClaudePreflightStatus>(statePath('claude-preflight.json'), { readOnly: true });
+  return accounts.flatMap(account => {
+    const previous = state[claudeConnection(account)];
+    if (!previous) return [];
+    return [{ id: account.id, lastAt: previous.lastAt, runRefusal: previous.runRefusal }];
+  });
+}
+
+export async function recordClaudePreflight(account: Account,
+  refusal?: Pick<RunRefusal, 'kind' | 'diagnostic' | 'resetAt'>, repeated = false): Promise<void> {
+  const path = statePath('claude-preflight.json');
+  const connection = claudeConnection(account);
+  const lastAt = Date.now();
+  await withLock(path, () => {
+    const state = readObject<ClaudePreflightStatus>(path);
+    const previous = state[connection];
+    if (previous?.lastAt > lastAt) return;
+    const open = previous?.runRefusal;
+    state[connection] = { lastAt, runRefusal: refusal && {
+      ...refusal, firstAt: open?.firstAt ?? lastAt, lastAt,
+      skipped: open ? open.skipped + Number(!repeated) : 1,
+    } };
+    atomicJson(path, state);
+  });
 }
 
 export function activeCaps({ readOnly = false } = {}): Cap[] {

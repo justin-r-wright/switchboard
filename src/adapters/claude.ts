@@ -2,7 +2,7 @@
 // @4cbffb1, src/adapters/claude.ts (MIT). Control requests follow Claude Code.
 import { randomUUID } from 'node:crypto';
 import { object } from '../config.js';
-import { redact } from '../redact.js';
+import { redact, redacted } from '../redact.js';
 import type { Account, Adapter, Attempt, Failure, Job, Model, NormEvent, Route, TokenCounts, Window } from '../types.js';
 import { counts, requestId, totalCounts } from '../usage.js';
 import { cap, claudeFailure, outage } from './errors.js';
@@ -22,12 +22,39 @@ export type ClaudeBinding = { policy: ClaudeLaunchPolicy; identity: Identity };
 
 class SignedOut extends ProviderError {
   constructor() {
-    super(claudeRefusal('sign in to the selected Claude configuration directory with a claude.ai subscription.').failure);
+    super(claudeRefusal('sign in to the selected Claude configuration directory with a claude.ai subscription.', 'signed_out').failure);
   }
 }
 
 function normalized(value: unknown) {
   return text(value)?.trim().normalize('NFC').toLowerCase() || undefined;
+}
+
+const usageDiagnosticFields = new Set([
+  'rate_limits_available', 'rate_limits', 'five_hour', 'seven_day', 'model_scoped',
+  'extra_usage', 'spend', 'is_enabled', 'enabled', 'utilization', 'monthly_limit',
+  'used_credits', 'credits_can_pay', 'resets_at',
+  'subtype', 'response', // Preserve the control envelope for unsuccessful requests.
+]);
+
+function usageDiagnostic(payload: Record<string, unknown>): string {
+  try {
+    const diagnostic = JSON.stringify(payload, (key, value: unknown) => {
+      if (key === 'subtype') return value === 'success' || value === 'error' ? value : redacted;
+      if (key === 'response' && !dictionary(value)) return redacted;
+      if (Array.isArray(value)) return key === 'model_scoped' ? value.filter(dictionary) : redacted;
+      if (typeof value === 'string') {
+        if (['yes', 'no', 'true', 'false', 'success', 'error'].includes(value)) return value;
+        if (key === 'resets_at' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)$/.test(value)) return value;
+        return redacted;
+      }
+      if (!dictionary(value)) return value;
+      return Object.fromEntries(Object.entries(value).filter(([field]) => usageDiagnosticFields.has(field)));
+    });
+    return diagnostic.length > 4096 ? `${diagnostic.slice(0, 4096)}…` : diagnostic;
+  } catch {
+    return '[payload omitted: could not safely record]';
+  }
 }
 
 async function authenticate(policy: ClaudeLaunch, signal?: AbortSignal): Promise<Identity> {
@@ -40,7 +67,7 @@ async function authenticate(policy: ClaudeLaunch, signal?: AbortSignal): Promise
   if (status.code === 1 && auth.loggedIn === false) throw new SignedOut();
   if (status.code !== 0 || auth.loggedIn !== true || auth.authMethod !== 'claude.ai' || auth.storedClaudeAiLogin !== true ||
       auth.apiProvider !== 'firstParty' || (auth.apiKeySource !== undefined && auth.apiKeySource !== 'none')) {
-    throw claudeRefusal('sign in to the selected Claude configuration directory with a claude.ai subscription.');
+    throw claudeRefusal('sign in to the selected Claude configuration directory with a claude.ai subscription.', 'signed_out');
   }
   if (auth.organizationSignInOrgId !== undefined || ['team', 'enterprise'].includes(String(auth.subscriptionType))) {
     throw claudeRefusal('this account can load organization-managed routing. Use an unmanaged Claude subscription.');
@@ -50,7 +77,7 @@ async function authenticate(policy: ClaudeLaunch, signal?: AbortSignal): Promise
   if (auth.configDirectory !== policy.account.home || !email || !organization || !subscription ||
       !['pro', 'max'].includes(subscription) || !text(auth.orgId) ||
       (auth.storedLoginOrganizationUuid !== undefined && auth.orgId !== auth.storedLoginOrganizationUuid)) {
-    throw claudeRefusal('the CLI did not confirm the selected subscription identity. Sign in again to that directory.');
+    throw claudeRefusal('the CLI did not confirm the selected subscription identity. Sign in again to that directory.', 'identity_mismatch');
   }
   // Claude's print process labels the Max 20x tier "Claude Ultra".
   const subscriptionLabel = subscription === 'max' && normalized(auth.planTier) === 'max_20x'
@@ -66,22 +93,25 @@ async function handshake(child: Process, lines: AsyncIterator<string>, policy: C
   async function request(subtype: string) {
     step = subtype;
     const id = randomUUID();
+    const kind = subtype === 'get_usage' ? 'unreadable' : 'route_policy';
     child.send({ type: 'control_request', request_id: id, request: {
       subtype, ...(subtype === 'get_usage' && { skip_behaviors: true }),
     } });
     for (;;) {
       const line = await lines.next();
-      if (line.done || child.signal.aborted) throw claudeRefusal('Claude exited during its control handshake. Check the selected CLI and sign-in.');
+      if (line.done || child.signal.aborted) throw claudeRefusal('Claude exited during its control handshake. Check the selected CLI and sign-in.', kind);
       const event = json(line.value);
       if (typeof event.type !== 'string' || Buffer.byteLength(line.value) > 1024 ** 2) {
-        throw claudeRefusal('the CLI returned a malformed control frame. Check the selected CLI.');
+        throw claudeRefusal('the CLI returned a malformed control frame. Check the selected CLI.', kind);
       }
-      if (event.type === 'result') throw claudeRefusal('Claude exited before verifying the route. Check the sign-in or resume session.');
+      if (event.type === 'result') throw claudeRefusal('Claude exited before verifying the route. Check the sign-in or resume session.', kind);
       if (event.type !== 'control_response') continue;
       const response = object(event.response);
       if (response.request_id !== id) continue;
       if (response.subtype !== 'success' || !dictionary(response.response)) {
-        throw claudeRefusal(`the CLI did not confirm ${step}. Check the selected CLI and sign-in.`);
+        const refusal = claudeRefusal(`the CLI did not confirm ${step}. Check the selected CLI and sign-in.`, kind);
+        if (subtype === 'get_usage') refusal.failure.claudeUsageDiagnostic = usageDiagnostic(response);
+        throw refusal;
       }
       return response.response;
     }
@@ -95,7 +125,8 @@ async function handshake(child: Process, lines: AsyncIterator<string>, policy: C
         (account.tokenSource !== undefined && account.tokenSource !== 'claude.ai') ||
         normalized(account.email) !== identity.email || normalized(account.organization) !== identity.organization ||
         normalized(account.subscriptionType) !== identity.subscriptionLabel) {
-      throw claudeRefusal('the CLI subscription identity differs from sign-in or could not be confirmed. Sign in again to the selected directory.');
+      throw claudeRefusal('the CLI subscription identity differs from sign-in or could not be confirmed. Sign in again to the selected directory.',
+        'identity_mismatch');
     }
     verifyClaudeSettings(await request('get_settings'), policy);
     const allowance = usage ? await request('get_usage') : undefined;
@@ -104,7 +135,8 @@ async function handshake(child: Process, lines: AsyncIterator<string>, policy: C
     return { models, usage: allowance };
   } catch (error) {
     if (signal?.aborted) throw claudeRefusal('the control handshake was cancelled.');
-    if (timedOut) throw claudeRefusal(`the CLI timed out during ${step}. Check the selected CLI and sign-in.`);
+    if (timedOut) throw claudeRefusal(`the CLI timed out during ${step}. Check the selected CLI and sign-in.`,
+      step === 'get_usage' ? 'unreadable' : 'route_policy');
     throw error;
   } finally {
     clearTimeout(timeout);
@@ -146,7 +178,14 @@ function modelsFrom(response: Record<string, unknown>) {
 
 export function claudeAllowance(response: Record<string, unknown>, model: string) {
   const usage = response.rate_limits;
-  if (!dictionary(usage)) return { windows: [], failure: outage('Claude Code returned no subscription usage data') };
+  if (!dictionary(usage)) {
+    const failure: Failure = {
+      ...outage('Claude Code returned no subscription usage data'),
+      claudeRefusalKind: 'unreadable',
+      claudeUsageDiagnostic: usageDiagnostic(response),
+    };
+    return { windows: [], failure };
+  }
   const extra = object(usage.extra_usage);
   const spend = object(usage.spend);
   const scopes = [
@@ -169,14 +208,20 @@ export function claudeAllowance(response: Record<string, unknown>, model: string
   const overageUnverified = extra.is_enabled !== false || (spend.enabled !== undefined && spend.enabled !== false);
   let failure: Failure | undefined;
   if (extra.is_enabled === true || spend.enabled === true || (text(extra.credits_can_pay) && extra.credits_can_pay !== 'no')) {
-    failure = failed('Claude extra usage or spend is enabled', { alarm: true, usageFailure: 'paid_usage_enabled' });
+    failure = failed('Claude extra usage or spend is enabled', {
+      alarm: true, usageFailure: 'paid_usage_enabled', claudeUsageDiagnostic: usageDiagnostic(response),
+      claudeRefusalKind: spend.enabled === true ? 'spend_on' : 'overage_on',
+    });
   } else if (overageUnverified || response.rate_limits_available === false) {
     failure = { ...outage('Claude overage settings could not be confirmed'),
-      usageFailure: overageUnverified ? 'extra_usage_unverified' : undefined };
+      usageFailure: overageUnverified ? 'extra_usage_unverified' : undefined,
+      claudeRefusalKind: 'unreadable',
+      claudeUsageDiagnostic: usageDiagnostic(response) };
   } else if (capped.length) {
     const accountWindows = capped.filter(scope => scope.scope === '*');
     const scoped = accountWindows.length ? accountWindows : capped;
-    failure = cap('Claude usage window exhausted', latestReset(scoped.map(scope => date(scope.resets_at))), scoped[0].scope);
+    failure = { ...cap('Claude usage window exhausted', latestReset(scoped.map(scope => date(scope.resets_at))), scoped[0].scope),
+      claudeRefusalKind: 'usage_cap' };
   }
   return { windows, failure };
 }
@@ -232,7 +277,9 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
         const { failure } = claudeAllowance(response.usage!, route.model);
         if (failure) {
           if (failure.outcome === 'cap' || failure.alarm) throw new ProviderError(failure);
-          throw claudeRefusal('the execution CLI could not confirm the included allowance. Check Claude usage settings.');
+          const refusal = claudeRefusal('the execution CLI could not confirm the included allowance. Check Claude usage settings.', 'unreadable');
+          refusal.failure.claudeUsageDiagnostic = failure.claudeUsageDiagnostic;
+          throw refusal;
         }
         if (job.signal?.aborted || process.signal.aborted) throw claudeRefusal('the turn stopped before sending the prompt.');
         process.send(input(job));
@@ -432,26 +479,30 @@ export const claude: Adapter = {
     });
   },
   async preflight(account, route, job) {
+    let claudeAccountEmail: string | undefined;
     try {
       const policy = claudeLaunchPolicy(account, job);
       return await policy.use(job?.signal, async launch => {
         const identity = await authenticate(launch, job?.signal);
+        if (!job) claudeAccountEmail = identity.email;
         const response = await controls(launch, identity, true, job?.signal);
         const catalog = modelsFrom(response.models);
         if (route.model) validateModel(catalog.models, route);
         const model = catalog.resolved.get(route.model) ?? route.model;
         const { windows, failure } = claudeAllowance(response.usage!, model);
         return failure
-          ? { ...failure, ok: false, kind: failure.outcome, windows, subscription: true }
-          : { ok: true, model, windows, ...(job && { binding: { policy, identity } }) };
+          ? { ...failure, ok: false, kind: failure.outcome, windows, subscription: true, claudeAccountEmail }
+          : { ok: true, model, windows, claudeAccountEmail, ...(job && { binding: { policy, identity } }) };
       });
     } catch (error) {
       if (error instanceof SignedOut) return {
-        ok: false, kind: 'other', subscription: false,
+        ok: false, kind: 'other', subscription: false, claudeRefusalKind: 'signed_out',
         reason: job ? error.failure.reason : 'Claude is not signed in on a first-party subscription',
       };
-      return preflightError(error instanceof ProviderError ? error
-        : claudeRefusal('could not verify the route. Check the selected CLI and settings.'));
+      const refusal = error instanceof ProviderError ? error
+        : claudeRefusal('could not verify the route. Check the selected CLI and settings.');
+      refusal.failure.claudeRefusalKind ??= 'route_policy';
+      return { ...preflightError(refusal), claudeAccountEmail };
     }
   },
   run,

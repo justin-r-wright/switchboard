@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -197,6 +197,46 @@ test('acp: forwards stdio and HTTP MCP to Claude for each turn and isolates sess
   assert.equal((await sendPrompt(acp, first.result.sessionId)).result.stopReason, 'end_turn');
   assert.ok(readArgs().includes('--resume'));
   assert.deepEqual(readMcp().mcpMap, mcp.mcpMap);
+});
+
+test('acp: Claude runs only after its usage check confirms paid usage is off', async t => {
+  for (const [mode, refusal] of [
+    ['usage-traffic', undefined],
+    ['usage-null', 'unreadable'],
+    ['extra', 'overage_on'],
+    ['spend', 'spend_on'],
+  ]) {
+    await t.test(mode, async t => {
+      const env = setupEnv(t, [account('primary', 'claude', mode), account('fallback', 'codex')], [{
+        name: 'operator', routes: [
+          { account: 'primary', model: 'haiku', effort: 'low' },
+          { account: 'fallback', model: 'gpt-6.2-sol', effort: 'xhigh' },
+        ],
+      }]);
+      mkdirSync(join(env.root, '.claude'));
+      const shared = join(env.root, '.claude', 'settings.json');
+      writeFileSync(shared, JSON.stringify({ hooks: {} }), { mode: 0o600 });
+      const selected = join(env.root, 'config', 'switchboard', mode);
+      mkdirSync(selected, { recursive: true });
+      symlinkSync(shared, join(selected, 'settings.json'));
+      const acp = spawnAcp(env, 'operator', { HOME: env.root, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' });
+      await acp.request('initialize', { protocolVersion: 1 });
+      const { result: { sessionId } } = await acp.request('session/new', { cwd: env.cwd, mcpServers: [] });
+      assert.equal((await sendPrompt(acp, sessionId)).result.stopReason, 'end_turn');
+      const run = readRuns(1)[0];
+      assert.equal(run.platform, 'acp');
+      assert.equal(run.class, 'operator');
+      assert.deepEqual(run.attempts.map(a => [a.account, a.outcome, a.claudeRefusalKind]), refusal ? [
+        ['primary', 'skipped', refusal],
+        ['fallback', 'ok', undefined],
+      ] : [['primary', 'ok', undefined]]);
+      if (mode === 'usage-null') {
+        assert.deepEqual(JSON.parse(run.attempts[0].claudeUsageDiagnostic), {
+          rate_limits_available: true, rate_limits: null,
+        });
+      }
+    });
+  }
 });
 
 test('acp: Codex start and resume both receive MCP configuration, and unsupported agy is skipped', async t => {

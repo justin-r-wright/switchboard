@@ -9,12 +9,12 @@ import type { CapabilityDetection } from './capabilities.js';
 import { findCandidates } from './discover.js';
 import { blockedReason, recordProviderBlock, routeRestriction } from './router.js';
 import { activeCaps, liftPoolCaps, type Cap } from './state.js';
-import type { Class, Account, Group, Preflight, Provider, Route, UsageFailure, Window } from './types.js';
+import type { Class, Account, Failure, Group, Preflight, Provider, Route, UsageFailure, Window } from './types.js';
 
 export { loadConfig, validateConfig, saveConfig } from './config.js';
 export { readRuns } from './state.js';
 export type { Cap, RouteLog, RunLog } from './state.js';
-export type { Account, Class, Config, Group, GroupRoute, Model, Preflight, Provider, Route } from './types.js';
+export type { Account, Class, ClaudeRefusalKind, Config, Group, GroupRoute, Model, Preflight, Provider, Route } from './types.js';
 
 export async function listModels(accountId: string) {
   const config = loadConfig({ settingsDraft: true });
@@ -27,7 +27,7 @@ export async function listModels(accountId: string) {
   return adapters[account.provider].listModels(absoluteAccount(account));
 }
 
-export type AccountStatus = {
+export type AccountStatus = Pick<Failure, 'claudeRefusalKind' | 'claudeUsageDiagnostic'> & {
   usable: boolean;
   subscription: boolean | null;
   overageGuard: string;
@@ -59,6 +59,8 @@ async function check(account: Account, caps?: Cap[], { probeOptIn = false } = {}
       ? 'ok' : failedProbe?.alarm ? 'blocked' : restriction ?? 'unknown',
     failureKind: failedProbe?.kind,
     usageFailure: failedProbe?.usageFailure,
+    claudeRefusalKind: failedProbe?.claudeRefusalKind,
+    claudeUsageDiagnostic: failedProbe?.claudeUsageDiagnostic,
     failedResetAt: failedProbe?.resetAt,
     reason: blocked?.reason ?? failedProbe?.reason ?? pendingOptIn,
     windows: result?.windows ?? [],
@@ -66,7 +68,9 @@ async function check(account: Account, caps?: Cap[], { probeOptIn = false } = {}
   return { blocked: Boolean(blocked || failedProbe?.blockProvider), result, status };
 }
 
-export async function doctor({ accountId, probeOptIn = false }: { accountId?: string; probeOptIn?: boolean } = {}) {
+export async function doctor({ accountId, probeOptIn = false, includeClaudeEmail = false }: {
+  accountId?: string; probeOptIn?: boolean; includeClaudeEmail?: boolean;
+} = {}) {
   const path = configPath();
   const config = loadConfig({ settingsDraft: true });
   if (!config) return { configPath: path, configured: false, accounts: [], warnings: [] };
@@ -82,6 +86,7 @@ export async function doctor({ accountId, probeOptIn = false }: { accountId?: st
     const caps = activeCaps().filter(cap => cap.account === account.id);
     accounts.push({
       id: account.id, provider: account.provider, ...status,
+      claudeAccountEmail: includeClaudeEmail ? result?.claudeAccountEmail : undefined,
       caps,
       accountCap: caps.find(cap => cap.scope === '*'),
       exhaustedWindow: result?.windows?.find(window => !window.appliesTo && window.remainingPercent === 0),
