@@ -10,7 +10,7 @@ import { privateContextRoot } from '../context.js';
 import { childPath, resolveExecutable } from '../executables.js';
 import { stdioCommand, type McpServer } from '../mcp.js';
 import { redact } from '../redact.js';
-import type { Account, ClaudeRefusalKind, Job } from '../types.js';
+import type { Account, ClaudeRefusalKind, ClaudeSettingsRefusal, Job } from '../types.js';
 import { collect, defaultBins, environment, ProviderError } from './process.js';
 import { text } from './shared.js';
 
@@ -67,7 +67,9 @@ const lockedEnv = {
 const credential = /(?:API_KEY|AUTH_TOKEN|OAUTH|CREDENTIAL|IDENTITY_TOKEN|_PROFILE$)/i;
 const routingEnv = /^(?:_?ANTHROPIC_|_?CLAUDE_(?:CODE_)?(?:CONFIG_DIR|SECURESTORAGE|HOST_|USE_|SKIP_.*_AUTH|.*(?:PROXY|OAUTH|AUTH_ENV|ENDPOINT|BASE_URL|CERT|TLS|SOCKET|SETTINGS_PATH|CREDS|EXTRA_BODY|EXTRA_METADATA))|AWS_|AZURE_|GOOGLE_|VERTEX_|CLOUD_ML_|.*_PROXY$|SSL_CERT_|NODE_(?:OPTIONS|TLS_|EXTRA_CA_)|BUN_TLS_|OPENSSL_CONF$|HOSTALIASES$|LOCALDOMAIN$|RES_OPTIONS$)/i;
 const routingSetting = /^(?:apiKeyHelper|proxyAuthHelper|awsAuthRefresh|awsCredentialExport|gcpAuthRefresh|processWrapper|forceLoginMethod|forceLoginOrgUUID|policyHelpers|managedSourcesBehavior|fallbackModel|modelOverrides)$/i;
-const executionSetting = /^(?:hooks|mcpServers|enableAllProjectMcpServers|enabledMcpjsonServers|disabledMcpjsonServers)$/i;
+const executionSettings = ['hooks', 'mcpServers', 'enableAllProjectMcpServers',
+  'enabledMcpjsonServers', 'disabledMcpjsonServers'] as const;
+const executionSetting = new RegExp(`^(?:${executionSettings.join('|')})$`, 'i');
 const accountEnv = ['HOME', 'USER', 'PATH'];
 
 type Settings = Record<string, unknown>;
@@ -76,8 +78,10 @@ export function dictionary(value: unknown): value is Settings {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function claudeRefusal(reason: string, claudeRefusalKind: ClaudeRefusalKind = 'route_policy') {
-  return new ProviderError({ outcome: 'other', reason: `Claude route policy: ${reason}`, claudeRefusalKind });
+export function claudeRefusal(reason: string, claudeRefusalKind: ClaudeRefusalKind = 'route_policy',
+  claudeSettingsRefusal?: ClaudeSettingsRefusal) {
+  return new ProviderError({ outcome: 'other', reason: `Claude route policy: ${reason}`, claudeRefusalKind,
+    ...(claudeSettingsRefusal && { claudeSettingsRefusal }) });
 }
 
 export function formatInspectCause(error: unknown, fallback?: { op?: string; path?: string }): string {
@@ -237,7 +241,9 @@ function assertNoSymlinkComponents(targetPath: string, stopAt?: string) {
   }
 }
 
-function inspectSettings(settings: Settings, source: string, allowAccountHooks = false) {
+type ProjectSettings = Extract<ClaudeSettingsRefusal, { source: 'project' }>;
+
+function inspectSettings(settings: Settings, source: string, allowAccountHooks = false, project?: ProjectSettings) {
   if (settings.env !== undefined && !dictionary(settings.env)) throw invalidSettings(source);
   const keys = Object.keys(settings).filter(key => routingSetting.test(key));
   for (const [key, value] of Object.entries(settings.env ?? {})) {
@@ -249,8 +255,11 @@ function inspectSettings(settings: Settings, source: string, allowAccountHooks =
     throw claudeRefusal(`remove credentials and credential helpers from ${source} settings and sign in to the selected Claude configuration directory.`);
   }
   if (keys.length) throw claudeRefusal(`remove provider, endpoint, proxy, or TLS overrides from ${source} settings.`);
-  if (Object.keys(settings).some(key => executionSetting.test(key) && !(allowAccountHooks && key === 'hooks'))) {
-    throw claudeRefusal(`remove hooks and MCP server settings from ${source} settings.`);
+  const blockedKey = Object.keys(settings).find(key => executionSetting.test(key) && !(allowAccountHooks && key === 'hooks'));
+  if (blockedKey) {
+    const key = executionSettings.find(allowed => allowed === blockedKey);
+    throw claudeRefusal(`remove hooks and MCP server settings from ${source} settings.`, 'route_policy',
+      project && { ...project, key });
   }
 }
 
@@ -445,25 +454,30 @@ function localSettings(account: Account, cwd: string, workspace: boolean, userHo
   const roots = new Set<string>();
   for (let dir = cwd; !roots.has(dir); dir = dirname(dir)) roots.add(dir);
   for (const root of roots) {
-    for (const [name, source] of [['settings.json', 'project'], ['settings.local.json', 'project-local']]) {
+    for (const [name, source] of [['settings.json', 'project'], ['settings.local.json', 'project-local']] as const) {
       const candidate = readSettings(join(root, '.claude', name), root, source, true);
       if (!candidate) continue;
       // This ancestor can be the account's shared user settings. A project source
       // in Claude's own settings readback is still inspected as project settings.
-      if (root === hostHome && root !== cwd && source === 'project' && user &&
+      const sharedHomeCandidate = root === hostHome && root !== cwd && source === 'project' && user &&
+        sameIdentity(user.info, candidate.info);
+      if (sharedHomeCandidate &&
           candidate.info.uid === BigInt(userInfo().uid) && !(candidate.info.mode & 0o022n) &&
-          sameIdentity(user.info, candidate.info) && user.signature === candidate.signature) {
+          user.signature === candidate.signature) {
         sharedHomeSignature = candidate.signature;
         continue;
       }
-      inspectSettings(candidate.settings, source);
+      const project: ProjectSettings | undefined = sharedHomeCandidate ? undefined : {
+        source: 'project', path: root === cwd ? `.claude/${name}` : root === hostHome ? `~/.claude/${name}` : undefined,
+      };
+      inspectSettings(candidate.settings, source, false, project);
     }
   }
   const { mainCheckouts } = gitCheckoutRoots(account, cwd, roots);
   for (const checkout of mainCheckouts) {
     if (roots.has(checkout)) continue;
     const local = readSettings(join(checkout, '.claude', 'settings.local.json'), checkout, 'main checkout local', true);
-    if (local) inspectSettings(local.settings, 'main checkout local');
+    if (local) inspectSettings(local.settings, 'main checkout local', false, { source: 'project' });
   }
   return sharedHomeSignature;
 }
@@ -651,7 +665,7 @@ export function verifyClaudeSettings(response: Settings, policy: ClaudeLaunch) {
       accountSettings = source.settings;
       inspectSettings(accountSettings, 'loaded Claude', true);
     } else {
-      inspectSettings(source.settings, 'loaded Claude');
+      inspectSettings(source.settings, 'loaded Claude', false, { source: 'project' });
     }
   }
   if (!seen.has('flagSettings') || !hasLock(response.effective)) {

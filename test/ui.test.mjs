@@ -800,7 +800,7 @@ test('Runs maps Claude refusal kinds to user-facing messages and preserves older
     signed_out: ['Not signed in', 'Not signed in. Sign in from Terminal to use this account.'],
     identity_mismatch: ['Sign in again', 'Sign-in doesn’t match this account’s subscription. Sign in again.'],
     usage_cap: ['Capped', 'This Claude account has reached its usage limit.'],
-    route_policy: ['Blocked', 'Switchboard blocked this Claude route.'],
+    route_policy: ['Route blocked', 'Switchboard blocked this Claude route.'],
   };
   for (const [kind, [short, long]] of Object.entries(expected)) {
     const attempt = JSON.stringify({ claudeRefusalKind: kind, reason: 'Check Claude usage settings' });
@@ -808,7 +808,94 @@ test('Runs maps Claude refusal kinds to user-facing messages and preserves older
     assert.equal(evaluate(`attemptReason(${attempt}, true)`), long);
   }
   assert.equal(evaluate('attemptReason({ reason: "old reason" }, true)'), 'old reason');
-  assert.equal(evaluate('attemptReason({ claudeRefusalKind: "future_kind", reason: "raw reason" })'), 'Blocked');
+  assert.equal(evaluate('attemptReason({ claudeRefusalKind: "future_kind", reason: "raw reason" })'), 'Route blocked');
+});
+
+test('Runs displays the same recorded policy reason with or without a timeline', () => {
+  const settings = { source: 'shared_account', key: 'hooks', path: '~/.claude/settings.json' };
+  const shared = 'Switchboard read the account’s hooks entry in ~/.claude/settings.json as a project setting.';
+  const generic = 'Route blocked · Switchboard blocked this Claude route.';
+  const cases = [
+    ['route_policy', settings, shared],
+    ['route_policy', { source: 'project', key: 'mcpServers', path: '.claude/settings.local.json' },
+      'Switchboard skipped this account because the project defines mcpServers in .claude/settings.local.json.'],
+    ['route_policy', { ...settings, source: 'project' },
+      'Switchboard skipped this account because the project defines hooks in ~/.claude/settings.json.'],
+    ['route_policy', { source: 'project', key: 'unrecognizedKey', path: '/private/fixture/settings.json' },
+      'A project setting blocked this account.'],
+    ['route_policy', { ...settings, path: '/private/fixture/settings.json' }, generic],
+    ['unknown_kind', settings, generic],
+    [undefined, undefined, generic],
+  ];
+  for (const [kind, detail, expected] of cases) {
+    const cap = { provider: 'claude', account: 'capped-fixture', model: 'haiku', outcome: 'cap', claudeRefusalKind: 'usage_cap' };
+    const skipped = { provider: 'claude', account: 'blocked-fixture', model: 'haiku', outcome: 'skipped',
+      phase: 'preflight', reason: 'Legacy hooks and MCP string with /private/fixture/private-command',
+      claudeRefusalKind: kind, claudeSettingsRefusal: detail };
+    const success = { provider: 'codex', account: 'winner-fixture', model: 'gpt-6.2-sol', effort: 'high', outcome: 'ok' };
+    const run = { run: 'r_fixture', outcome: 'ok', class: 'coding', attempts: [cap, skipped, success] };
+    const events = run.attempts.flatMap((attempt, index) => [
+      { type: 'attempt_start', attempt: index, ...attempt },
+      { type: 'preflight', attempt: index, ok: index === 2, ...attempt },
+      { type: 'attempt_end', attempt: index, ...attempt },
+    ]);
+    const { evaluate } = loadUi({ globals: { extra: { run, events } } });
+    evaluate('draft = { accounts: [] }');
+    const normalize = text => text.replace(/\s+\.(?=\s|$)/g, '.').replace(/\s+/g, ' ').trim();
+    for (const [tree, groups] of [
+      [evaluate('renderTimeline(run, { events })'), nodes => nodes.find(node => node.className === 'tlist').children],
+      [evaluate('missingTimeline(run)'), nodes => nodes.find(node => node.getAttribute('role') === 'table').children.slice(1)],
+    ]) {
+      const attempts = groups(tree);
+      assert.equal(attempts.length, 3);
+      assert.match(nodeText(attempts[0]), /capped-fixture.*This Claude account has reached its usage limit/);
+      assert.ok(normalize(nodeText(attempts[1])).includes(expected), nodeText(attempts[1]));
+      assert.match(nodeText(attempts[2]), /winner-fixture/);
+      assert.doesNotMatch(attempts.map(nodeText).join(' '), /private-command|unrecognizedKey|private\/fixture/);
+    }
+  }
+});
+
+test('Runs attributes a successful result only to its recorded winning attempt', () => {
+  const { evaluate } = loadUi();
+  function row(outcome, attempt) {
+    const run = { run: 'r_result', class: 'coding', outcome, started: '2026-01-01T00:00:00Z',
+      ended: '2026-01-01T00:01:00Z', attempts: [attempt] };
+    return nodeText(evaluate(`runRow(${JSON.stringify(run)})`));
+  }
+  const attempt = { outcome: 'ok', account: 'fixture', model: 'fixture-model', effort: 'low' };
+  for (const [provider, name] of [['codex', 'Codex'], ['claude', 'Claude Code'], ['opencode-go', 'OpenCode Go']]) {
+    assert.match(row('ok', { ...attempt, provider }), new RegExp(`Completed on ${name}.*fixture-model`));
+  }
+  assert.doesNotMatch(row('ok', attempt), /Completed on/);
+  assert.doesNotMatch(row('ok', { ...attempt, outcome: 'skipped', provider: 'claude' }), /Completed on/);
+  assert.match(row('failed', { ...attempt, provider: 'codex' }), /failed.*No route completed/);
+  assert.match(row('review', { ...attempt, provider: 'codex' }), /review.*Stopped for review/);
+});
+
+test('Accounts renders the generic blocked message for an unrecognized Claude run refusal', async () => {
+  const id = 'claude-fixture';
+  const { evaluate, byId } = loadUi({
+    timers: { setTimeout: () => 0 },
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({ revision: 'fixture', accounts: [{
+        id, lastAt: 2000, runRefusal: { kind: 'future_kind', skipped: 1, firstAt: 1000, lastAt: 2000 },
+      }] }),
+    }),
+  });
+  evaluate(`
+    saved = { version: 1, accounts: [{ id: '${id}', provider: 'claude', home: 'fixture' }], classes: [] };
+    draft = structuredClone(saved);
+    revision = 'fixture';
+    session = 'fixture-session';
+    pane = 'accounts';
+  `);
+
+  await evaluate('readClaudeRunChecks()');
+  assert.equal(nodeText(byId('account-status-' + id)), 'Blocked');
+  assert.equal(nodeText(byId('account-reason-' + id)), 'Route blocked');
+  assert.match(nodeText(byId('account-card-' + id)), /Switchboard blocked this Claude route\./);
 });
 
 test('Check again keeps a run refusal until the next passing run refreshes the Accounts card', async () => {
@@ -886,10 +973,24 @@ test('Check again keeps a run refusal until the next passing run refreshes the A
   assert.equal(byId('account-refusal-count').textContent, 1);
   assert.equal(byId('announcer').textContent, id + ' · Check passed. The next run confirms.');
 
-  checks = [{ id, lastAt: 12000 }];
+  const details = { source: 'shared_account', key: 'hooks', path: '~/.claude/settings.json',
+    context: { host: 'openbot', agentName: 'Fixture Agent', className: 'operator' } };
+  checks = [{ id, lastAt: 12000, runRefusal: { ...runRefusal, kind: 'route_policy', settings: details, lastAt: 12000 } }];
+  await evaluate('readClaudeRunChecks()');
+  assert.match(card(), /Account hooks read as project hooks.*~\/.claude\/settings.json.*Keep your Claude hooks/);
+  assert.match(card(), /let queued turns finish.*Quit and reopen OpenBot.*Start a new Fixture Agent turn with Switchboard\/operator/);
+
+  doctor = { ...doctor, startedAt: 13000, checkedAt: 14000 };
+  await evaluate('checkAccounts(draft.accounts[0])');
+  assert.match(card(), /Account hooks read as project hooks/);
+  assert.match(card(), /✓ Check passed .* · next run confirms/);
+  assert.equal(nodeText(byId('account-status-' + id)), 'Blocked');
+  assert.equal(byId('announcer').textContent, id + ' · Check passed. The next run confirms.');
+
+  checks = [{ id, lastAt: 15000 }];
   await evaluate('readClaudeRunChecks()');
   assert.match(card(), /✓ Usage credits off/);
-  assert.doesNotMatch(card(), /Usage credits are on|next run confirms/);
+  assert.doesNotMatch(card(), /Usage credits are on|Account hooks read as project hooks|next run confirms/);
   assert.equal(byId('account-refusal-count').hidden, true);
 });
 
@@ -2490,6 +2591,43 @@ test('loopback Claude refusal state tracks run preflights independently from doc
   const [cleared] = await read();
   assert.equal(cleared.runRefusal, undefined);
   assert.ok(cleared.lastAt >= second.lastAt);
+});
+
+test('loopback Accounts and Runs retain safe project setting evidence from the affected attempt', async t => {
+  const account = { id: 'project-fixture', provider: 'claude', home: '~/account',
+    bin: fileURLToPath(new URL('./fake-cli/claude', import.meta.url)) };
+  const { root, requestApi } = await recoveryServer(t, [account]);
+  const work = join(root, 'workspace');
+  const home = join(root, 'home');
+  mkdirSync(join(home, 'account'), { recursive: true });
+  mkdirSync(join(work, '.claude'), { recursive: true });
+  mkdirSync(join(home, '.claude'));
+  saveConfig({ version: 1, accounts: [account], classes: [
+    { name: 'coding', routes: [{ account: account.id, model: 'haiku', effort: 'low' }] },
+  ] });
+  writeFileSync(join(work, '.claude', 'settings.local.json'), '{"mcpServers":{"private-fixture-command":{}}}');
+  writeFileSync(join(home, '.claude', 'settings.json'), '{"hooks":{}}');
+  const run = cwd => runClass('coding', { platform: 'cli', cwd, prompt: 'Reply with ok' });
+  const accountState = async () => (await (await requestApi('claude-refusals')).json()).accounts[0]?.runRefusal;
+  const history = async id => (await (await requestApi('runs')).json()).find(row => row.run === id).attempts[0];
+
+  const project = (await run(work)).log;
+  const projectEvidence = { source: 'project', key: 'mcpServers', path: '.claude/settings.local.json' };
+  assert.deepEqual((await accountState()).settings, projectEvidence);
+  assert.deepEqual((await history(project.run)).claudeSettingsRefusal, projectEvidence);
+  assert.doesNotMatch(JSON.stringify(await history(project.run)), /private-fixture-command/);
+  const homeProject = (await run(home)).log;
+  assert.deepEqual((await history(homeProject.run)).claudeSettingsRefusal,
+    { source: 'project', key: 'hooks', path: '.claude/settings.json' });
+
+  const { revision } = await (await requestApi('config')).json();
+  const { accounts } = await (await requestApi('account-check', { account: account.id, revision })).json();
+  assert.equal(accounts[0].usable, true);
+  assert.equal((await accountState()).settings.key, 'hooks');
+  rmSync(join(work, '.claude', 'settings.local.json'));
+  assert.equal((await run(work)).log.outcome, 'ok');
+  assert.equal(await accountState(), undefined);
+  assert.deepEqual((await history(project.run)).claudeSettingsRefusal, projectEvidence);
 });
 
 test('saved account checks return provider-specific sign-in instructions and keep setup, API-key and error states distinct', async t => {

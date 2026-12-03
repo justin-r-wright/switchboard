@@ -179,7 +179,7 @@ body:has(#savebar:not([hidden])) .toast{bottom:72px}
 
 /* Runs */
 .runs{overflow:hidden}
-.rr{display:grid;grid-template-columns:24px 84px minmax(110px,150px) 110px 88px minmax(180px,1fr) 150px 56px;gap:var(--s3);align-items:center;padding:var(--s2) var(--s4);border-top:1px solid var(--line);font-size:var(--fs-2)}
+.rr{display:grid;grid-template-columns:24px 84px minmax(110px,150px) 110px 184px minmax(180px,1fr) 150px 56px;gap:var(--s3);align-items:center;padding:var(--s2) var(--s4);border-top:1px solid var(--line);font-size:var(--fs-2)}
 .rr.h{border-top:0;font-size:var(--fs-1);color:var(--muted);font-weight:500;background:var(--surface-2)}
 .path{display:flex;align-items:center;gap:3px}
 .path .ar{color:var(--muted);font-size:10px}
@@ -193,6 +193,8 @@ body:has(#savebar:not([hidden])) .toast{bottom:72px}
 .ar2{display:grid;grid-template-columns:22px 150px minmax(170px,1fr) 64px 96px minmax(160px,1.2fr) 90px;gap:var(--s3);align-items:center;padding:6px var(--s3);font-size:var(--fs-1);border-top:1px solid var(--line)}
 .ar2.h{border-top:0;color:var(--muted);font-weight:500;background:var(--surface-2)}
 .ar2.skip{color:var(--muted)}
+.policy-reason{font-size:var(--fs-2);overflow-wrap:anywhere}
+.policy-reason code{font-family:var(--font-mono)}
 
 /* Run history filters and timeline */
 
@@ -358,6 +360,8 @@ details summary{cursor:pointer;font-size:var(--fs-2);font-weight:500;color:var(-
   .ar2{grid-template-columns:22px 1fr auto;grid-template-areas:"i a o" "i m l" "i why r";row-gap:2px}
   .ar2>:nth-child(1){grid-area:i;align-self:start} .ar2>:nth-child(2){grid-area:a} .ar2>:nth-child(3){grid-area:m} .ar2>:nth-child(4){grid-area:l;justify-self:end}
   .ar2>:nth-child(5){grid-area:o;justify-self:end} .ar2>:nth-child(6){grid-area:why} .ar2>:nth-child(7){grid-area:r;justify-self:end}
+  .ar2.policy-attempt>:nth-child(6){grid-column:2/-1}
+  .ar2.policy-attempt>:nth-child(7){grid-row:4}
   .seg{grid-template-columns:1fr 1fr}
   .savebar{padding:var(--s3) var(--s4)}
   .lbl-long{display:none}
@@ -441,18 +445,22 @@ button.back{display:none}
 .bar:indeterminate::-webkit-progress-bar{background:transparent}
 @keyframes scan{to{background-position:170% 0}}
 @media (max-width:1199px){
-  .rr{grid-template-columns:24px minmax(54px,.7fr) minmax(70px,.9fr) minmax(60px,.85fr) 88px minmax(110px,1.5fr) minmax(75px,1fr) 40px}
+  .rr{grid-template-columns:24px minmax(54px,.7fr) minmax(70px,.9fr) minmax(60px,.85fr) 184px minmax(110px,1.5fr) minmax(75px,1fr) 40px}
   .ar2{grid-template-columns:22px minmax(54px,.8fr) minmax(70px,1fr) 48px minmax(58px,.6fr) minmax(80px,1fr) minmax(42px,.5fr)}
+}
+@media (max-width:949px){
+  .run-completed{height:auto;min-height:22px;padding-block:2px;white-space:normal;overflow-wrap:break-word;text-wrap:balance}
 }
 @media (min-width:641px) and (max-width:949px){
   .classes{grid-template-columns:145px minmax(0,1fr);gap:var(--s3)}
   .editor{padding:var(--s3)}
   .ac{grid-template-columns:180px 1fr}
-  .rr{grid-template-columns:24px minmax(0,.85fr) minmax(0,1fr) minmax(0,.8fr) 74px minmax(0,1.4fr) minmax(0,1fr) 40px;gap:var(--s2)}
+  .rr{grid-template-columns:24px minmax(0,.85fr) minmax(0,1fr) minmax(0,.8fr) 116px minmax(0,1.4fr) minmax(0,1fr) 40px;gap:var(--s2)}
 }
 @media (max-width:640px){
   button.back{display:inline-flex;align-self:flex-start}
   .rr{grid-template-columns:44px minmax(0,1fr) auto;gap:6px var(--s2)}
+  .st-row .refusal-link{display:block;margin-inline-start:0}
   .ar2{grid-template-columns:22px minmax(0,1fr) auto;gap:var(--s1)}
   .tab{min-width:0;gap:3px}
   .tabs{overflow:visible}
@@ -1469,7 +1477,7 @@ function updateTabs() {
   byId('class-count').textContent = draft?.classes.length || '';
   byId('account-count').textContent = draft?.accounts.length || '';
   const refusals = draft?.accounts.filter(account => account.provider === 'claude' &&
-    claudeRefusalCopy(claudeCardState(account).kind)?.actionable).length ?? 0;
+    claudeCardState(account).copy?.actionable).length ?? 0;
   const refusalBadge = byId('account-refusal-count');
   refusalBadge.textContent = refusals || '';
   refusalBadge.hidden = !refusals;
@@ -3479,9 +3487,40 @@ function claudeRefusalCopy(kind) {
   return kind && (Object.hasOwn(claudeRefusalMessages, kind) ? claudeRefusalMessages[kind] : claudeRefusalMessages.route_policy);
 }
 
-function claudeRecoveryCopy(kind) {
-  const copy = claudeRefusalCopy(kind);
-  if (copy?.actionable || kind === 'unreadable') return copy;
+const claudeSettingsKeys = ['hooks', 'mcpServers', 'enableAllProjectMcpServers',
+  'enabledMcpjsonServers', 'disabledMcpjsonServers'];
+const claudeSettingsPaths = ['.claude/settings.json', '.claude/settings.local.json',
+  '~/.claude/settings.json', '~/.claude/settings.local.json'];
+
+function claudeSettingsCopy(settings) {
+  const key = claudeSettingsKeys.includes(settings?.key) ? settings.key : undefined;
+  const path = claudeSettingsPaths.includes(settings?.path) ? settings.path : undefined;
+  if (settings?.source === 'shared_account' && key === 'hooks' && path === '~/.claude/settings.json') {
+    return { title: 'Account hooks read as project hooks', key, path, shared: true, actionable: true,
+      runReason: code => ['Switchboard read the account’s ', code(key), ' entry in ', code(path), ' as a project setting.'],
+      accountReason: code => ['Switchboard skipped this account because it read ', code(key), ' in ', code(path),
+        ' as a project setting. Keep your Claude hooks.'] };
+  }
+  if (settings?.source === 'project') {
+    const reason = code => key || path ? ['Switchboard skipped this account because the project defines ',
+      key ? code(key) : 'a setting', path && [' in ', code(path)], '.'].flat().filter(Boolean) :
+      ['A project setting blocked this account.'];
+    return { title: 'Project setting blocked Claude', key, path, actionable: Boolean(key && path),
+      runReason: reason, accountReason: reason };
+  }
+}
+
+function sharedSettingsSteps(context) {
+  const { host, agentName, className } = context ?? {};
+  if (host !== 'openbot') return el('p', { class: 'small muted refusal-indent' }, 'After Switchboard is updated, start a new turn.');
+  const agent = typeof agentName === 'string' && /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,59}$/u.test(agentName) ? agentName : undefined;
+  const route = typeof className === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(className) ? className : undefined;
+  const newTurn = agent || route ? ['Start a new ', agent && `${agent} `, 'turn ',
+    route ? ['with ', el('code', {}, `Switchboard/${route}`), agent ? '.' : ' in OpenBot.'] : 'in OpenBot.'] :
+    'Start a new turn in OpenBot.';
+  return el('ol', { class: 'refusal-steps', role: 'list' },
+    ['After Switchboard is updated, let queued turns finish.', 'Quit and reopen OpenBot.', newTurn]
+      .map(step => el('li', {}, el('span', { class: 'break' }, step))));
 }
 
 function claudeCardState(account, report = doctorReport?.accounts.find(row => row.id === account.id)) {
@@ -3499,14 +3538,19 @@ function claudeCardState(account, report = doctorReport?.accounts.find(row => ro
   const checkedKind = !(run && errorAt) && report?.claudeRefusalKind;
   let checkResult;
   // Show a check without recovery steps alongside the existing run recovery panel.
-  if (checkedRun && checkedKind && claudeRecoveryCopy(run.kind) && !claudeRecoveryCopy(checkedKind)) {
+  const runSettings = run?.kind === 'route_policy' ? claudeSettingsCopy(run.settings) : undefined;
+  const runCopy = runSettings || claudeRefusalCopy(run?.kind);
+  if (checkedRun && checkedKind && (runCopy?.actionable || run?.kind === 'unreadable') &&
+      !claudeRefusalCopy(checkedKind)?.actionable && checkedKind !== 'unreadable') {
     const copy = claudeRefusalCopy(checkedKind);
     checkResult = copy.title ?? copy.short;
     if (checkedKind === 'usage_cap' && report.failedResetAt) checkResult += ' · resets ' + nowLabel(report.failedResetAt);
   }
   const kind = run && (!checkedRun || checkResult) ? run.kind : checkedKind || run?.kind;
   return {
-    kind, run, report, checkResult, checkAt: !run || checkedRun ? checkAt : undefined,
+    kind, run, report, checkResult, settings: kind === run?.kind ? runSettings : undefined,
+    copy: (kind === run?.kind && runCopy) || claudeRefusalCopy(kind),
+    checkAt: !run || checkedRun ? checkAt : undefined,
     checkPassed: checkedRun && !errorAt && report?.usable,
     signIn: claudeRefusalCopy(kind)?.signIn && (report?.claudeRefusalKind === kind ? report.signIn : state?.signIn),
   };
@@ -3542,7 +3586,7 @@ function accountCheckAnnouncement(account) {
   const state = claudeCardState(account);
   if (state.checkPassed) return 'Check passed. The next run confirms.';
   if (checkErrors.has(account.id)) return 'Couldn’t check this account. Try Check again.';
-  let message = claudeRefusalCopy(state.kind)?.title ?? claudeAccountChip(account, state).textContent;
+  let message = state.copy?.title ?? claudeAccountChip(account, state).textContent;
   if (state.kind === 'unreadable') message = 'Couldn’t confirm usage credits are off. Nothing to change.';
   if (state.signIn) message = claudeSignInTitle(state.kind, state.signIn).map(part => part.textContent ?? part).join('');
   return state.checkResult ? message + ' · ' + state.checkResult : message;
@@ -3576,9 +3620,9 @@ function refusalDetails(diagnostic, id, classes = '') {
     el('summary', { id: id + '-summary' }, 'Details'), el('pre', {}, display));
 }
 
-function claudeRecovery(account, { kind, report, run, checkAt, checkPassed, checkResult, signIn }) {
-  const copy = claudeRecoveryCopy(kind);
-  if (!copy) return null;
+function claudeRecovery(account, { kind, copy, settings, report, run, checkAt, checkPassed, checkResult, signIn }) {
+  const policy = run?.kind === kind && (settings || copy === claudeRefusalMessages.route_policy);
+  if (!policy && !copy?.actionable && kind !== 'unreadable') return null;
   const titleId = 'account-reason-' + account.id;
   const email = report?.claudeAccountEmail;
   const meta = run ? 'Skipped ' + run.skipped + (run.skipped === 1 ? ' run' : ' runs') + ' · since ' + nowLabel(run.firstAt) +
@@ -3592,7 +3636,12 @@ function claudeRecovery(account, { kind, report, run, checkAt, checkPassed, chec
       el('div', { class: 'break' }, title, meta && el('div', { class: 'meta muted num' }, meta),
         checkResult && el('div', { class: 'meta muted num' }, checkResult),
         checkPassed && el('div', { class: 'meta muted num' }, '✓ Check passed ' + nowLabel(checkAt) + ' · next run confirms'))),
-    unreadable ? [
+    policy ? [
+      el('p', { class: 'small muted refusal-indent break' }, settings?.accountReason(value => el('code', {}, value)) ?? copy.long),
+      settings?.shared ? sharedSettingsSteps(run.settings.context) : settings?.actionable &&
+        el('p', { class: 'small muted refusal-indent' },
+          'To use Claude with this setting in place, start a turn in a workspace that doesn’t load this file.'),
+    ] : unreadable ? [
       el('p', { class: 'small muted refusal-indent' },
         'You don’t need to change anything. Switchboard rechecks on every run, or press ', el('b', {}, 'Check again'), '.'),
       refusalDetails(run?.diagnostic, 'account-diagnostic-' + account.id, 'refusal-indent'),
@@ -3914,6 +3963,14 @@ function outcomeChip(outcome) {
   return chip(outcome, tones[outcome] ?? 'nodot');
 }
 
+function runOutcomeChip(run, success) {
+  const provider = success?.provider;
+  if (run.outcome !== 'ok' || typeof provider !== 'string' || !/^[a-z0-9][a-z0-9-]{0,31}$/i.test(provider)) {
+    return outcomeChip(run.outcome);
+  }
+  return chip(`Completed on ${providerName(provider)}`, 'ok nodot run-completed');
+}
+
 function historyHeader(title, extra) {
   return el('div', { class: 'between section-head' },
     el('div', { class: 'row' }, el('h2', {}, title), extra),
@@ -4023,7 +4080,7 @@ function runsPage() {
 }
 
 function runRow(run) {
-  const success = run.attempts.find(attempt => attempt.outcome === 'ok');
+  const success = run.outcome === 'ok' && run.attempts.find(attempt => attempt.outcome === 'ok');
   const name = run.origin?.agentName;
   const path = run.attempts.flatMap((attempt, index) => {
     const tag = ({ ok: 'ok', cap: 'cap', skipped: 'skip', outage: 'cap' })[attempt.outcome] ?? 'other';
@@ -4040,9 +4097,9 @@ function runRow(run) {
     el('span', { class: 'agent' },
       name ? trunc(name) : el('span', { class: 'muted', title: run.platform === 'cli' ? 'Started with switchboard run' : 'Not recorded' },
         run.platform === 'cli' ? 'CLI' : '—'), openInMultica(run, true)),
-    trunc(run.class, 'mono'), outcomeChip(run.outcome),
+    trunc(run.class, 'mono'), runOutcomeChip(run, success),
     success ? el('span', { class: 'row' }, tile(success.provider, true),
-      trunc(`${success.account} · ${success.modelRan ?? success.model} · ${success.effortRan ?? success.effort ?? 'Default'}`, 'mono')) :
+      el('span', { class: 'mono break' }, `${success.account} · ${success.modelRan ?? success.model} · ${success.effortRan ?? success.effort ?? 'Default'}`)) :
       el('span', { class: 'muted' }, run.outcome === 'review' ? 'Stopped for review' : 'No route completed'),
     el('span', { class: 'path', 'aria-label': run.attempts.map(attempt => `${attempt.account} ${attempt.outcome}`).join(', ') }, path),
     el('span', { class: 'num muted' }, duration(run)), detail);
@@ -4119,15 +4176,19 @@ function missingTimeline(run) {
     el('div', { role: 'table', 'aria-label': `Attempts for ${run.class}` },
       el('div', { class: 'ar2 h', role: 'row' },
         ['#', 'Account', 'Model', 'Level', 'Outcome', 'Reason', 'Resets'].map(label => el('span', { role: 'columnheader' }, label))),
-      run.attempts.length ? run.attempts.map((attempt, index) => el('div', { class: `ar2 ${attempt.outcome === 'skipped' ? 'skip' : ''}`, role: 'row' },
-        el('span', { role: 'cell', class: 'num' }, index + 1),
-        el('span', { role: 'cell', class: 'row wrap' }, tile(attempt.provider, true), trunc(attempt.account)),
-        el('span', { role: 'cell' }, trunc(attempt.modelRan ?? attempt.model, 'mono')),
-        el('span', { role: 'cell' }, trunc(attempt.effortRan ?? attempt.effort ?? 'Default')),
-        el('span', { role: 'cell' }, outcomeChip(attempt.outcome)),
-        el('span', { role: 'cell', class: 'stack' }, trunc(attemptReason(attempt)),
-          runRefusalAction(attempt, 'run-' + run.run + '-attempt-' + index), attempt.handoff && chip('Hand-off', 'acc nodot')),
-        el('span', { role: 'cell', title: nowLabel(attempt.resetAt, true) }, attempt.resetAt ? nowLabel(attempt.resetAt) : '—'))) :
+      run.attempts.length ? run.attempts.map((attempt, index) => {
+        const reason = attemptPolicyReason(attempt);
+        return el('div', { class: attemptRowClass(attempt.outcome, reason), role: 'row' },
+          el('span', { role: 'cell', class: 'num' }, index + 1),
+          el('span', { role: 'cell', class: 'row wrap' }, tile(attempt.provider, true), trunc(attempt.account)),
+          el('span', { role: 'cell' }, trunc(attempt.modelRan ?? attempt.model, 'mono')),
+          el('span', { role: 'cell' }, trunc(attempt.effortRan ?? attempt.effort ?? 'Default')),
+          el('span', { role: 'cell' }, outcomeChip(attempt.outcome)),
+          el('span', { role: 'cell', class: 'stack' }, reason ?? (attempt.claudeRefusalKind
+            ? el('span', { class: 'break' }, attemptReason(attempt, true)) : trunc(attemptReason(attempt))),
+            runRefusalAction(attempt, 'run-' + run.run + '-attempt-' + index), attempt.handoff && chip('Hand-off', 'acc nodot')),
+          el('span', { role: 'cell', title: nowLabel(attempt.resetAt, true) }, attempt.resetAt ? nowLabel(attempt.resetAt) : '—'));
+      }) :
         el('div', { class: 'rv muted' }, 'No attempts recorded.')),
   ];
 }
@@ -4136,7 +4197,27 @@ function marker(tone, glyph) {
   return el('span', { class: `mk ${tone}`, 'aria-hidden': 'true' }, glyph);
 }
 
+function attemptPolicyCopy(attempt) {
+  const kind = attempt?.claudeRefusalKind;
+  const generic = claudeRefusalMessages.route_policy;
+  if (kind === 'route_policy') return claudeSettingsCopy(attempt.claudeSettingsRefusal) ?? generic;
+  if (kind && !Object.hasOwn(claudeRefusalMessages, kind)) return generic;
+  if (!kind && attempt?.provider === 'claude' && attempt.phase === 'preflight' && attempt.outcome === 'skipped') return generic;
+}
+
+function attemptPolicyReason(attempt) {
+  const copy = attemptPolicyCopy(attempt);
+  if (copy) return el('span', { class: 'policy-reason' }, copy.runReason?.(value => el('code', {}, value)) ??
+    [el('strong', {}, copy.title), ' · ', copy.long]);
+}
+
+function attemptRowClass(outcome, policyReason) {
+  return ['ar2', outcome === 'skipped' && 'skip', policyReason && 'policy-attempt'].filter(Boolean).join(' ');
+}
+
 function attemptReason(attempt, long = false, legacy = attempt?.reason) {
+  const policy = attemptPolicyCopy(attempt);
+  if (policy) return long ? policy.runReason?.(value => value).join('') ?? policy.long : policy.title;
   const copy = claudeRefusalCopy(attempt?.claudeRefusalKind);
   return copy ? (long ? copy.long : copy.short) : legacy;
 }
@@ -4144,6 +4225,8 @@ function attemptReason(attempt, long = false, legacy = attempt?.reason) {
 function runRefusalAction(attempt, id) {
   const kind = attempt?.claudeRefusalKind;
   if (kind === 'unreadable') return refusalDetails(attempt.claudeUsageDiagnostic, id);
+  const policy = attemptPolicyCopy(attempt);
+  if (policy && !policy.actionable) return null;
   if (!kind || kind === 'usage_cap' || !accountById(attempt.account)) return null;
   return button('How to fix →', () => {
     const tab = byId('tab-accounts');
@@ -4245,18 +4328,19 @@ function attemptGroup(start, end, attempt) {
   const level = !effort || effort === 'default' ? 'Default' : effort;
   const steps = el('ol', { class: 'steps', role: 'list', 'aria-label': `Steps in attempt ${index}`, hidden: true });
   const outcome = end?.outcome;
-  const reason = attemptReason(attempt, false, end?.reason);
+  const policyReason = attemptPolicyReason(attempt);
+  const reason = policyReason ?? attemptReason(attempt, false, end?.reason);
   const heading = [start.account, model, level, routeWording[outcome]].filter(Boolean).join(', ');
   const group = el('li', {},
     el('h3', { class: 'sr-only' }, `Attempt ${index}: ${heading}`),
-    el('div', { class: `ar2 ag-h ${outcome === 'skipped' ? 'skip' : ''}` },
+    el('div', { class: attemptRowClass(outcome, policyReason) + ' ag-h' },
       el('span', { class: 'an', 'aria-hidden': 'true' }, index),
       el('span', { class: 'row', 'aria-hidden': 'true' }, tile(start.provider, true, true), trunc(start.account)),
       el('span', { 'aria-hidden': 'true' }, trunc(model, 'mono')),
       el('span', { 'aria-hidden': 'true' }, trunc(level)),
       el('span', { 'aria-hidden': 'true' }, outcome && outcomeChip(outcome)),
       el('span', { class: 'row wrap' },
-        reason && trunc(reason),
+        policyReason ?? (reason && trunc(reason)),
         end?.sideEffects === 'local' && chip('Edited files', 'nodot'),
         end?.sideEffects === 'uncertain' && chip('Unknown effects', 'warn nodot'),
         end?.alarm && chip('Alarm', 'risk nodot'),
@@ -4283,7 +4367,7 @@ function autoOrderCallout({ group, order, reason }) {
 function timelineResult(event, run) {
   const tone = event.outcome === 'ok' ? 'ok' : event.outcome === 'failed' ? 'err' : 'warn';
   const result = event.outcome !== 'ok' && event.result ? event.result.split('\n').map(line => {
-    const attempt = run.attempts.find(item => item.claudeRefusalKind &&
+    const attempt = run.attempts.find(item => (item.claudeRefusalKind || attemptPolicyCopy(item)) &&
       line.startsWith(item.provider + '/' + item.account + '/' + item.model + ' — '));
     return attempt ? attempt.account + ' — ' + attemptReason(attempt, true) : line;
   }).join('\n') : event.result;
@@ -4343,6 +4427,11 @@ function renderTimeline(run, { events, rawLog }) {
         current = undefined;
         break;
       case 'preflight': {
+        if (attemptPolicyCopy(refusal)) {
+          step = el('li', { class: 'st-row' }, marker('err', '✕'),
+            el('div', { class: 'ln break' }, 'Route check skipped', runRefusalAction(refusal, id)));
+          break;
+        }
         if (refusal?.claudeRefusalKind) {
           const unreadable = refusal.claudeRefusalKind === 'unreadable';
           const capped = refusal.claudeRefusalKind === 'usage_cap';
@@ -4360,7 +4449,7 @@ function renderTimeline(run, { events, rawLog }) {
       case 'tool': step = toolStep(attempt?.provider, event, tools.get(event), id); break;
       case 'text': step = assistantStep(event.text, id); break;
       case 'error':
-        if (refusal?.phase !== 'preflight' || !refusal.claudeRefusalKind) step = providerError(event, refusal);
+        if (refusal?.phase !== 'preflight' || (!refusal.claudeRefusalKind && !attemptPolicyCopy(refusal))) step = providerError(event, refusal);
         break;
       case 'handoff': {
         const previous = groups.get(event.attempt - 1)?.account ?? 'previous attempt';
@@ -4372,7 +4461,7 @@ function renderTimeline(run, { events, rawLog }) {
       }
       case 'failover': {
         const title = `${event.from} ${routeWording[event.outcome] ?? 'failed'} → switched to ${event.to}`;
-        const reason = attemptReason(refusal, true, event.reason);
+        const reason = attemptReason(refusal, !attemptPolicyCopy(refusal), event.reason);
         list.append(timelineCallout(title, el('div', { class: 'why break' },
           reason, event.resetAt && [reason && ' · ', resetTime(event.resetAt)]), event.outcome === 'other'));
         break;
