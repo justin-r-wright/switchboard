@@ -28,7 +28,16 @@ const lockedSettings: Record<string, unknown> = { ...lockedHelpers, disableAllHo
 const lockedEnv = {
   ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
   CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '',
-  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+  // Claude Code treats the subscription usage lookup as nonessential traffic.
+  // Keep that lookup available in the probe and in the process that runs the turn.
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '',
+  DISABLE_TELEMETRY: '1',
+  DISABLE_ERROR_REPORTING: '1',
+  DISABLE_FEEDBACK_COMMAND: '1',
+  DISABLE_AUTOUPDATER: '1',
+  FORCE_AUTOUPDATE_PLUGINS: '0',
+  CLAUDE_CODE_DISABLE_FAST_MODE: '1',
+  ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
   CLAUDE_CODE_CERT_STORE: 'bundled',
   NODE_TLS_REJECT_UNAUTHORIZED: '1',
   ...Object.fromEntries([

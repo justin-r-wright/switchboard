@@ -199,6 +199,40 @@ test('acp: forwards stdio and HTTP MCP to Claude for each turn and isolates sess
   assert.deepEqual(readMcp().mcpMap, mcp.mcpMap);
 });
 
+test('acp: Claude runs only after its usage check confirms paid usage is off', async t => {
+  for (const [mode, refusal] of [
+    ['usage-traffic', undefined],
+    ['usage-null', 'unreadable'],
+    ['extra', 'overage_on'],
+    ['spend', 'spend_on'],
+  ]) {
+    await t.test(mode, async t => {
+      const env = setupEnv(t, [account('primary', 'claude', mode), account('fallback', 'codex')], [{
+        name: 'operator', routes: [
+          { account: 'primary', model: 'haiku', effort: 'low' },
+          { account: 'fallback', model: 'gpt-6.2-sol', effort: 'xhigh' },
+        ],
+      }]);
+      const acp = spawnAcp(env, 'operator', { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' });
+      await acp.request('initialize', { protocolVersion: 1 });
+      const { result: { sessionId } } = await acp.request('session/new', { cwd: env.cwd, mcpServers: [] });
+      assert.equal((await sendPrompt(acp, sessionId)).result.stopReason, 'end_turn');
+      const run = readRuns(1)[0];
+      assert.equal(run.platform, 'acp');
+      assert.equal(run.class, 'operator');
+      assert.deepEqual(run.attempts.map(a => [a.account, a.outcome, a.claudeRefusalKind]), refusal ? [
+        ['primary', 'skipped', refusal],
+        ['fallback', 'ok', undefined],
+      ] : [['primary', 'ok', undefined]]);
+      if (mode === 'usage-null') {
+        assert.deepEqual(JSON.parse(run.attempts[0].claudeUsageDiagnostic), {
+          rate_limits_available: true, rate_limits: null,
+        });
+      }
+    });
+  }
+});
+
 test('acp: Codex start and resume both receive MCP configuration, and unsupported agy is skipped', async t => {
   const env = setupEnv(t, [
     { id: 'a1', provider: 'agy', home: 'ok', bin: '/nonexistent/unexpected-agy', riskAccepted: true },
