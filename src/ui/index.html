@@ -179,7 +179,7 @@ body:has(#savebar:not([hidden])) .toast{bottom:72px}
 
 /* Runs */
 .runs{overflow:hidden}
-.rr{display:grid;grid-template-columns:24px 84px minmax(110px,150px) 110px 144px minmax(180px,1fr) 150px 56px;gap:var(--s3);align-items:center;padding:var(--s2) var(--s4);border-top:1px solid var(--line);font-size:var(--fs-2)}
+.rr{display:grid;grid-template-columns:24px 84px minmax(110px,150px) 110px 184px minmax(180px,1fr) 150px 56px;gap:var(--s3);align-items:center;padding:var(--s2) var(--s4);border-top:1px solid var(--line);font-size:var(--fs-2)}
 .rr.h{border-top:0;font-size:var(--fs-1);color:var(--muted);font-weight:500;background:var(--surface-2)}
 .path{display:flex;align-items:center;gap:3px}
 .path .ar{color:var(--muted);font-size:10px}
@@ -195,7 +195,6 @@ body:has(#savebar:not([hidden])) .toast{bottom:72px}
 .ar2.skip{color:var(--muted)}
 .policy-reason{font-size:var(--fs-2);overflow-wrap:anywhere}
 .policy-reason code{font-family:var(--font-mono)}
-.run-completed{height:auto;min-height:22px;padding-block:2px;white-space:normal;overflow-wrap:break-word;text-wrap:balance}
 
 /* Run history filters and timeline */
 
@@ -446,8 +445,11 @@ button.back{display:none}
 .bar:indeterminate::-webkit-progress-bar{background:transparent}
 @keyframes scan{to{background-position:170% 0}}
 @media (max-width:1199px){
-  .rr{grid-template-columns:24px minmax(54px,.7fr) minmax(70px,.9fr) minmax(60px,.85fr) 144px minmax(110px,1.5fr) minmax(75px,1fr) 40px}
+  .rr{grid-template-columns:24px minmax(54px,.7fr) minmax(70px,.9fr) minmax(60px,.85fr) 184px minmax(110px,1.5fr) minmax(75px,1fr) 40px}
   .ar2{grid-template-columns:22px minmax(54px,.8fr) minmax(70px,1fr) 48px minmax(58px,.6fr) minmax(80px,1fr) minmax(42px,.5fr)}
+}
+@media (max-width:949px){
+  .run-completed{height:auto;min-height:22px;padding-block:2px;white-space:normal;overflow-wrap:break-word;text-wrap:balance}
 }
 @media (min-width:641px) and (max-width:949px){
   .classes{grid-template-columns:145px minmax(0,1fr);gap:var(--s3)}
@@ -458,6 +460,7 @@ button.back{display:none}
 @media (max-width:640px){
   button.back{display:inline-flex;align-self:flex-start}
   .rr{grid-template-columns:44px minmax(0,1fr) auto;gap:6px var(--s2)}
+  .st-row .refusal-link{display:block;margin-inline-start:0}
   .ar2{grid-template-columns:22px minmax(0,1fr) auto;gap:var(--s1)}
   .tab{min-width:0;gap:3px}
   .tabs{overflow:visible}
