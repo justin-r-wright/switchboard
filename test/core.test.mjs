@@ -2785,6 +2785,55 @@ test('Claude route policy inspects a user settings symlink to a private file und
   assert.deepEqual(f.trace(), before);
 });
 
+test('Claude route policy recognizes shared home settings on first dispatch and resume', async t => {
+  const f = claudePolicyFixture(t, 'policy-ok', { withBackup: false });
+  mkdirSync(join(f.root, '.claude'));
+  const shared = join(f.root, '.claude', 'settings.json');
+  const accountSettings = join(f.home, 'settings.json');
+  const env = { HOME: f.root };
+  const settings = JSON.stringify({ hooks: {} });
+  writeFileSync(shared, settings, { mode: 0o600 });
+  symlinkSync(shared, accountSettings);
+
+  const first = await f.shim([], undefined, undefined, env);
+  assert.equal(first.code, 0, first.stdout || first.stderr);
+  assert.deepEqual(f.log().attempts.map(({ account, outcome }) => [account, outcome]), [['primary', 'ok']]);
+  const sessionId = JSON.parse(first.stdout.trim().split('\n')[0]).session_id;
+  const resumed = await f.shim(['--resume', sessionId], undefined, undefined, env);
+  assert.equal(resumed.code, 0, resumed.stdout || resumed.stderr);
+  assert.equal(f.mcpTrace().at(-1).resumed, true);
+  assert.equal(f.trace().filter(event => event === 'user').length, 2);
+  assert.equal(f.log().attempts[0].outcome, 'ok');
+
+  const before = f.trace().length;
+  f.armAfterProbe(shared, JSON.stringify({ hooks: {}, outputStyle: 'fixture-updated' }));
+  const changed = await f.shim(['--resume', sessionId], undefined, undefined, env);
+  assertClaudePolicyRefusal(f, changed, /shared Claude home settings changed/, before);
+  assert.deepEqual(f.trace().slice(before), ['auth', 'probe:initialize', 'probe:get_settings', 'probe:get_usage']);
+});
+
+test('Claude route policy still refuses project hooks in the shared home layout', async t => {
+  for (const layout of ['home is the workspace', 'distinct project settings', 'distinct home settings']) {
+    await t.test(layout, async t => {
+      const f = claudePolicyFixture(t, 'policy-ok', { withBackup: false });
+      const userHome = join(f.root, 'user');
+      const cwd = layout === 'home is the workspace' ? userHome : join(userHome, 'workspace');
+      mkdirSync(join(userHome, '.claude'), { recursive: true });
+      mkdirSync(join(cwd, '.claude'), { recursive: true });
+      const shared = join(userHome, '.claude', 'settings.json');
+      const selected = join(f.home, 'settings.json');
+      const settings = JSON.stringify({ hooks: {} });
+      writeFileSync(shared, settings, { mode: 0o600 });
+      if (layout === 'distinct home settings') writeFileSync(selected, settings, { mode: 0o600 });
+      else symlinkSync(shared, selected);
+      if (layout === 'distinct project settings') writeFileSync(join(cwd, '.claude', 'settings.json'), settings);
+      const result = await f.startShim([], 'fixture prompt', { HOME: userHome }, cwd).result;
+      assertClaudePolicyRefusal(f, result, /hooks and MCP server settings from project settings/);
+      assert.deepEqual(f.launches(), []);
+    });
+  }
+});
+
 test('Claude route policy allows account hooks and keeps them disabled on first turn and resume', async t => {
   const f = claudePolicyFixture(t, 'policy-ok');
   writeFileSync(join(f.home, 'settings.json'), JSON.stringify({
