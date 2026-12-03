@@ -146,7 +146,8 @@ try {
   for (const dir of [home, bin, hostHome, skill]) mkdirSync(dir, { recursive: true });
   process.env.HOME = hostHome;
   process.env.PATH = `${bin}:${process.env.PATH}`;
-  const userSettings = join(hostHome, 'shared-settings.json');
+  mkdirSync(join(hostHome, '.claude'));
+  const userSettings = join(hostHome, '.claude', 'settings.json');
   writeFileSync(userSettings, '{"env":{"SWITCHBOARD_FIXTURE_USER":"shared"}}', { mode: 0o600 });
   symlinkSync(userSettings, join(home, 'settings.json'));
   writeFileSync(join(home, '.credentials.json'), JSON.stringify({ claudeAiOauth: {
@@ -231,6 +232,22 @@ exit 44
     disableAllHooks: false,
     hooks: { SessionStart: [{ hooks: [{ type: 'command', command: `/usr/bin/touch "${accountMarker}"` }] }] },
   }));
+  const nested = join(hostHome, 'nested', 'workspace');
+  mkdirSync(nested, { recursive: true });
+  await claudeLaunchPolicy(account, { cwd: nested }).use(undefined, async policy => {
+    for (const args of [claudeProbeArgs(policy), claudeTurnArgs(route, policy)]) {
+      const response = await readNativeSettings(policy, args);
+      assert.deepEqual(response.sources.filter(entry => Object.hasOwn(entry.settings, 'hooks'))
+        .map(entry => entry.source), ['userSettings']);
+      verifyClaudeSettings(response, policy);
+      policy.verify();
+    }
+  });
+  await assert.rejects(claudeLaunchPolicy(account, { cwd: hostHome }).use(undefined, async () => {}),
+    /hooks and MCP server settings from project settings/);
+  assert.equal(existsSync(accountMarker), false);
+  console.log('PASS Claude route policy native shared home settings (account source only, zero user frames)');
+
   for (const [form, value] of [['file', 'host.json'], ['inline', settings]]) {
     writeFileSync(projectSettings, '{"env":{"SWITCHBOARD_FIXTURE_RELOAD":"before"}}');
     await claudeLaunchPolicy(account, { cwd: workspace, claudeArgs: ['--settings', value] }).use(undefined, async policy => {

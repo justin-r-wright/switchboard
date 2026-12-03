@@ -333,8 +333,19 @@ if (provider === 'claude') {
               spend: { enabled: mode === 'spend' },
             },
           };
+          if (mode === 'usage-null' || (mode === 'usage-traffic' &&
+              (process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC || settings.env?.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC))) {
+            response.rate_limits = null;
+          }
           if (mode === 'usage-unverified' || mode === 'policy-overage') {
             response.details = { status: 'fixture private text', accessToken: ['fixture private credential'], retired: null };
+            response.phone = 15551234567;
+            response.rate_limits.extra_usage.pin = 1234;
+            response.rate_limits.spend.tracking = true;
+            response.rate_limits.model_scoped = [
+              { utilization: 42, resets_at: '2038-01-19T03:14:07.000Z', tracking: true },
+              6789,
+            ];
           }
           if (recovery) {
             appendFileSync(join(account, 'usage-reads'), 'read\n');
@@ -347,6 +358,7 @@ if (provider === 'claude') {
             limits.five_hour = { utilization: /^\d+$/.test(recovery) ? 100 - Number(recovery) : 1, resets_at: resetsIn(2) };
             if (recovery === 'unverified') delete limits.extra_usage.is_enabled;
             if (recovery === 'paid') limits.extra_usage.is_enabled = true;
+            if (recovery === 'no-allowance') response.rate_limits = null;
           }
         }
         send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response } });
@@ -577,10 +589,22 @@ if (provider === 'claude') {
   const threadId = 'codex-thread';
   const respond = (request, result) => send({ id: request.id, result });
   const notify = (method, params) => send({ method, params: { threadId, ...params } });
+  const startupReplay = mode === 'mcp-startup' || mode === 'mcp-startup-late'
+    ? JSON.parse(readFileSync(new URL('../fixtures/codex-0.173.0-mcp-startup-status.json', import.meta.url), 'utf8'))
+    : undefined;
+  function replayStartup(required) {
+    const failed = startupReplay.find(params => params.name === 'host' && params.status === 'failed');
+    const cancelled = startupReplay.find(params => params.name === 'host' && params.status === 'cancelled');
+    const ready = startupReplay.find(params => params.name === 'local' && params.status === 'ready');
+    for (const params of required ? [failed] : [failed, failed, cancelled, ready]) {
+      notify('mcpServer/startupStatus/updated', params);
+    }
+  }
   for await (const line of createInterface({ input: process.stdin })) {
     const request = JSON.parse(line);
     switch (request.method) {
       case 'initialize':
+        if (mode === 'mcp-capture') appendFileSync('codex-argv.jsonl', JSON.stringify(process.argv) + '\n');
         if (mode === 'initialize-error') {
           send({ id: request.id, error: { code: -32603, message: 'keychain unavailable (OSStatus -25308)' } });
           break;
@@ -625,7 +649,17 @@ if (provider === 'claude') {
             message: `failed to load configuration: ${path}:1:9\ninvalid type: integer \`${value}\`, expected a string` } });
           break;
         }
-        if (mode === 'mcp-capture') appendFileSync('codex-mcp.jsonl', JSON.stringify(request) + '\n');
+        if (mode === 'mcp-capture') appendFileSync('codex-mcp.jsonl', JSON.stringify({ ...request, argv: process.argv }) + '\n');
+        if (mode === 'mcp-startup') {
+          const required = request.params.config?.mcp_servers?.host?.required;
+          replayStartup(required);
+          if (required) {
+            const errors = JSON.parse(readFileSync(new URL('../fixtures/codex-0.173.0-errors.json', import.meta.url), 'utf8'));
+            const { error } = errors.find(entry => entry.name === 'T required http MCP answers 401');
+            send({ id: request.id, error: { ...error, message: error.message.replace('github: ', 'host: ') } });
+            break;
+          }
+        }
         model = request.params.model;
         resumed = request.params.threadId;
         respond(request, { thread: { id: threadId }, model, modelProvider: 'openai', reasoningEffort: 'xhigh' });
@@ -651,6 +685,7 @@ if (provider === 'claude') {
         }
         if (request.params.serviceTier !== 'default') process.exit(93);
         respond(request, { turn: { id: 't1' } });
+        if (mode === 'mcp-startup-late') replayStartup(false);
         if (mode === 'usage') notify('thread/tokenUsage/updated', { turnId: 't1', tokenUsage: {
           total: resumed ? { inputTokens: 90, outputTokens: 24, cachedInputTokens: 33 }
             : { inputTokens: 10, outputTokens: 4, cachedInputTokens: 0 },

@@ -186,9 +186,15 @@ test('Claude logs a refusal kind and redacted get_usage payload when the overage
       assert.equal(attempt.outcome, outcome);
       assert.equal(attempt.claudeRefusalKind, kind);
       const payload = JSON.parse(attempt.claudeUsageDiagnostic);
-      assert.equal(payload.rate_limits_available, phase !== 'preflight');
-      assert.equal(payload.rate_limits.extra_usage.is_enabled, phase !== 'preflight');
-      assert.deepEqual(payload.details, { status: '[redacted]', accessToken: '[redacted]', retired: null });
+      assert.deepEqual(payload, {
+        rate_limits_available: phase !== 'preflight',
+        rate_limits: {
+          five_hour: { utilization: 10 },
+          extra_usage: { is_enabled: phase !== 'preflight', credits_can_pay: 'no' },
+          spend: { enabled: false },
+          model_scoped: [{ utilization: 42, resets_at: reset }],
+        },
+      });
       if (backup) assert.equal(backup.claudeUsageDiagnostic, undefined);
       const humanLog = await f.command('log', '--last', '1');
       assert.match(humanLog.stdout, /Claude get_usage: .*"rate_limits_available"/);
@@ -206,8 +212,12 @@ test('Claude doctor exposes distinct preflight refusals for each account', async
     ['usage', 'usage-unverified', 'unreadable'],
     ['login', 'first-signed-out', 'signed_out'],
     ['identity', 'auth-identity', 'identity_mismatch'],
+    ['usage-error', 'usage-error', 'unreadable'],
   ];
   const f = fixture(t, cases.map(([id, mode]) => account(id, 'claude', mode)), coding(route('healthy')));
+  const errorFixture = join(f.root, 'config', 'switchboard', 'usage-error');
+  mkdirSync(errorFixture, { recursive: true });
+  writeFileSync(join(errorFixture, 'usage-recovery'), 'unknown');
   const result = await f.command('doctor', '--json');
   assert.equal(result.code, 0, result.stderr);
   const { accounts } = JSON.parse(result.stdout);
@@ -217,6 +227,7 @@ test('Claude doctor exposes distinct preflight refusals for each account', async
   assert.equal(JSON.parse(accounts[2].claudeUsageDiagnostic).rate_limits.spend.enabled, true);
   assert.equal(JSON.parse(accounts[3].claudeUsageDiagnostic).rate_limits_available, false);
   assert.equal(accounts[4].subscription, false);
+  assert.deepEqual(JSON.parse(accounts[6].claudeUsageDiagnostic), { subtype: 'error' });
   assert.doesNotMatch(result.stdout, /fixture private|fixture-other-org-id/);
 });
 
@@ -2772,6 +2783,55 @@ test('Claude route policy inspects a user settings symlink to a private file und
   assert.equal(refused.code, 1);
   assert.match(refused.stdout, /remove credentials.*account user settings/);
   assert.deepEqual(f.trace(), before);
+});
+
+test('Claude route policy recognizes shared home settings on first dispatch and resume', async t => {
+  const f = claudePolicyFixture(t, 'policy-ok', { withBackup: false });
+  mkdirSync(join(f.root, '.claude'));
+  const shared = join(f.root, '.claude', 'settings.json');
+  const accountSettings = join(f.home, 'settings.json');
+  const env = { HOME: f.root };
+  const settings = JSON.stringify({ hooks: {} });
+  writeFileSync(shared, settings, { mode: 0o600 });
+  symlinkSync(shared, accountSettings);
+
+  const first = await f.shim([], undefined, undefined, env);
+  assert.equal(first.code, 0, first.stdout || first.stderr);
+  assert.deepEqual(f.log().attempts.map(({ account, outcome }) => [account, outcome]), [['primary', 'ok']]);
+  const sessionId = JSON.parse(first.stdout.trim().split('\n')[0]).session_id;
+  const resumed = await f.shim(['--resume', sessionId], undefined, undefined, env);
+  assert.equal(resumed.code, 0, resumed.stdout || resumed.stderr);
+  assert.equal(f.mcpTrace().at(-1).resumed, true);
+  assert.equal(f.trace().filter(event => event === 'user').length, 2);
+  assert.equal(f.log().attempts[0].outcome, 'ok');
+
+  const before = f.trace().length;
+  f.armAfterProbe(shared, JSON.stringify({ hooks: {}, outputStyle: 'fixture-updated' }));
+  const changed = await f.shim(['--resume', sessionId], undefined, undefined, env);
+  assertClaudePolicyRefusal(f, changed, /shared Claude home settings changed/, before);
+  assert.deepEqual(f.trace().slice(before), ['auth', 'probe:initialize', 'probe:get_settings', 'probe:get_usage']);
+});
+
+test('Claude route policy still refuses project hooks in the shared home layout', async t => {
+  for (const layout of ['home is the workspace', 'distinct project settings', 'distinct home settings']) {
+    await t.test(layout, async t => {
+      const f = claudePolicyFixture(t, 'policy-ok', { withBackup: false });
+      const userHome = join(f.root, 'user');
+      const cwd = layout === 'home is the workspace' ? userHome : join(userHome, 'workspace');
+      mkdirSync(join(userHome, '.claude'), { recursive: true });
+      mkdirSync(join(cwd, '.claude'), { recursive: true });
+      const shared = join(userHome, '.claude', 'settings.json');
+      const selected = join(f.home, 'settings.json');
+      const settings = JSON.stringify({ hooks: {} });
+      writeFileSync(shared, settings, { mode: 0o600 });
+      if (layout === 'distinct home settings') writeFileSync(selected, settings, { mode: 0o600 });
+      else symlinkSync(shared, selected);
+      if (layout === 'distinct project settings') writeFileSync(join(cwd, '.claude', 'settings.json'), settings);
+      const result = await f.startShim([], 'fixture prompt', { HOME: userHome }, cwd).result;
+      assertClaudePolicyRefusal(f, result, /hooks and MCP server settings from project settings/);
+      assert.deepEqual(f.launches(), []);
+    });
+  }
 });
 
 test('Claude route policy allows account hooks and keeps them disabled on first turn and resume', async t => {

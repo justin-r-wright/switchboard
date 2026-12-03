@@ -1,0 +1,37 @@
+[
+  {
+    "threadId": "thread-1",
+    "name": "host",
+    "status": "starting",
+    "error": null,
+    "failureReason": null
+  },
+  {
+    "threadId": "thread-1",
+    "name": "local",
+    "status": "starting",
+    "error": null,
+    "failureReason": null
+  },
+  {
+    "threadId": "thread-1",
+    "name": "host",
+    "status": "failed",
+    "error": "The host MCP server is not logged in. Run `codex mcp login host`.",
+    "failureReason": null
+  },
+  {
+    "threadId": "thread-1",
+    "name": "local",
+    "status": "ready",
+    "error": null,
+    "failureReason": null
+  },
+  {
+    "threadId": "thread-1",
+    "name": "host",
+    "status": "cancelled",
+    "error": null,
+    "failureReason": null
+  }
+]
