@@ -333,6 +333,10 @@ if (provider === 'claude') {
               spend: { enabled: mode === 'spend' },
             },
           };
+          if (mode === 'usage-null' || (mode === 'usage-traffic' &&
+              (process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC || settings.env?.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC))) {
+            response.rate_limits = null;
+          }
           if (mode === 'usage-unverified' || mode === 'policy-overage') {
             response.details = { status: 'fixture private text', accessToken: ['fixture private credential'], retired: null };
             response.phone = 15551234567;
