@@ -6,10 +6,10 @@ import { atomicJson, privateDirectory, readPrivate, withLock } from './storage.j
 import {
   closeSync, constants, fchmodSync, fstatSync, linkSync, lstatSync, openSync, readdirSync, readSync, rmSync, writeFileSync,
 } from 'node:fs';
-import type { Account, Attempt, ClaudeRefusalKind, Failure, Job, Origin, Provider, Route, Session, Window } from './types.js';
+import type { Account, Attempt, ClaudeRefusalKind, ClaudeSettingsRefusal, Failure, Job, Origin, Provider, Route, Session, Window } from './types.js';
 
 export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiKeySource'> &
-  Pick<Failure, 'claudeRefusalKind' | 'claudeUsageDiagnostic'> &
+  Pick<Failure, 'claudeRefusalKind' | 'claudeSettingsRefusal' | 'claudeUsageDiagnostic'> &
   Partial<Pick<Attempt, 'sideEffects' | 'uncertainActions'>> & {
     provider: Provider;
     account: string;
@@ -268,6 +268,7 @@ function readObject<T>(path: string, { readOnly = false } = {}): Record<string, 
 
 type RunRefusal = {
   kind: ClaudeRefusalKind;
+  settings?: ClaudeSettingsRefusal;
   firstAt: number;
   lastAt: number;
   skipped: number;
@@ -291,7 +292,7 @@ export function readClaudePreflights(accounts: Account[]) {
 }
 
 export async function recordClaudePreflight(account: Account,
-  refusal?: Pick<RunRefusal, 'kind' | 'diagnostic' | 'resetAt'>, repeated = false): Promise<void> {
+  refusal?: Pick<RunRefusal, 'kind' | 'settings' | 'diagnostic' | 'resetAt'>, repeated = false): Promise<void> {
   const path = statePath('claude-preflight.json');
   const connection = claudeConnection(account);
   const lastAt = Date.now();

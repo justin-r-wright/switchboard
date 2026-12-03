@@ -64,10 +64,10 @@ function timelineTokens(run: string): Map<number, RouteLog['tokens']> {
 
 function analyticsAttempt(attempt: RouteLog, fallbackTokens?: RouteLog['tokens']) {
   const { provider, account, model, modelRan, outcome, phase, started, ended,
-    effort, effortRan, resetAt, handoff, reason, claudeRefusalKind } = attempt;
+    effort, effortRan, resetAt, handoff, reason, claudeRefusalKind, claudeSettingsRefusal } = attempt;
   const tokens = validTokens(attempt.tokens) ?? fallbackTokens;
   return { provider, account, model, modelRan, outcome, phase, started, ended, tokens,
-    effort, effortRan, resetAt, handoff, reason, claudeRefusalKind };
+    effort, effortRan, resetAt, handoff, reason, claudeRefusalKind, claudeSettingsRefusal };
 }
 
 function analyticsRun(run: RunLog) {

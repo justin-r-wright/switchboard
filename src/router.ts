@@ -301,6 +301,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     if (account.provider === 'claude' && !job.signal?.aborted && (preflight.ok || preflight.claudeRefusalKind)) {
       const refusal = !preflight.ok && preflight.claudeRefusalKind ? {
         kind: preflight.claudeRefusalKind,
+        settings: preflight.claudeSettingsRefusal,
         diagnostic: preflight.claudeUsageDiagnostic && redactValue(sanitize(preflight.claudeUsageDiagnostic, job.prompt)),
         resetAt: preflight.resetAt,
       } : undefined;
@@ -316,6 +317,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
         phase: 'preflight', outcome: preflight.kind === 'cap' ? 'cap' : 'skipped',
         reason: sanitize(preflight.reason, job.prompt), resetAt: preflight.resetAt, alarm: preflight.alarm,
         claudeRefusalKind: preflight.claudeRefusalKind,
+        claudeSettingsRefusal: preflight.claudeSettingsRefusal,
         claudeUsageDiagnostic: preflight.claudeUsageDiagnostic,
       });
       if (preflight.kind === 'cap') await recordCap(account.id, preflight.capScope ?? capScope(account, route), attempt.reason, preflight.resetAt);
@@ -415,6 +417,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       modelRan: result.modelRan, effortRan: result.effortRan ?? (route.effort === null ? 'default' : undefined),
       apiKeySource: result.apiKeySource, resetAt: failure?.resetAt, alarm: failure?.alarm,
       claudeRefusalKind: failure?.claudeRefusalKind,
+      claudeSettingsRefusal: failure?.claudeSettingsRefusal,
       claudeUsageDiagnostic: failure?.claudeUsageDiagnostic,
       sideEffects: actions.length ? 'uncertain' : local ? 'local' : 'none',
       uncertainActions: actions.length ? actions : undefined,
