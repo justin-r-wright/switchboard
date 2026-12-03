@@ -1,6 +1,8 @@
 // Recognized Codex failure causes rendered in Switchboard's own words.
 // Numeric locations, HTTP statuses, and OSStatus codes are parsed only from
 // their explicit fields; file excerpts and opaque bodies are never copied.
+import type { HostToolCause } from '../types.js';
+
 const authParse = 'fatal: cannot parse auth.json: invalid JSON';
 const timeout = 'connection timed out while reading response';
 const keychain = 'keychain unavailable (OSStatus -25308)';
@@ -8,6 +10,7 @@ const mcpSetup = 'required MCP servers failed to initialize';
 const configPrefix = 'failed to load configuration: ';
 const aliasWarning = 'WARNING: proceeding, even though we could not create PATH aliases: ';
 const missingHomeReport = /^CODEX_HOME points to "(?:[^"\\\r\n]|\\[^\r\n])+", but that path does not exist$/;
+const mcpEnvelope = /^([A-Za-z0-9._-]+): /;
 
 function threadMcpPayload(message: string, method: string | undefined, code: number | undefined): string | undefined {
   if (code !== -32603 || (method !== 'thread/start' && method !== 'thread/resume')) return;
@@ -24,7 +27,7 @@ export function isThreadSetupError(message: string, method: string | undefined, 
 function mcpDetail(message: string, hostMcpNames?: ReadonlySet<string>): string {
   // Only trust the leading server label and only display a name supplied by the host.
   // Further semicolons and labels may be part of an upstream HTTP body.
-  const envelope = /^([A-Za-z0-9._-]+): /.exec(message);
+  const envelope = mcpEnvelope.exec(message);
   if (!envelope) return mcpSetup;
   const cause = mcpCause(message.slice(envelope[0].length));
   const name = envelope[1];
@@ -45,6 +48,36 @@ function mcpCause(detail: string): string {
   if (status) return `unexpected server response: HTTP ${Number(status[1])}`;
   if (response.startsWith('Client error: HTTP request failed:')) return 'MCP HTTP request failed';
   return mcpSetup;
+}
+
+export function hostToolCause(error: unknown, failureReason: unknown): HostToolCause {
+  if (failureReason === 'reauthenticationRequired') return 'sign-in required';
+  if (typeof error !== 'string') return 'failed to start';
+  const detail = error.replace(mcpEnvelope, '');
+  // Startup notifications can carry a Codex sign-in hint instead of a transport error.
+  if (detail === 'Auth required' || /^The ([\w-]+) MCP server is not logged in\. Run `codex mcp login \1`\.$/.test(detail)) {
+    return 'sign-in required';
+  }
+  if (/^MCP client for `[\w-]+` timed out after \d+ seconds\./.test(detail)) return 'timed out while starting';
+  const cause = mcpCause(detail.replace(/^MCP client for `[\w-]+` failed to start: (?:MCP startup failed: )?/, ''));
+  switch (cause) {
+    case 'Auth required': return 'sign-in required';
+    case 'timed out handshaking with MCP server': return 'timed out while starting';
+    case 'MCP connection closed': return 'connection closed';
+    case 'MCP HTTP request failed': return 'request failed';
+    case 'No such file or directory (os error 2)': return 'command not found';
+  }
+  const status = /^unexpected server response: HTTP ([1-5]\d{2})$/.exec(cause);
+  return status ? `HTTP ${Number(status[1])}` : 'failed to start';
+}
+
+export function threadHostToolFailure(error: Record<string, unknown>, method: string) {
+  const { message, code } = error;
+  if (typeof message !== 'string' || typeof code !== 'number') return;
+  const payload = threadMcpPayload(message, method, code);
+  if (payload === undefined) return;
+  const envelope = mcpEnvelope.exec(payload);
+  if (envelope) return { name: envelope[1], cause: hostToolCause(payload, undefined) };
 }
 
 function configDetail(detail: string): string {

@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -8,7 +7,9 @@ import {
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { gatewayEntries, isGatewayLauncher, launcherSource, releaseIdPattern } from '../dist/gateway.js';
+import {
+  gatewayEntries, isGatewayLauncher, isLegacyGatewayLauncher, launcherSource, releaseIdPattern,
+} from '../dist/gateway.js';
 import { withLock } from '../dist/storage.js';
 
 const assets = ['package.json', 'dist', 'templates', 'src/ui/index.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md'];
@@ -119,10 +120,13 @@ function verifyRelease(release, fixture) {
 function installLaunchers(bin, temporary) {
   for (const [name] of bins) {
     const path = join(bin, name);
-    if (!lstatSync(path, { throwIfNoEntry: false })) {
+    const existing = lstatSync(path, { throwIfNoEntry: false });
+    const legacy = existing && !existing.isSymbolicLink() && isLegacyGatewayLauncher(path, name);
+    if (!existing || legacy) {
       const source = join(temporary, name);
       writeFileSync(source, launcherSource(name), { flag: 'wx', mode: 0o700 });
-      linkSync(source, path);
+      // Rename swaps the launcher atomically; running processes keep the old inode.
+      if (legacy) renameSync(source, path); else linkSync(source, path);
     }
     if (lstatSync(path).isSymbolicLink() || !isGatewayLauncher(path, name)) {
       throw new Error(`Refusing to replace an existing launcher: ${path}`);

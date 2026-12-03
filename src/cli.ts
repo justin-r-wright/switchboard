@@ -88,6 +88,10 @@ async function main(args: string[]) {
     else if (!result.configured) console.log(`No config exists yet at ${result.configPath}`);
     else {
       for (const warning of result.warnings) console.log(`Warning: ${warning}`);
+      for (const { name, host, cause, lastFailed, run, required } of result.hostTools) {
+        const action = required ? ' Required by its class, so runs stop until it is fixed.' : '';
+        console.log(`Host tool ${name}${host ? ` (${host})` : ''}: unavailable (${cause}), last failed ${lastFailed} in run ${run}. Reconnect it in the host app, then start a new turn.${action}`);
+      }
       for (const account of result.accounts) {
         const status = account.blocked ? 'blocked' : account.usable ? 'ready' : account.reason ?? 'unavailable';
         console.log(`${account.id} (${account.provider}): ${status}; subscription: ${account.subscription ?? 'unknown'}; overage guard: ${account.overageGuard}`);
@@ -104,6 +108,10 @@ async function main(args: string[]) {
       console.log(`${run.started} ${run.class} (${run.platform}) ${run.outcome}`);
       for (const attempt of run.attempts) {
         console.log(`  ${attempt.provider}/${attempt.account}/${attempt.modelRan ?? attempt.model} ${attempt.effortRan ?? attempt.effort ?? 'default'} — ${attempt.outcome}: ${attempt.reason}${attempt.resetAt ? ` (resets ${attempt.resetAt})` : ''}${attempt.handoff ? ' [hand-off]' : ''}`);
+        if (attempt.hostTools?.unavailable?.length) {
+          const tools = attempt.hostTools.unavailable.map(tool => `${tool.name} (${tool.cause})${tool.required ? ' [required]' : ''}`);
+          console.log(`    host tools unavailable: ${tools.join(', ')}`);
+        }
         if (attempt.claudeUsageDiagnostic) console.log(`    Claude get_usage: ${attempt.claudeUsageDiagnostic}`);
       }
     }
