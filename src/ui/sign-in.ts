@@ -19,9 +19,13 @@ function display(path: string) {
   return name === undefined ? path : name ? '~/' + name : '~';
 }
 
+function quoteLiteral(path: string) {
+  return "'" + path.replaceAll("'", "'\"'\"'") + "'";
+}
+
 function quote(path: string) {
   const name = isAbsolute(path) ? inHome(path) : undefined;
-  if (name === undefined) return "'" + path.replaceAll("'", "'\"'\"'") + "'";
+  if (name === undefined) return quoteLiteral(path);
   return '"$HOME' + (name ? '/' + name.replace(/["$`\\]/g, '\\$&') : '') + '"';
 }
 
@@ -42,7 +46,7 @@ function claudeLauncher(home: string, bin: string | undefined) {
       if (size !== info.size) return;
       const [shell, body, ...rest] = buffer.toString('utf8', 0, size).trimEnd().split('\n');
       if (/^#!\/bin\/(?:sh|bash|zsh)$/.test(shell) && !rest.length &&
-          body === `CLAUDE_CONFIG_DIR=${quote(home)} exec claude "$@"`) return command;
+          body === `CLAUDE_CONFIG_DIR=${quote(home)} exec claude "$@"`) return quoteLiteral(path);
     } finally {
       closeSync(fd);
     }

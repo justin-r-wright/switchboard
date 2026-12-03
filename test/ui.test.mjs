@@ -2744,34 +2744,48 @@ test('loopback Accounts and Runs retain safe project setting evidence from the a
   assert.deepEqual((await history(project.run)).claudeSettingsRefusal, projectEvidence);
 });
 
-test('Claude account cards show two sign-in steps for matching launchers and fall back to the saved directory', async t => {
+test('Claude account cards show checked launcher paths or fall back to the saved directory', async t => {
+  const cwd = process.cwd();
+  t.after(() => process.chdir(cwd));
   const profiles = [
     ['primary', 'studio-signed-out'],
     ['secondary', 'lab-signed-out'],
+    ['shadowed', 'shadowed-signed-out'],
     ['claude-lab-signed-out', 'missing-signed-out'],
     ['different', 'different-signed-out'],
   ];
   const { root, requestApi } = await recoveryServer(t, profiles.map(([id, profile]) => ({
     id, provider: 'claude', home: join('~', '.claude-' + profile),
   })));
-  const bin = join(root, 'bin');
-  mkdirSync(bin);
-  process.env.PATH = [bin, process.env.PATH].join(delimiter);
-  for (const [name, target] of [
-    ['studio-signed-out', 'studio-signed-out'],
-    ['lab-signed-out', 'lab-signed-out'],
-    ['different-signed-out', 'studio-signed-out'],
+  const bin = join(root, 'home', "operator's bin");
+  const earlierBin = join(root, 'earlier-bin');
+  const checkout = join(root, 'checkout');
+  const checkoutBin = join(checkout, 'bin');
+  const checkoutCwd = join(checkout, 'src');
+  for (const dir of [bin, earlierBin, checkoutBin, checkoutCwd]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(checkout, '.git'), 'fixture checkout');
+  process.chdir(checkoutCwd);
+  process.env.PATH = [checkoutBin, earlierBin, bin, process.env.PATH].join(delimiter);
+  for (const [dir, name, target] of [
+    [bin, 'studio-signed-out', 'studio-signed-out'],
+    [bin, 'lab-signed-out', 'lab-signed-out'],
+    [checkoutBin, 'lab-signed-out', 'studio-signed-out'],
+    [bin, 'shadowed-signed-out', 'shadowed-signed-out'],
+    [earlierBin, 'shadowed-signed-out', 'studio-signed-out'],
+    [bin, 'different-signed-out', 'studio-signed-out'],
   ]) {
-    writeFileSync(join(bin, `claude-${name}`),
+    writeFileSync(join(dir, `claude-${name}`),
       `#!/bin/sh\nCLAUDE_CONFIG_DIR="$HOME/.claude-${target}" exec claude "$@"\n`, { mode: 0o700 });
   }
 
   const { config } = await (await requestApi('config')).json();
   const report = await (await requestApi('doctor')).json();
   const { accounts } = report;
+  const quotedBin = join(root, 'home', `operator'"'"'s bin`);
   assert.deepEqual(accounts.map(({ signIn }) => signIn.command), [
-    'claude-studio-signed-out',
-    'claude-lab-signed-out',
+    `'${quotedBin}/claude-studio-signed-out'`,
+    `'${quotedBin}/claude-lab-signed-out'`,
+    'CLAUDE_CONFIG_DIR="$HOME/.claude-shadowed-signed-out" claude',
     'CLAUDE_CONFIG_DIR="$HOME/.claude-missing-signed-out" claude',
     'CLAUDE_CONFIG_DIR="$HOME/.claude-different-signed-out" claude',
   ]);
@@ -2795,7 +2809,7 @@ test('Claude account cards show two sign-in steps for matching launchers and fal
       assert.equal(steps, undefined);
       const command = recovery.children.find(node => node?.className === 'sign-in-command');
       assert.equal(text(command.children.find(node => node?.tag === 'pre')), signIn.command);
-      assert.match(text(recovery), /In Claude, enter \/login and choose your subscription/);
+      assert.match(text(recovery), /In Claude, enter \/login and choose your subscription\. Keep Extra Usage off\./);
     }
     const actions = card.children.find(node => node?.className === 'row account-actions');
     const retry = actions.children.find(node => node.getAttribute('aria-label') === `Check again for ${id}`);
