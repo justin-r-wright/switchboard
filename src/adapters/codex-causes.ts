@@ -71,6 +71,15 @@ export function hostToolCause(error: unknown, failureReason: unknown): HostToolC
   return status ? `HTTP ${Number(status[1])}` : 'failed to start';
 }
 
+export function threadHostToolFailure(error: Record<string, unknown>, method: string) {
+  const { message, code } = error;
+  if (typeof message !== 'string' || typeof code !== 'number') return;
+  const payload = threadMcpPayload(message, method, code);
+  if (payload === undefined) return;
+  const envelope = mcpEnvelope.exec(payload);
+  if (envelope) return { name: envelope[1], cause: hostToolCause(payload, undefined) };
+}
+
 function configDetail(detail: string): string {
   const issue = 'failed to load configuration';
   if (detail.startsWith('legacy `profile =')) return `${issue}: legacy profile is unsupported`;

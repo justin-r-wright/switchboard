@@ -295,6 +295,7 @@ for (const name of ['host', '*']) {
     assert.deepEqual(run.attempts[0].hostTools, {
       forwarded: ['local', 'host'], unavailable: [{ ...hostToolFailure, required: true }],
     });
+    assert.equal(readTimeline(run.run).filter(event => event.type === 'host_tool_unavailable').length, 1);
     assert.ok(!existsSync(join(env.cwd, 'codex-turn')));
   });
 }
@@ -334,6 +335,7 @@ for (const [method, name] of [
       method, error: { ...error, message },
     });
     const acp = spawnAcp(env, 'coding');
+    await acp.request('initialize', { protocolVersion: 1, clientInfo: { name: 'fixture client' } });
     const created = await acp.request('session/new', { cwd: env.cwd, mcpServers: [hostMcp[0], {
       ...hostMcp[1], name,
       headers: [...hostMcp[1].headers, { name: 'X-Option', value: '0' }, { name: 'X-Private', value: secret }],
@@ -349,6 +351,13 @@ for (const [method, name] of [
     const timeline = readTimeline(run.run);
     assert.deepEqual(run.attempts.map(({ outcome }) => outcome), ['skipped', 'other']);
     assert.equal(run.attempts[1].reason, expected);
+    const failure = { name, cause: 'sign-in required', required: true };
+    assert.deepEqual(run.attempts[1].hostTools, { forwarded: ['local', name], unavailable: [failure] });
+    assert.deepEqual(timeline.filter(event => event.type === 'host_tool_unavailable').map(({ t, ...event }) => event),
+      [{ type: 'host_tool_unavailable', attempt: 1, ...failure }]);
+    assert.ok(!messageChunks(acp).some(text => text.includes('continuing without')));
+    const doctor = JSON.parse(execFileSync(process.execPath, [cli, 'doctor', '--json'], { encoding: 'utf8' }));
+    assert.deepEqual(doctor.hostTools, [{ ...failure, host: 'fixture client', lastFailed: run.attempts[1].ended, run: run.run }]);
     assert.equal(timeline.find(event => event.type === 'attempt_end' && event.attempt === 1).reason, expected);
     assert.ok(timeline.find(event => event.type === 'run_end').result.includes(expected));
     for (const artifact of [JSON.stringify(response), JSON.stringify(run), JSON.stringify(timeline)]) {
