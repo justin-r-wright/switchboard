@@ -14,7 +14,8 @@ import { mcpRedactor, redact } from './redact.js';
 import { reviewAction, sideEffect } from './sidefx.js';
 import {
   activeCaps, appendRun, checkpointRoute, clearRunActive, liftPoolCaps, markAttempt, markRunActive, recordCap,
-  retireCheckpoint, startCheckpoint, updatingProvider, type ActiveRun, type Cap, type RouteLog, type RunLog,
+  recordClaudePreflight, retireCheckpoint, startCheckpoint, updatingProvider,
+  type ActiveRun, type Cap, type RouteLog, type RunLog,
 } from './state.js';
 import { openTimeline, pruneTimelines, publishProviderLog } from './timeline.js';
 import type { Account, Attempt, Class, Config, Failure, Job, NormEvent, Preflight, Route, Session } from './types.js';
@@ -167,10 +168,10 @@ async function waitForUpdate(provider: Account['provider'], signal?: AbortSignal
 async function routeClass(config: Config, selected: Class, job: Job, log: RunLog, hooks: Hooks,
   timeline: ReturnType<typeof openTimeline>, observeSession: (id: string) => void, active: ActiveRun,
   checkpoint: ReturnType<typeof startCheckpoint>, redactValue: (value: string) => string) {
-  const accounts = new Map(config.accounts.map(account => {
-    const abs = absoluteAccount(account);
-    return [account.id, { ...abs, bin: resolveExecutable(abs.bin ?? defaultBins[abs.provider], job.cwd), checkout: job.cwd }];
-  }));
+  const configuredAccounts = new Map(config.accounts.map(account => [account.id, absoluteAccount(account)]));
+  const accounts = new Map([...configuredAccounts].map(([id, account]) =>
+    [id, { ...account, bin: resolveExecutable(account.bin ?? defaultBins[account.provider], job.cwd), checkout: job.cwd }]));
+  const countedRefusals = new Set<string>();
   const start = await snapshot(job.cwd);
   const gitCwd = await insideWorktree(job.cwd);
   let previous = start;
@@ -297,6 +298,19 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     timeline.record(preflight.ok
       ? { type: 'preflight', attempt: index, ok: true, model: preflight.model ?? route.model }
       : { type: 'preflight', attempt: index, ok: false, outcome: preflight.kind, reason: preflight.reason, resetAt: preflight.resetAt });
+    if (account.provider === 'claude' && !job.signal?.aborted && (preflight.ok || preflight.claudeRefusalKind)) {
+      const refusal = !preflight.ok && preflight.claudeRefusalKind ? {
+        kind: preflight.claudeRefusalKind,
+        diagnostic: preflight.claudeUsageDiagnostic && redactValue(sanitize(preflight.claudeUsageDiagnostic, job.prompt)),
+        resetAt: preflight.resetAt,
+      } : undefined;
+      // Settings history is advisory. A write failure must not affect routing.
+      await recordClaudePreflight(configuredAccounts.get(account.id)!, refusal, countedRefusals.has(account.id))
+        .then(() => {
+          if (refusal) countedRefusals.add(account.id);
+          else countedRefusals.delete(account.id);
+        }).catch(() => {});
+    }
     if (!preflight.ok) {
       Object.assign(attempt, {
         phase: 'preflight', outcome: preflight.kind === 'cap' ? 'cap' : 'skipped',

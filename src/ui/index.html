@@ -134,6 +134,20 @@ body:has(#savebar:not([hidden])) .toast{bottom:72px}
 .account-recovery{grid-column:1/-1;display:grid;gap:var(--s3);padding-top:var(--s4);border-top:1px solid var(--line)}
 .account-recovery .reason{font-weight:500}
 .account-recovery .reuse{justify-self:start;max-width:100%;height:auto;min-height:32px;padding-block:var(--s1)}
+.refusal-head{display:grid;grid-template-columns:20px minmax(0,1fr);gap:var(--s2);align-items:start}
+.refusal-head .mk{width:16px;height:16px;margin-top:2px}
+.account-recovery h3.refusal-title{margin:0;font-size:var(--fs-3);font-weight:600}
+.refusal-indent,.refusal-steps{padding-inline-start:28px}
+.refusal-steps{list-style:none;margin:0;display:grid;gap:var(--s2);counter-reset:refusal-step}
+.refusal-steps li{counter-increment:refusal-step;display:flex;flex-wrap:wrap;gap:var(--s2) var(--s3);align-items:center;font-size:var(--fs-2)}
+.refusal-steps li::before{content:counter(refusal-step);flex:none;display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;border:1.5px solid var(--control-line);font-size:var(--fs-1);font-weight:600}
+.refusal-toggle{white-space:nowrap}
+.refusal-toggle i{display:inline-block;vertical-align:-2px;width:24px;height:14px;border-radius:var(--r-pill);border:1.5px solid var(--muted);position:relative;margin-inline-start:var(--s1)}
+.refusal-toggle i::after{content:"";position:absolute;left:2px;top:2px;width:7px;height:7px;border-radius:50%;background:var(--muted)}
+.refusal-details{min-width:0}
+.refusal-details summary{cursor:pointer;font-size:var(--fs-1);font-weight:500;color:var(--muted)}
+.refusal-details pre{margin:var(--s2) 0 0;max-height:200px;overflow:auto;padding:var(--s2);background:var(--surface-2);border-radius:var(--r1);font:400 var(--fs-1)/1.5 var(--font-mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.refusal-link{margin-inline-start:var(--s2);font-size:var(--fs-1);white-space:nowrap}
 .sign-in-command,.sign-in-paths{border-radius:var(--r1);background:var(--surface-2)}
 .sign-in-command{border:1px solid var(--line)}
 .sign-in-command .between{gap:var(--s2);padding:var(--s2) var(--s3);border-bottom:1px solid var(--line)}
@@ -328,7 +342,11 @@ details summary{cursor:pointer;font-size:var(--fs-2);font-weight:500;color:var(-
   details summary{line-height:44px}
   .ac,.ac.account-recovering{grid-template-columns:minmax(0,1fr);padding:var(--s3);gap:var(--s3)}
   .ac .account-actions{justify-content:flex-start}
+  .account-usage .insight-link{min-height:44px}
   .account-recovery .reuse{width:100%;min-height:44px;justify-content:center;text-align:center}
+  .refusal-indent,.refusal-steps{padding-inline-start:0}
+  .refusal-steps li>span{flex:1 1 0;min-width:0}
+  .refusal-steps li .btn{flex-basis:calc(100% - 32px);margin-inline-start:32px;height:44px;justify-content:center}
   .rr.h{display:none}
   .rr{grid-template-columns:44px 1fr auto;grid-template-areas:"c k o" "c a a" "c r r" "c p w";row-gap:6px}
   .rr>:nth-child(1){grid-area:c;align-self:start} .rr>:nth-child(2){grid-area:w;justify-self:end;font-size:var(--fs-1);color:var(--muted)}
@@ -861,7 +879,7 @@ details.undo[open] summary{margin-bottom:var(--s3)}
 </header>
 <nav class="tabs" role="tablist" aria-label="Settings">
   <button class="tab" role="tab" id="tab-classes" aria-controls="panel" aria-selected="true" data-tab="classes">Classes <span class="count" id="class-count"></span></button>
-  <button class="tab" role="tab" id="tab-accounts" aria-controls="panel" aria-selected="false" data-tab="accounts" tabindex="-1">Accounts <span class="count" id="account-count"></span></button>
+  <button class="tab" role="tab" id="tab-accounts" aria-controls="panel" aria-selected="false" data-tab="accounts" tabindex="-1">Accounts <span class="count" id="account-count"></span> <span class="badge" id="account-refusal-count" aria-hidden="true" hidden></span></button>
   <button class="tab" role="tab" id="tab-runs" aria-controls="panel" aria-selected="false" data-tab="runs" tabindex="-1">Runs</button>
   <button class="tab" role="tab" id="tab-analytics" aria-controls="panel" aria-selected="false" data-tab="analytics" tabindex="-1">Analytics</button>
   <button class="tab" role="tab" id="tab-review" aria-controls="panel" aria-selected="false" aria-label="Needs review" data-tab="review" tabindex="-1"><span class="long">Needs review</span><span class="short">Review</span> <span class="badge" id="review-count" hidden></span></button>
@@ -925,7 +943,8 @@ const runFilters = { class: '', agent: '', result: 'all', failover: false };
 let doctorReport, doctorError, checking = false, doctorGeneration = 0;
 let capabilityReports = new Map(), refreshEditingCapabilities;
 let checkingAccount;
-const checkErrors = new Set();
+const checkErrors = new Map();
+let claudeRunChecks = new Map(), claudeRunCheckTimer, claudeRunCheckPending = false;
 const signInFeedback = new Map();
 let discovery;
 let statusGeneration = 0, statuses = [], groupRouteStatuses = new Map();
@@ -1208,6 +1227,7 @@ function showConnection(show) {
 
 function expire() {
   expired = true;
+  clearTimeout(claudeRunCheckTimer);
   clearTimeout(cliPollTimer);
   cliPendingUpdates.clear();
   if (cliBatch) {
@@ -1267,7 +1287,10 @@ function acceptConfig(snapshot, keep = selected?.name) {
   catalog.clear();
   if (draft.classes.length) setup = undefined;
   renderUsageDial();
-  if (accountsChanged) void readCliVersions();
+  if (accountsChanged) {
+    claudeRunChecks.clear();
+    void readCliVersions();
+  }
 }
 
 async function readConfig() {
@@ -1279,6 +1302,7 @@ async function readConfig() {
       loading = false;
       acceptConfig(snapshot);
       render();
+      void readClaudeRunChecks();
       if (doctorReport || doctorError) {
         doctorReport = undefined;
         void checkAccounts();
@@ -1297,7 +1321,7 @@ async function readConfig() {
   } finally { loading = false; }
 }
 
-async function checkAccounts(account) {
+async function checkAccounts(account, manual = Boolean(account)) {
   if (account && (checking || !savedCardAccount(account))) return;
   const id = account?.id;
   const generation = ++doctorGeneration;
@@ -1317,12 +1341,13 @@ async function checkAccounts(account) {
   try {
     const result = id ? await api('account-check', { method: 'POST', data: { account: id, revision } }) : await api('doctor');
     if (generation !== doctorGeneration || result.revision !== revision) return;
-    doctorReport = id ? { ...result, accounts: [...(doctorReport?.accounts ?? []).filter(row => row.id !== id), ...result.accounts] } : result;
+    const accounts = result.accounts.map(row => ({ ...row, manual }));
+    doctorReport = { ...result, accounts: id ? [...(doctorReport?.accounts ?? []).filter(row => row.id !== id), ...accounts] : accounts };
   } catch (error) {
     if (generation !== doctorGeneration) return;
     if (id) {
-      checkErrors.add(id);
-      if (doctorReport) doctorReport.accounts = doctorReport.accounts.filter(row => row.id !== id);
+      checkErrors.set(id, Date.now());
+      if (doctorReport && account.provider !== 'claude') doctorReport.accounts = doctorReport.accounts.filter(row => row.id !== id);
     } else {
       doctorReport = undefined;
       doctorError = error.message;
@@ -1332,16 +1357,40 @@ async function checkAccounts(account) {
       checking = false;
       checkingAccount = undefined;
       if (pane === 'accounts') render();
-      if (id) {
-        const status = byId(`account-status-${id}`)?.textContent;
-        if (status) announce(`${id} · ${status}`);
-      }
+      if (id) announce(`${id} · ${accountCheckAnnouncement(account)}`);
+      else if (manual) announce(doctorError ? 'Couldn’t check accounts. Try Check again.' :
+        draft.accounts.filter(savedCardAccount).map(item => `${item.id} · ${accountCheckAnnouncement(item)}`).join(' '));
       updateAges();
       void checkRoutes();
       if (pane === 'classes' && selectedGroup && !openMenu) render();
     }
   }
 }
+
+async function readClaudeRunChecks() {
+  clearTimeout(claudeRunCheckTimer);
+  if (!session || expired || document.hidden || claudeRunCheckPending ||
+      !saved?.accounts.some(account => account.provider === 'claude')) return;
+  claudeRunCheckPending = true;
+  let delay = 5000;
+  try {
+    const result = await api('claude-refusals');
+    if (result.revision !== revision) return;
+    if (pane === 'accounts' && openMenu) return;
+    const accountStates = () => JSON.stringify(draft.accounts.filter(account => account.provider === 'claude').map(account => claudeCardState(account)));
+    const next = new Map(result.accounts.map(row => [row.id, row]));
+    const before = accountStates();
+    claudeRunChecks = next;
+    if (pane === 'accounts' && !usageView && !connectView && before !== accountStates()) render();
+    else updateTabs();
+  } catch {
+    delay = 30_000;
+  } finally {
+    claudeRunCheckPending = false;
+    if (!expired && !document.hidden) claudeRunCheckTimer = setTimeout(readClaudeRunChecks, delay);
+  }
+}
+document.addEventListener('visibilitychange', () => void readClaudeRunChecks());
 
 async function checkRoutes() {
   const generation = ++statusGeneration;
@@ -1419,6 +1468,14 @@ function updateTabs() {
   if (expired) return;
   byId('class-count').textContent = draft?.classes.length || '';
   byId('account-count').textContent = draft?.accounts.length || '';
+  const refusals = draft?.accounts.filter(account => account.provider === 'claude' &&
+    claudeRefusalCopy(claudeCardState(account).kind)?.actionable).length ?? 0;
+  const refusalBadge = byId('account-refusal-count');
+  refusalBadge.textContent = refusals || '';
+  refusalBadge.hidden = !refusals;
+  const total = draft?.accounts.length ?? 0;
+  byId('tab-accounts').setAttribute('aria-label', refusals
+    ? `Accounts, ${total} total, ${refusals} ${refusals === 1 ? 'needs' : 'need'} attention` : total ? `Accounts ${total}` : 'Accounts');
   const count = runs.filter(run => run.outcome === 'review').length;
   const badge = byId('review-count');
   badge.textContent = count || '';
@@ -1436,6 +1493,7 @@ function activate(tab) {
   }
   panel.setAttribute('aria-labelledby', tab.id);
   render();
+  if (pane === 'accounts') void readClaudeRunChecks();
   if (pane === 'classes' || pane === 'accounts') void checkRoutes();
   if (pane === 'runs' || pane === 'review') void readHistory();
   if (pane === 'analytics' && !analyticsDetail) void loadAnalytics();
@@ -1485,7 +1543,8 @@ function render(focusId) {
   else panel.replaceChildren(reviewPage());
   renderSaveBar();
   for (const [id, top] of lists) if (byId(id)) byId(id).scrollTop = top;
-  const field = restore && byId(restore);
+  const field = restore && (byId(restore) ??
+    (restore.startsWith('account-reason-') && byId(restore.replace('account-reason-', 'account-card-'))));
   if (field) {
     field.focus({ preventScroll: !focusId });
     if (!focusId && selection && field.matches('input:is([type=text],[type=search])')) field.setSelectionRange(...selection);
@@ -3270,7 +3329,7 @@ function accountsPage() {
     el('div', { class: 'between section-head' }, el('h2', {}, 'Accounts'),
       draft.accounts.length > 0 && el('div', { class: 'row wrap' }, el('span', { class: 'muted meta status-date' }, recentLabel()),
         button(['↻', el('span', { class: 'lbl-long' }, 'Check again')], () => {
-          if (!checking) void checkAccounts();
+          if (!checking) void checkAccounts(undefined, true);
         }, { id: 'check-accounts', 'aria-label': 'Check accounts again', 'aria-disabled': String(checking) }),
         findButton(['Find', el('span', { class: 'lbl-long' }, 'accounts')], { id: 'find-accounts', 'aria-label': 'Find accounts' }),
         button(['+ Add', el('span', { class: 'lbl-long' }, 'account')], event => accountDialog(null, event.currentTarget),
@@ -3391,26 +3450,184 @@ function reuseSignInDialog(account, reuse, trigger) {
   cancel.focus();
 }
 
+const claudeRefusalMessages = {
+  overage_on: {
+    short: 'Usage credits on', title: 'Usage credits are on', fact: '✕ Usage credits on', actionable: true,
+    long: 'Usage credits are on. Turn them off to use this account.',
+  },
+  spend_on: {
+    short: 'Usage credits on', title: 'Usage credits can still be charged', fact: '✕ Usage credits on', actionable: true,
+    long: 'Usage credits can still be charged. Turn them off to use this account.',
+  },
+  unreadable: {
+    short: 'Can’t confirm', title: 'Couldn’t confirm usage credits are off', fact: '? Usage credits: can’t confirm',
+    long: 'Couldn’t confirm usage credits are off. Nothing to change; rechecks next run.',
+  },
+  signed_out: {
+    short: 'Not signed in', signIn: true, actionable: true,
+    long: 'Not signed in. Sign in from Terminal to use this account.',
+  },
+  identity_mismatch: {
+    short: 'Sign in again', signIn: true, actionable: true,
+    long: 'Sign-in doesn’t match this account’s subscription. Sign in again.',
+  },
+  usage_cap: { short: 'Capped', long: 'This Claude account has reached its usage limit.' },
+  route_policy: { short: 'Blocked', title: 'Route blocked', fact: '✕ Blocked', long: 'Switchboard blocked this Claude route.' },
+};
+
+function claudeRefusalCopy(kind) {
+  return kind && (Object.hasOwn(claudeRefusalMessages, kind) ? claudeRefusalMessages[kind] : claudeRefusalMessages.route_policy);
+}
+
+function claudeRecoveryCopy(kind) {
+  const copy = claudeRefusalCopy(kind);
+  if (copy?.actionable || kind === 'unreadable') return copy;
+}
+
+function claudeCardState(account, report = doctorReport?.accounts.find(row => row.id === account.id)) {
+  if (!savedCardAccount(account)) return {};
+  const state = claudeRunChecks.get(account.id);
+  const run = state?.runRefusal;
+  const errorAt = checkErrors.get(account.id);
+  if (state && !run && (!report?.usable || errorAt) && (report?.startedAt ?? 0) <= state.lastAt && (errorAt ?? 0) <= state.lastAt) {
+    return { confirmedByRun: true, report: { ...report, usable: true, subscription: true, overageGuard: 'ok',
+      windows: report?.windows ?? [], blocked: false, failureKind: undefined, reason: undefined,
+      claudeRefusalKind: undefined, accountCap: undefined, exhaustedWindow: undefined, caps: [] } };
+  }
+  const checkAt = errorAt ?? report?.checkedAt;
+  const checkedRun = run && (errorAt > run.lastAt || (report?.manual && report.startedAt >= run.lastAt));
+  const checkedKind = !(run && errorAt) && report?.claudeRefusalKind;
+  let checkResult;
+  // Show a check without recovery steps alongside the existing run recovery panel.
+  if (checkedRun && checkedKind && claudeRecoveryCopy(run.kind) && !claudeRecoveryCopy(checkedKind)) {
+    const copy = claudeRefusalCopy(checkedKind);
+    checkResult = copy.title ?? copy.short;
+    if (checkedKind === 'usage_cap' && report.failedResetAt) checkResult += ' · resets ' + nowLabel(report.failedResetAt);
+  }
+  const kind = run && (!checkedRun || checkResult) ? run.kind : checkedKind || run?.kind;
+  return {
+    kind, run, report, checkResult, checkAt: !run || checkedRun ? checkAt : undefined,
+    checkPassed: checkedRun && !errorAt && report?.usable,
+    signIn: claudeRefusalCopy(kind)?.signIn && (report?.claudeRefusalKind === kind ? report.signIn : state?.signIn),
+  };
+}
+
+function claudeAccountChip(account, { kind, run, report, confirmedByRun }) {
+  const copy = claudeRefusalCopy(kind);
+  if (!copy) {
+    if (confirmedByRun) return usageChip(account.id, report);
+    if (report?.overageGuard === 'blocked') return chip('Blocked', 'risk', report.reason);
+    return accountChip(account, report);
+  }
+  if (kind === 'usage_cap') {
+    const resetAt = (report?.claudeRefusalKind === kind ? report.failedResetAt : undefined) ?? run?.resetAt;
+    return chip(capLabel(resetAt), 'warn', copy.long);
+  }
+  return chip(copy.short, kind === 'unreadable' ? 'warn' : 'risk', copy.long);
+}
+
+function claudeFact({ kind, report }) {
+  const copy = claudeRefusalCopy(kind);
+  if (copy?.fact) return el('span', { class: kind === 'unreadable' ? 'fwarn' : 'ferr', title: copy.long }, copy.fact);
+  if (kind === 'usage_cap') return el('span', {}, '✓ Usage credits off');
+  if (report?.overageGuard === 'blocked' || report?.blocked) return el('span', { class: 'ferr', title: report.reason }, '✕ Blocked');
+  if (report?.overageGuard === 'ok') return el('span', {}, '✓ Usage credits off');
+  return el('span', { class: 'muted' }, 'Usage credits: not checked');
+}
+
+function accountCheckAnnouncement(account) {
+  if (account.provider !== 'claude') {
+    return accountChip(account, doctorReport?.accounts.find(row => row.id === account.id)).textContent;
+  }
+  const state = claudeCardState(account);
+  if (state.checkPassed) return 'Check passed. The next run confirms.';
+  if (checkErrors.has(account.id)) return 'Couldn’t check this account. Try Check again.';
+  let message = claudeRefusalCopy(state.kind)?.title ?? claudeAccountChip(account, state).textContent;
+  if (state.kind === 'unreadable') message = 'Couldn’t confirm usage credits are off. Nothing to change.';
+  if (state.signIn) message = claudeSignInTitle(state.kind, state.signIn).map(part => part.textContent ?? part).join('');
+  return state.checkResult ? message + ' · ' + state.checkResult : message;
+}
+
+function claudeSignInTitle(kind, signIn) {
+  const folder = el('code', {}, signIn.folder);
+  return kind === 'identity_mismatch' ? ['Sign-in in ', folder, ' doesn’t match its subscription.'] :
+    [signIn.reason + ' ', folder, '.'];
+}
+
+function usageCreditSteps(kind, email, accountId) {
+  return el('ol', { class: 'refusal-steps', role: 'list' },
+    el('li', {}, el('span', {}, 'Open ', el('b', {}, 'Settings → Usage'), ' on claude.ai'),
+      el('a', { id: 'account-usage-settings-' + accountId, class: 'btn pri',
+        href: 'https://claude.ai/settings/usage', target: '_blank', rel: 'noopener noreferrer',
+        'aria-label': 'Open claude.ai Usage settings (opens in a new tab)' },
+        'Open Usage settings ', el('span', { 'aria-hidden': 'true' }, '↗'))),
+    email && el('li', {}, el('span', { class: 'break' }, 'Check you’re signed in as ', el('b', {}, email))),
+    el('li', {}, el('span', {}, 'Under ', el('b', {}, 'Usage credits'), ', switch the toggle ',
+      el('span', { class: 'refusal-toggle' }, 'off', el('i', { 'aria-hidden': 'true' })))),
+    kind === 'spend_on' && el('li', {}, el('span', {}, 'If ', el('b', {}, 'Auto-reload'), ' is on, turn it off too')),
+    el('li', {}, el('span', {}, 'Come back and press ', el('b', {}, 'Check again'))));
+}
+
+function refusalDetails(diagnostic, id, classes = '') {
+  if (!diagnostic) return null;
+  let display = diagnostic;
+  try { display = JSON.stringify(JSON.parse(diagnostic), null, 2); } catch { /* A truncated diagnostic remains readable as text. */ }
+  return el('details', { id, class: 'refusal-details ' + classes, open: byId(id)?.open },
+    el('summary', { id: id + '-summary' }, 'Details'), el('pre', {}, display));
+}
+
+function claudeRecovery(account, { kind, report, run, checkAt, checkPassed, checkResult, signIn }) {
+  const copy = claudeRecoveryCopy(kind);
+  if (!copy) return null;
+  const titleId = 'account-reason-' + account.id;
+  const email = report?.claudeAccountEmail;
+  const meta = run ? 'Skipped ' + run.skipped + (run.skipped === 1 ? ' run' : ' runs') + ' · since ' + nowLabel(run.firstAt) +
+    (checkAt && !checkPassed ? ' · last checked ' + nowLabel(checkAt) : '') :
+    checkAt && 'Found by Check again · ' + nowLabel(checkAt);
+  const unreadable = kind === 'unreadable';
+  const title = el('h3', { id: titleId, class: 'refusal-title break', tabindex: -1 },
+    signIn ? claudeSignInTitle(kind, signIn) : copy.title ?? copy.short);
+  return el('section', { class: 'account-recovery', 'aria-labelledby': titleId },
+    el('div', { class: 'refusal-head' }, marker(unreadable ? 'unk' : 'err', unreadable ? '?' : '✕'),
+      el('div', { class: 'break' }, title, meta && el('div', { class: 'meta muted num' }, meta),
+        checkResult && el('div', { class: 'meta muted num' }, checkResult),
+        checkPassed && el('div', { class: 'meta muted num' }, '✓ Check passed ' + nowLabel(checkAt) + ' · next run confirms'))),
+    unreadable ? [
+      el('p', { class: 'small muted refusal-indent' },
+        'You don’t need to change anything. Switchboard rechecks on every run, or press ', el('b', {}, 'Check again'), '.'),
+      refusalDetails(run?.diagnostic, 'account-diagnostic-' + account.id, 'refusal-indent'),
+    ] : signIn ? [
+      signInCommand(account, signIn, { headingId: titleId + '-command' }),
+      el('p', { class: 'muted small break' }, kind === 'identity_mismatch' ? [
+        'In Claude, enter /login and choose ', email ? ['the subscription for ', el('b', {}, email)] :
+          'the Pro or Max subscription this account should use', '. Then press ', el('b', {}, 'Check again'), '.',
+      ] : signIn.next),
+    ] : !copy.signIn && usageCreditSteps(kind, email, account.id));
+}
+
 function accountCard(account, index) {
   const { id } = account;
   const savedRecord = savedCardAccount(account);
-  const report = savedRecord ? doctorReport?.accounts.find(result => result.id === id) : undefined;
+  let report = savedRecord ? doctorReport?.accounts.find(result => result.id === id) : undefined;
+  const claude = account.provider === 'claude' ? claudeCardState(account, report) : undefined;
+  if (claude) report = claude.report;
   const cardChecking = savedRecord && checking && (!checkingAccount || checkingAccount === id);
   const feedback = savedRecord && signInFeedback.get(id);
-  const signIn = !cardChecking && feedback !== 'copied' && report?.signIn;
-  const status = savedRecord ? accountChip(account, report) : chip('Not checked · save first');
+  const signIn = claude ? claudeRefusalCopy(claude.kind)?.signIn :
+    !cardChecking && feedback !== 'copied' && report?.signIn;
+  const status = savedRecord ? claude ? claudeAccountChip(account, claude) : accountChip(account, report) : chip('Not checked · save first');
   status.id = `account-status-${id}`;
   const message = !savedRecord ? 'Save changes before checking this account or reusing a sign-in.' : cardChecking ? '' :
     feedback === 'copied' ? 'Sign-in copied. Check again to verify.' :
     feedback === 'failed' ? 'Couldn’t copy the sign-in. Sign in from Terminal or check again.' :
-    status.textContent === 'Can’t check' ? 'Couldn’t check this account. Try Check again.' : '';
+    (checkErrors.has(id) && !claude?.confirmedByRun) || status.textContent === 'Can’t check' ? 'Couldn’t check this account. Try Check again.' : '';
   const uses = draft.classes.filter(cls => cls.routes.some(route => route.account === account.id)).map(cls => cls.name);
   const memberships = groups().filter(group => group.accounts.includes(id)).map(group => group.name);
   const reason = [
     memberships.length && `Used by ${memberships.length === 1 ? 'group' : 'groups'} ${memberships.join(', ')}. Remove it from the ${memberships.length === 1 ? 'group' : 'groups'} first.`,
     uses.length && `Used by ${uses.join(', ')}. Remove those routes first.`,
   ].filter(Boolean).join(' ');
-  return el('article', { class: `card ac${signIn ? ' account-recovering' : ''}`, 'aria-label': id },
+  return el('article', { class: `card ac${signIn ? ' account-recovering' : ''}`, id: 'account-card-' + id, tabindex: -1, 'aria-label': id },
     el('div', { class: 'id' }, tile(account.provider, false, true),
       el('div', { class: 'fill' }, el('div', { class: 'row wrap' }, trunc(id, 't'), status),
         el('div', { class: 'muted meta' }, providers[account.provider]), !signIn && trunc(account.home, 'mono'))),
@@ -3422,6 +3639,7 @@ function accountCard(account, index) {
     !signIn && el('div', { class: 'facts' },
       report?.subscription === true ? el('span', {}, account.provider === 'opencode-go' ? '✓ Go credential' : '✓ Subscription') :
         el('span', { class: 'muted' }, report?.subscription === false ? 'Subscription sign-in unavailable' : 'Subscription: not checked'),
+      claude ? claudeFact(claude) :
       report?.overageGuard === 'blocked' ? el('span', { class: 'ferr' }, '✕ Overage guard blocked') :
         account.provider === 'codex' ? el('span', { class: 'fwarn',
           title: 'Codex spends credits already on the account once the plan limit is hit. Keep auto-reload off in ChatGPT settings.',
@@ -3441,7 +3659,7 @@ function accountCard(account, index) {
           changed(draft.accounts.length ? 'add-account' : 'find-accounts-empty');
         }), Boolean(reason), reason],
       ], `account-menu-${index}`, 'ib')),
-    signIn && accountRecovery(account, signIn, report.reuse),
+    claude ? claudeRecovery(account, claude) : signIn && accountRecovery(account, signIn, report.reuse),
     optInBlock(account, { id: `account-setup-${index}`, onChange: changed, accountName: id }),
     message && el('p', { id: `account-feedback-${id}`, class: 'account-feedback muted small break' }, message));
 }
@@ -3810,7 +4028,7 @@ function runRow(run) {
   const path = run.attempts.flatMap((attempt, index) => {
     const tag = ({ ok: 'ok', cap: 'cap', skipped: 'skip', outage: 'cap' })[attempt.outcome] ?? 'other';
     return [index ? el('span', { class: 'ar', 'aria-hidden': 'true' }, '→') : null,
-      el('span', { class: `at ${tag}`, title: `${attempt.account} — ${attempt.outcome}: ${attempt.reason}` }, tile(attempt.provider, true))];
+      el('span', { class: `at ${tag}`, title: `${attempt.account} — ${attempt.outcome}: ${attemptReason(attempt)}` }, tile(attempt.provider, true))];
   });
   const detail = el('div', { class: 'tl', id: `run-${run.run}-timeline` });
   const toggle = icon('', '', () => setOpen(detail.hidden), { id: `run-${run.run}-toggle`, class: 'ib xs' });
@@ -3907,7 +4125,8 @@ function missingTimeline(run) {
         el('span', { role: 'cell' }, trunc(attempt.modelRan ?? attempt.model, 'mono')),
         el('span', { role: 'cell' }, trunc(attempt.effortRan ?? attempt.effort ?? 'Default')),
         el('span', { role: 'cell' }, outcomeChip(attempt.outcome)),
-        el('span', { role: 'cell', class: 'stack' }, trunc(attempt.reason), attempt.handoff && chip('Hand-off', 'acc nodot')),
+        el('span', { role: 'cell', class: 'stack' }, trunc(attemptReason(attempt)),
+          runRefusalAction(attempt, 'run-' + run.run + '-attempt-' + index), attempt.handoff && chip('Hand-off', 'acc nodot')),
         el('span', { role: 'cell', title: nowLabel(attempt.resetAt, true) }, attempt.resetAt ? nowLabel(attempt.resetAt) : '—'))) :
         el('div', { class: 'rv muted' }, 'No attempts recorded.')),
   ];
@@ -3915,6 +4134,31 @@ function missingTimeline(run) {
 
 function marker(tone, glyph) {
   return el('span', { class: `mk ${tone}`, 'aria-hidden': 'true' }, glyph);
+}
+
+function attemptReason(attempt, long = false, legacy = attempt?.reason) {
+  const copy = claudeRefusalCopy(attempt?.claudeRefusalKind);
+  return copy ? (long ? copy.long : copy.short) : legacy;
+}
+
+function runRefusalAction(attempt, id) {
+  const kind = attempt?.claudeRefusalKind;
+  if (kind === 'unreadable') return refusalDetails(attempt.claudeUsageDiagnostic, id);
+  if (!kind || kind === 'usage_cap' || !accountById(attempt.account)) return null;
+  return button('How to fix →', () => {
+    const tab = byId('tab-accounts');
+    activate(tab);
+    const target = byId('account-reason-' + attempt.account) ?? byId('account-card-' + attempt.account);
+    if (target) {
+      target.scrollIntoView({ block: 'nearest' });
+      target.focus({ preventScroll: true });
+    } else tab.focus();
+  }, { class: 'lnk refusal-link' });
+}
+
+function refusalEventAttempt(run, event) {
+  if (event.type === 'failover') return run.attempts[event.attempt - 1];
+  if (['preflight', 'attempt_end', 'error'].includes(event.type) && !event.ok) return run.attempts[event.attempt];
 }
 
 function resetTime(value) {
@@ -3988,18 +4232,20 @@ function handoffStep(event, previous, id) {
   return el('li', { class: 'st-row' }, marker('dot'), el('div', { class: 'ho' }, control, text));
 }
 
-function providerError(event) {
+function providerError(event, attempt) {
   return el('li', { class: 'st-row' }, marker('err', '✕'),
-    el('div', { class: 'ln break' }, el('strong', { class: 'risk-text' }, 'Provider error'), ' ', event.message));
+    el('div', { class: 'ln break' }, el('strong', { class: 'risk-text' }, 'Provider error'), ' ',
+      attemptReason(attempt, true, event.message)));
 }
 
-function attemptGroup(start, end) {
+function attemptGroup(start, end, attempt) {
   const index = start.attempt + 1;
   const model = end?.modelRan ?? start.model;
   const effort = end?.effortRan ?? start.effort;
   const level = !effort || effort === 'default' ? 'Default' : effort;
   const steps = el('ol', { class: 'steps', role: 'list', 'aria-label': `Steps in attempt ${index}`, hidden: true });
   const outcome = end?.outcome;
+  const reason = attemptReason(attempt, false, end?.reason);
   const heading = [start.account, model, level, routeWording[outcome]].filter(Boolean).join(', ');
   const group = el('li', {},
     el('h3', { class: 'sr-only' }, `Attempt ${index}: ${heading}`),
@@ -4010,7 +4256,7 @@ function attemptGroup(start, end) {
       el('span', { 'aria-hidden': 'true' }, trunc(level)),
       el('span', { 'aria-hidden': 'true' }, outcome && outcomeChip(outcome)),
       el('span', { class: 'row wrap' },
-        end?.reason && trunc(end.reason),
+        reason && trunc(reason),
         end?.sideEffects === 'local' && chip('Edited files', 'nodot'),
         end?.sideEffects === 'uncertain' && chip('Unknown effects', 'warn nodot'),
         end?.alarm && chip('Alarm', 'risk nodot'),
@@ -4034,11 +4280,16 @@ function autoOrderCallout({ group, order, reason }) {
       el('div', { class: 'why break' }, `Group ${group}`, detail && ' · ' + detail)));
 }
 
-function timelineResult(event) {
+function timelineResult(event, run) {
   const tone = event.outcome === 'ok' ? 'ok' : event.outcome === 'failed' ? 'err' : 'warn';
+  const result = event.outcome !== 'ok' && event.result ? event.result.split('\n').map(line => {
+    const attempt = run.attempts.find(item => item.claudeRefusalKind &&
+      line.startsWith(item.provider + '/' + item.account + '/' + item.model + ' — '));
+    return attempt ? attempt.account + ' — ' + attemptReason(attempt, true) : line;
+  }).join('\n') : event.result;
   return el('div', { class: 'res' }, marker(tone, { ok: '✓', err: '✕', warn: '!' }[tone]),
     el('div', {}, el('div', { class: 'lbl' }, 'Result ', outcomeChip(event.outcome)),
-      event.result ? el('p', {}, event.result) : el('p', { class: 'muted' }, 'No final message')));
+      result ? el('p', {}, result) : el('p', { class: 'muted' }, 'No final message')));
 }
 
 function renderTimeline(run, { events, rawLog }) {
@@ -4075,6 +4326,7 @@ function renderTimeline(run, { events, rawLog }) {
   for (const [index, event] of events.entries()) {
     const id = `run-${run.run}-event-${index}`;
     const attempt = groups.get(event.attempt);
+    const refusal = refusalEventAttempt(run, event);
     let step;
     switch (event.type) {
       case 'auto_order':
@@ -4082,7 +4334,7 @@ function renderTimeline(run, { events, rawLog }) {
         break;
       case 'attempt_start': {
         const end = ends.get(event.attempt);
-        current = attemptGroup(event, { ...end, handoff: handoffs.has(event.attempt) });
+        current = attemptGroup(event, { ...end, handoff: handoffs.has(event.attempt) }, run.attempts[event.attempt]);
         groups.set(event.attempt, current);
         list.append(current.group);
         break;
@@ -4091,6 +4343,14 @@ function renderTimeline(run, { events, rawLog }) {
         current = undefined;
         break;
       case 'preflight': {
+        if (refusal?.claudeRefusalKind) {
+          const unreadable = refusal.claudeRefusalKind === 'unreadable';
+          const capped = refusal.claudeRefusalKind === 'usage_cap';
+          step = el('li', { class: 'st-row' }, marker(unreadable ? 'unk' : capped ? 'warn' : 'err', unreadable ? '?' : capped ? '!' : '✕'),
+            el('div', { class: 'ln break' }, capped ? 'Route check: capped · ' : 'Route check skipped · ',
+              attemptReason(refusal, true), event.resetAt && [' · ', resetTime(event.resetAt)], runRefusalAction(refusal, id)));
+          break;
+        }
         const headline = event.ok ? 'Route check passed' : `Route check: ${routeWording[event.outcome] ?? 'failed'}`;
         const detail = event.ok ? event.model : event.reason;
         step = el('li', { class: 'st-row' }, marker(event.ok ? 'ok' : 'warn', event.ok ? '✓' : '!'),
@@ -4099,7 +4359,9 @@ function renderTimeline(run, { events, rawLog }) {
       }
       case 'tool': step = toolStep(attempt?.provider, event, tools.get(event), id); break;
       case 'text': step = assistantStep(event.text, id); break;
-      case 'error': step = providerError(event); break;
+      case 'error':
+        if (refusal?.phase !== 'preflight' || !refusal.claudeRefusalKind) step = providerError(event, refusal);
+        break;
       case 'handoff': {
         const previous = groups.get(event.attempt - 1)?.account ?? 'previous attempt';
         if (attempt) {
@@ -4110,8 +4372,9 @@ function renderTimeline(run, { events, rawLog }) {
       }
       case 'failover': {
         const title = `${event.from} ${routeWording[event.outcome] ?? 'failed'} → switched to ${event.to}`;
+        const reason = attemptReason(refusal, true, event.reason);
         list.append(timelineCallout(title, el('div', { class: 'why break' },
-          event.reason, event.resetAt && [event.reason && ' · ', resetTime(event.resetAt)]), event.outcome === 'other'));
+          reason, event.resetAt && [reason && ' · ', resetTime(event.resetAt)]), event.outcome === 'other'));
         break;
       }
       case 'review':
@@ -4161,7 +4424,7 @@ function renderTimeline(run, { events, rawLog }) {
       multicaLink, rawControl),
     rawPanel,
     list,
-    result && timelineResult(result),
+    result && timelineResult(result, run),
   ].filter(Boolean);
 }
 
@@ -5865,7 +6128,8 @@ function analyticsRunPage() {
   const content = events?.length ? el('ol', { class: 'insight-timeline' }, events.map(event =>
     el('li', {}, insightTime(event.t, { class: 'meta muted' }),
       el('div', {}, el('b', {}, timelineTitle(event))),
-      el('p', {}, event.summary ?? event.reason ?? event.message ?? event.model ?? '')))) :
+      el('p', {}, attemptReason(refusalEventAttempt(run, event), true,
+        event.summary ?? event.reason ?? event.message ?? event.model ?? ''))))) :
     el('ol', { class: 'insight-timeline' }, run.attempts.map(attempt =>
       el('li', {}, attempt.started && insightTime(attempt.started, { class: 'meta muted' }),
         el('div', { class: 'row wrap' }, tile(attempt.provider, true, true),
@@ -5873,7 +6137,7 @@ function analyticsRunPage() {
         el('p', { class: 'mono muted' }, attempt.account + ' · ' + filterModel(attempt) + ' · ' +
           (attempt.effortRan ?? attempt.effort ?? 'Default')),
         attempt.handoff && chip('Hand-off', 'acc nodot'),
-        attempt.reason && el('p', {}, attempt.reason),
+        attemptReason(attempt, true) && el('p', {}, attemptReason(attempt, true)),
         attempt.resetAt && el('p', { class: 'muted' }, 'Resets ', insightTime(attempt.resetAt)))));
   return el('div', { class: 'insights' }, insightHead('analytics-run-heading', run.run,
     [run.class + ' · ', insightTime(run.started)], insightLink('← Back to Analytics', closeAnalyticsRun)),

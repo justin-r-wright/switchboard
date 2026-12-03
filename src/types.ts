@@ -73,9 +73,10 @@ export type Job = {
   resume?: Session;
 };
 
-export type Preflight =
+export type Preflight = (
   | { ok: true; model?: string; windows?: Window[]; binding?: import('./adapters/claude.js').ClaudeBinding }
-  | ({ ok: false; kind: Failure['outcome']; subscription?: boolean; windows?: Window[] } & Omit<Failure, 'outcome'>);
+  | ({ ok: false; kind: Failure['outcome']; subscription?: boolean; windows?: Window[] } & Omit<Failure, 'outcome'>)
+) & { claudeAccountEmail?: string };
 
 export type Window = {
   name: string;

@@ -51,6 +51,8 @@ If a job loses its worker, run `switchboard recover --json` to list unresolved r
 
 See [updating connected hosts](./docs/hosts.md#updating-connected-hosts) for the one-time migration from npm-linked or raw `dist` paths and the behavior of existing conversations.
 
+Launchers start `node` from the first absolute PATH entry outside the current checkout. The first activation after upgrading replaces launchers written by earlier builds. Run rollbacks with the current checkout's activation script.
+
 ### First run
 
 Start the local settings page (`127.0.0.1:24719` by default, or `--port N`):
