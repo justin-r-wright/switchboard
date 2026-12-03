@@ -15,6 +15,7 @@ import { analyticsHistory } from '../dist/ui/analytics.js';
 import { hosts as hostDefinitions } from '../dist/hosts.js';
 import { routeStatus, saveConfig, validateConfig } from '../dist/index.js';
 import { claudeAllowance } from '../dist/adapters/claude.js';
+import { runClass } from '../dist/router.js';
 import { appendRun, readRuns, recordCap, statePath } from '../dist/state.js';
 import { openTimeline, publishProviderLog, readTimeline, retention } from '../dist/timeline.js';
 
@@ -655,6 +656,7 @@ function loadUi({ fetch, timers, globals } = {}) {
   }
   FakeNode.prototype = {
     get id() { return this.attrs.id; },
+    set id(value) { this.setAttribute('id', value); },
     get isConnected() {
       for (let node = this; node; node = node.parent) {
         if (node === body || (node.attrs.id && nodes.get(node.attrs.id) === node)) return true;
@@ -789,6 +791,209 @@ function loadUi({ fetch, timers, globals } = {}) {
 const nodeText = node => typeof node === 'string' ? node
   : node?.textContent ?? (node?.children ? node.children.map(nodeText).join(' ').replace(/\s+/g, ' ').trim() : '');
 
+test('Runs maps Claude refusal kinds to user-facing messages and preserves older reasons', () => {
+  const { evaluate } = loadUi();
+  const expected = {
+    overage_on: ['Usage credits on', 'Usage credits are on. Turn them off to use this account.'],
+    spend_on: ['Usage credits on', 'Usage credits can still be charged. Turn them off to use this account.'],
+    unreadable: ['Can’t confirm', 'Couldn’t confirm usage credits are off. Nothing to change; rechecks next run.'],
+    signed_out: ['Not signed in', 'Not signed in. Sign in from Terminal to use this account.'],
+    identity_mismatch: ['Sign in again', 'Sign-in doesn’t match this account’s subscription. Sign in again.'],
+    usage_cap: ['Capped', 'This Claude account has reached its usage limit.'],
+    route_policy: ['Route blocked', 'Switchboard blocked this Claude route.'],
+  };
+  for (const [kind, [short, long]] of Object.entries(expected)) {
+    const attempt = JSON.stringify({ claudeRefusalKind: kind, reason: 'Check Claude usage settings' });
+    assert.equal(evaluate(`attemptReason(${attempt})`), short);
+    assert.equal(evaluate(`attemptReason(${attempt}, true)`), long);
+  }
+  assert.equal(evaluate('attemptReason({ reason: "old reason" }, true)'), 'old reason');
+  assert.equal(evaluate('attemptReason({ claudeRefusalKind: "future_kind", reason: "raw reason" })'), 'Route blocked');
+});
+
+test('Runs displays the same recorded policy reason with or without a timeline', () => {
+  const settings = { source: 'shared_account', key: 'hooks', path: '~/.claude/settings.json' };
+  const shared = 'Switchboard read the account’s hooks entry in ~/.claude/settings.json as a project setting.';
+  const generic = 'Route blocked · Switchboard blocked this Claude route.';
+  const cases = [
+    ['route_policy', settings, shared],
+    ['route_policy', { source: 'project', key: 'mcpServers', path: '.claude/settings.local.json' },
+      'Switchboard skipped this account because the project defines mcpServers in .claude/settings.local.json.'],
+    ['route_policy', { ...settings, source: 'project' },
+      'Switchboard skipped this account because the project defines hooks in ~/.claude/settings.json.'],
+    ['route_policy', { source: 'project', key: 'unrecognizedKey', path: '/private/fixture/settings.json' },
+      'A project setting blocked this account.'],
+    ['route_policy', { ...settings, path: '/private/fixture/settings.json' }, generic],
+    ['unknown_kind', settings, generic],
+    [undefined, undefined, generic],
+  ];
+  for (const [kind, detail, expected] of cases) {
+    const cap = { provider: 'claude', account: 'capped-fixture', model: 'haiku', outcome: 'cap', claudeRefusalKind: 'usage_cap' };
+    const skipped = { provider: 'claude', account: 'blocked-fixture', model: 'haiku', outcome: 'skipped',
+      phase: 'preflight', reason: 'Legacy hooks and MCP string with /private/fixture/private-command',
+      claudeRefusalKind: kind, claudeSettingsRefusal: detail };
+    const success = { provider: 'codex', account: 'winner-fixture', model: 'gpt-6.2-sol', effort: 'high', outcome: 'ok' };
+    const run = { run: 'r_fixture', outcome: 'ok', class: 'coding', attempts: [cap, skipped, success] };
+    const events = run.attempts.flatMap((attempt, index) => [
+      { type: 'attempt_start', attempt: index, ...attempt },
+      { type: 'preflight', attempt: index, ok: index === 2, ...attempt },
+      { type: 'attempt_end', attempt: index, ...attempt },
+    ]);
+    const { evaluate } = loadUi({ globals: { extra: { run, events } } });
+    evaluate('draft = { accounts: [] }');
+    const normalize = text => text.replace(/\s+\.(?=\s|$)/g, '.').replace(/\s+/g, ' ').trim();
+    for (const [tree, groups] of [
+      [evaluate('renderTimeline(run, { events })'), nodes => nodes.find(node => node.className === 'tlist').children],
+      [evaluate('missingTimeline(run)'), nodes => nodes.find(node => node.getAttribute('role') === 'table').children.slice(1)],
+    ]) {
+      const attempts = groups(tree);
+      assert.equal(attempts.length, 3);
+      assert.match(nodeText(attempts[0]), /capped-fixture.*This Claude account has reached its usage limit/);
+      assert.ok(normalize(nodeText(attempts[1])).includes(expected), nodeText(attempts[1]));
+      assert.match(nodeText(attempts[2]), /winner-fixture/);
+      assert.doesNotMatch(attempts.map(nodeText).join(' '), /private-command|unrecognizedKey|private\/fixture/);
+    }
+  }
+});
+
+test('Runs attributes a successful result only to its recorded winning attempt', () => {
+  const { evaluate } = loadUi();
+  function row(outcome, attempt) {
+    const run = { run: 'r_result', class: 'coding', outcome, started: '2026-01-01T00:00:00Z',
+      ended: '2026-01-01T00:01:00Z', attempts: [attempt] };
+    return nodeText(evaluate(`runRow(${JSON.stringify(run)})`));
+  }
+  const attempt = { outcome: 'ok', account: 'fixture', model: 'fixture-model', effort: 'low' };
+  for (const [provider, name] of [['codex', 'Codex'], ['claude', 'Claude Code'], ['opencode-go', 'OpenCode Go']]) {
+    assert.match(row('ok', { ...attempt, provider }), new RegExp(`Completed on ${name}.*fixture-model`));
+  }
+  assert.doesNotMatch(row('ok', attempt), /Completed on/);
+  assert.doesNotMatch(row('ok', { ...attempt, outcome: 'skipped', provider: 'claude' }), /Completed on/);
+  assert.match(row('failed', { ...attempt, provider: 'codex' }), /failed.*No route completed/);
+  assert.match(row('review', { ...attempt, provider: 'codex' }), /review.*Stopped for review/);
+});
+
+test('Accounts renders the generic blocked message for an unrecognized Claude run refusal', async () => {
+  const id = 'claude-fixture';
+  const { evaluate, byId } = loadUi({
+    timers: { setTimeout: () => 0 },
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({ revision: 'fixture', accounts: [{
+        id, lastAt: 2000, runRefusal: { kind: 'future_kind', skipped: 1, firstAt: 1000, lastAt: 2000 },
+      }] }),
+    }),
+  });
+  evaluate(`
+    saved = { version: 1, accounts: [{ id: '${id}', provider: 'claude', home: 'fixture' }], classes: [] };
+    draft = structuredClone(saved);
+    revision = 'fixture';
+    session = 'fixture-session';
+    pane = 'accounts';
+  `);
+
+  await evaluate('readClaudeRunChecks()');
+  assert.equal(nodeText(byId('account-status-' + id)), 'Blocked');
+  assert.equal(nodeText(byId('account-reason-' + id)), 'Route blocked');
+  assert.match(nodeText(byId('account-card-' + id)), /Switchboard blocked this Claude route\./);
+});
+
+test('Check again keeps a run refusal until the next passing run refreshes the Accounts card', async () => {
+  const id = 'claude-fixture';
+  const revision = 'fixture';
+  const runRefusal = {
+    kind: 'unreadable', skipped: 2, firstAt: 1000, lastAt: 2000, diagnostic: '{"latest_run":true}',
+  };
+  let checks = [{ id, lastAt: 2000, runRefusal }];
+  let doctor = { id, usable: false, checkedAt: 4000, startedAt: 3000, windows: [],
+    claudeRefusalKind: 'unreadable', claudeUsageDiagnostic: '{"doctor_only":true}', reason: 'Check Claude usage settings' };
+  const { evaluate, byId } = loadUi({
+    timers: { setTimeout: () => 0 },
+    fetch: async endpoint => {
+      const payloads = {
+        '/api/claude-refusals': { revision, accounts: checks },
+        '/api/account-check': { revision, accounts: [doctor] },
+        '/api/route-status': { routes: [], capabilities: [] },
+      };
+      assert.ok(payloads[endpoint], endpoint);
+      return { ok: true, json: async () => payloads[endpoint] };
+    },
+  });
+  evaluate(`
+    saved = { version: 1, accounts: [{ id: '${id}', provider: 'claude', home: 'fixture' }], classes: [] };
+    draft = structuredClone(saved);
+    revision = '${revision}';
+    session = 'fixture-session';
+    pane = 'accounts';
+  `);
+  const card = () => nodeText(byId('account-card-' + id));
+  await evaluate('readClaudeRunChecks()');
+  assert.match(card(), /You don’t need to change anything/);
+  assert.equal(byId('account-refusal-count').hidden, true);
+
+  await evaluate('checkAccounts(draft.accounts[0])');
+  assert.match(card(), /last checked/);
+  assert.match(card(), /"latest_run": true/);
+  assert.doesNotMatch(card(), /doctor_only|Check Claude usage settings/);
+  assert.match(byId('announcer').textContent, /Couldn’t confirm usage credits are off. Nothing to change./);
+
+  checks = [{ id, lastAt: 5000, runRefusal: { ...runRefusal, kind: 'overage_on', lastAt: 5000 } }];
+  await evaluate('readClaudeRunChecks()');
+  const resetAt = '2026-12-03T18:00:00Z';
+  doctor = { id, usable: false, checkedAt: 7000, startedAt: 6000, windows: [], overageGuard: 'ok',
+    claudeRefusalKind: 'usage_cap', failedResetAt: resetAt };
+  await evaluate('checkAccounts(draft.accounts[0])');
+  assert.match(card(), /Usage credits are on/);
+  assert.match(card(), /✕ Usage credits on/);
+  assert.match(card(), /last checked/);
+  const capResult = 'Capped · resets ' + evaluate(`nowLabel('${resetAt}')`);
+  assert.ok(card().includes(capResult));
+  assert.equal(nodeText(byId('account-status-' + id)), 'Usage credits on');
+  assert.equal(byId('account-refusal-count').textContent, 1);
+  assert.equal(byId('announcer').textContent, id + ' · Usage credits are on · ' + capResult);
+
+  doctor = { id, usable: false, checkedAt: 9000, startedAt: 8000, windows: [], overageGuard: 'blocked',
+    claudeRefusalKind: 'route_policy', reason: 'Raw policy refusal' };
+  await evaluate('checkAccounts(draft.accounts[0])');
+  assert.match(card(), /Usage credits are on/);
+  assert.match(card(), /✕ Usage credits on/);
+  assert.match(card(), /Open Usage settings/);
+  assert.ok(card().includes('last checked ' + evaluate('nowLabel(9000)')));
+  assert.match(card(), /Route blocked/);
+  assert.doesNotMatch(card(), /Capped|Raw policy refusal/);
+  assert.equal(nodeText(byId('account-status-' + id)), 'Usage credits on');
+  assert.equal(byId('account-refusal-count').textContent, 1);
+  assert.equal(byId('announcer').textContent, id + ' · Usage credits are on · Route blocked');
+
+  doctor = { id, usable: true, checkedAt: 11000, startedAt: 10000, windows: [], overageGuard: 'ok' };
+  await evaluate('checkAccounts(draft.accounts[0])');
+  assert.match(card(), /Usage credits are on/);
+  assert.match(card(), /✓ Check passed .* · next run confirms/);
+  assert.doesNotMatch(card(), /Capped|Route blocked/);
+  assert.equal(byId('account-refusal-count').textContent, 1);
+  assert.equal(byId('announcer').textContent, id + ' · Check passed. The next run confirms.');
+
+  const details = { source: 'shared_account', key: 'hooks', path: '~/.claude/settings.json',
+    context: { host: 'openbot', agentName: 'Fixture Agent', className: 'operator' } };
+  checks = [{ id, lastAt: 12000, runRefusal: { ...runRefusal, kind: 'route_policy', settings: details, lastAt: 12000 } }];
+  await evaluate('readClaudeRunChecks()');
+  assert.match(card(), /Account hooks read as project hooks.*~\/.claude\/settings.json.*Keep your Claude hooks/);
+  assert.match(card(), /let queued turns finish.*Quit and reopen OpenBot.*Start a new Fixture Agent turn with Switchboard\/operator/);
+
+  doctor = { ...doctor, startedAt: 13000, checkedAt: 14000 };
+  await evaluate('checkAccounts(draft.accounts[0])');
+  assert.match(card(), /Account hooks read as project hooks/);
+  assert.match(card(), /✓ Check passed .* · next run confirms/);
+  assert.equal(nodeText(byId('account-status-' + id)), 'Blocked');
+  assert.equal(byId('announcer').textContent, id + ' · Check passed. The next run confirms.');
+
+  checks = [{ id, lastAt: 15000 }];
+  await evaluate('readClaudeRunChecks()');
+  assert.match(card(), /✓ Usage credits off/);
+  assert.doesNotMatch(card(), /Usage credits are on|Account hooks read as project hooks|next run confirms/);
+  assert.equal(byId('account-refusal-count').hidden, true);
+});
+
 test('provider usage recovery', async t => {
   const root = isolate(t);
   const ids = ['work-alpha', 'work-beta'];
@@ -897,6 +1102,23 @@ test('provider usage recovery', async t => {
   assert.deepEqual(sibling, failedAgain);
   assert.equal(readFileSync(join(accounts[1].home, 'usage-reads'), 'utf8'), betaReads);
 
+  state(1, 'no-allowance');
+  now += 60_000;
+  activate(control(1, 'Check again'));
+  const [, missing] = await lastRead();
+  assert.equal(missing.recovery, 'unknown');
+  assert.equal(missing.updatedAt, undefined);
+  assert.deepEqual(missing.windows, []);
+  assert.match(nodeText(card(1)), /Allowance unavailable.*No successful read/);
+  assert.doesNotMatch(nodeText(card(1)), /Not signed in|Extra Usage/);
+  const { accounts: [unavailable] } = await (await api('account-check', 'POST', true, {
+    account: ids[1], revision: snapshot.revision,
+  })).json();
+  assert.equal(unavailable.reason, 'Claude Code returned no subscription usage data');
+  assert.equal(unavailable.subscription, true);
+  assert.equal(unavailable.usable, false);
+  assert.equal(unavailable.overageGuard, 'unknown');
+
   state(1, 'unknown');
   now += 60_000;
   activate(control(1, 'Check again'));
@@ -956,13 +1178,14 @@ const usageFixtureTime = Date.parse('2026-07-21T20:00:00Z');
 const usageFixtures = [
   { id: 'claude-a', provider: 'claude', windows: [
     { name: 'five_hour', remainingPercent: 65, resetAt: '2026-07-21T23:00:00Z' },
-    { name: 'seven_day', remainingPercent: 28 }, { name: 'seven_day_opus', remainingPercent: 50 },
+    { name: 'seven_day', remainingPercent: 28 },
+    { name: 'seven_day_opus', remainingPercent: 50, appliesTo: { family: 'opus' } },
   ] },
   { id: 'claude-b', provider: 'claude', windows: [{ name: 'seven_day', remainingPercent: 60 }] },
   { id: 'codex-a', provider: 'codex', windows: [{ name: 'codex primary', remainingPercent: 95 }] },
   { id: 'agy-a', provider: 'agy', poolCapped: true, windows: [
-    { name: 'Claude and GPT models quota', remainingPercent: 0 },
-    { name: 'Gemini models quota', remainingPercent: 100 },
+    { name: 'Claude and GPT models quota', remainingPercent: 0, appliesTo: { pool: 'Claude and GPT models' } },
+    { name: 'Gemini models quota', remainingPercent: 100, appliesTo: { pool: 'Gemini models' } },
   ] },
   { id: 'go-a', provider: 'opencode-go', windows: [
     { name: 'five_hour', remainingPercent: 70 },
@@ -971,7 +1194,7 @@ const usageFixtures = [
   ] },
 ];
 
-function usageDialUi(t, fixtures = usageFixtures) {
+function usageDialUi(t, fixtures = usageFixtures, groups = []) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: usageFixtureTime });
   const calls = [];
   const accounts = fixtures.map(({ id, provider }) => ({ id, provider, home: '~/' + id }));
@@ -980,11 +1203,12 @@ function usageDialUi(t, fixtures = usageFixtures) {
   })) });
   const ui = loadUi({
     timers: { setInterval },
+    globals: { extra: { matchMedia: () => ({ matches: false }) } },
     fetch: async (url, { method }) => {
       let payload;
       let status = 200;
       switch (url) {
-        case '/api/config': payload = { revision: 'r1', config: { accounts, classes: [] } }; break;
+        case '/api/config': payload = { revision: 'r1', config: { accounts, classes: [], groups } }; break;
         case '/api/doctor': payload = { revision: 'r1', accounts: [] }; break;
         case '/api/runs':
         case '/api/templates': payload = []; break;
@@ -1024,19 +1248,114 @@ function usageDialUi(t, fixtures = usageFixtures) {
   };
 }
 
+test('group members and the dial prioritize all-models windows without changing Auto order or its reset', async t => {
+  const shortReset = '2026-07-21T23:00:00Z';
+  const weeklyReset = '2026-07-23T19:00:00Z';
+  const familyReset = '2026-07-25T19:00:00Z';
+  const window = (name, remainingPercent, resetAt, appliesTo) => ({ name, remainingPercent, resetAt, appliesTo });
+  const fable = (percent, resetAt) => window('seven_day_fable', percent, resetAt, { family: 'fable' });
+  const fixtures = [
+    { id: 'weekly-only', windows: [fable(92, familyReset), window('seven_day', 94, weeklyReset)] },
+    { id: 'both-windows', windows: [window('seven_day', 56, weeklyReset), fable(85, weeklyReset),
+      window('five_hour', 84, shortReset)] },
+    { id: 'partly-capped', poolCapped: true, windows: [window('five_hour', 90, shortReset), fable(0, familyReset)] },
+    { id: 'scope-only', windows: [window('seven_day_opus', 34, familyReset, { family: 'opus' }), fable(0, familyReset)] },
+  ].map(fixture => ({ provider: 'claude', ...fixture }));
+  const ui = usageDialUi(t, fixtures, [{ name: 'fixture', mode: 'auto', accounts: fixtures.map(({ id }) => id) }]);
+  await ui.start();
+  ui.byId('group-select-0').dispatch('click');
+
+  const members = ui.byId('group-accounts');
+  const [first, second, third, fourth] = members.children;
+  assert.match(nodeText(first), /both-windows.*Auto pick/);
+  assert.match(nodeText(second), /weekly-only/);
+  assert.match(nodeText(third), /partly-capped/);
+  assert.match(nodeText(fourth), /scope-only/);
+  const assertMeter = (member, account, label, percent, reset) => {
+    const [meter] = findNodes(member, node => hasClass(node, 'meter'));
+    const [heading, bar, time] = meter.children;
+    assert.match(nodeText(heading), new RegExp(`^${label}.*${percent}% left$`));
+    assert.equal(bar.getAttribute('value'), String(percent));
+    assert.match(bar.getAttribute('aria-label'), new RegExp(`^${account} ${label}`));
+    assert.equal(time.getAttribute('title'), reset);
+    return meter;
+  };
+  const both = assertMeter(first, 'both-windows', '5-hour', 84, 'Tue, Jul 21, 2026, 4:00 PM PDT');
+  const bothDetails = findNodes(both, node => hasClass(node, 'group-window-details'));
+  assert.deepEqual(bothDetails.map(nodeText), ['7-day 56%', 'Fable 85%']);
+  const weekly = assertMeter(second, 'weekly-only', '7-day', 94, 'Thu, Jul 23, 2026, 12:00 PM PDT');
+  assert.match(nodeText(weekly), /Fable 92%/);
+  const partly = assertMeter(third, 'partly-capped', '5-hour', 90, 'Tue, Jul 21, 2026, 4:00 PM PDT');
+  assert.match(nodeText(partly), /Fable 0%.*Capped/);
+  assert.match(nodeText(assertMeter(fourth, 'scope-only', 'Fable', 0, 'Sat, Jul 25, 2026, 12:00 PM PDT')), /Capped/);
+
+  const [banner] = findNodes(ui.byId('panel'), node => hasClass(node, 'pick'));
+  assert.match(nodeText(banner), /both-windows first.*resets soonest.*Thu 12:00 PM PDT.*84% left/);
+  const dialLabel = ui.dial.getAttribute('aria-label');
+  assert.match(dialLabel, /weekly-only 94% left.*both-windows 84% left.*partly-capped 90% left.*Fable.*capped/i);
+  assert.match(dialLabel, /scope-only Fable 0% left.*capped/i);
+  assert.deepEqual(ui.rings().map(ring => ring.getAttribute('stroke-dasharray')).filter(Boolean), ['94 100', '84 100', '90 100']);
+  assert.equal(ui.dial.classList.contains('scoped-cap'), true);
+  assert.match(nodeText(ui.body), /partly-capped.*7-day Fable · Capped 0%/);
+});
+
+test('a secondary all-models cap marks the card and dial capped even with 5-hour quota', async t => {
+  const fixtures = [
+    { id: 'weekly-capped', provider: 'claude', windows: [
+      { name: 'five_hour', remainingPercent: 40, resetAt: '2026-07-21T23:00:00Z' },
+      { name: 'seven_day', remainingPercent: 0, resetAt: '2026-07-23T19:00:00Z' },
+    ] },
+    { id: 'available', provider: 'claude', windows: [{ name: 'five_hour', remainingPercent: 50 }] },
+  ];
+  const ui = usageDialUi(t, fixtures, [{ name: 'fixture', accounts: fixtures.map(({ id }) => id) }]);
+  await ui.start();
+  ui.byId('group-select-0').dispatch('click');
+
+  const card = ui.byId('member-0-row');
+  const [name] = findNodes(card, node => hasClass(node, 'who'));
+  assert.match(nodeText(name), /weekly-capped Capped · Thu 12:00 PM PDT/);
+  assert.equal(hasClass(card, 'next'), false);
+  assert.equal(hasClass(ui.byId('member-1-row'), 'next'), true);
+  const [meter] = findNodes(card, node => hasClass(node, 'meter'));
+  assert.match(nodeText(meter), /5-hour 40% left.*7-day 0% · Capped/);
+  const [, bar] = meter.children;
+  assert.equal(bar.getAttribute('value'), '40');
+  assert.equal(hasClass(bar, 'cached'), true);
+  assert.equal(bar.getAttribute('aria-label'), 'weekly-capped 5-hour remaining');
+  assert.match(ui.dial.getAttribute('aria-label'), /weekly-capped capped, available 50% left/);
+  assert.deepEqual(ui.rings().map(ring => ring.getAttribute('class')), ['trk', 'cap', 'trk', 'arc']);
+  assert.match(nodeText(ui.body), /weekly-capped Capped 5-hour 40%.*7-day 0%/);
+});
+
+test('usage dial prefers Weekly to other windows and names a model-only limit', async t => {
+  const ui = usageDialUi(t, [
+    { id: 'weekly', provider: 'opencode-go', windows: [
+      { name: 'monthly', remainingPercent: 20 }, { name: 'weekly', remainingPercent: 70 },
+    ] },
+    { id: 'monthly', provider: 'opencode-go', windows: [{ name: 'monthly', remainingPercent: 40 }] },
+    { id: 'model', provider: 'codex', windows: [
+      { name: 'unavailable', appliesTo: { model: 'unknown' } },
+      { name: 'example primary', remainingPercent: 81, appliesTo: { model: 'example' } },
+      { name: 'example secondary', remainingPercent: 55, appliesTo: { model: 'example' } },
+    ] },
+  ]);
+  await ui.start();
+  assert.equal(ui.dial.getAttribute('aria-label'), 'Usage: weekly 70% left, monthly 40% left, model example 55% left');
+});
+
 test('usage dial shares the initial GET across the header and Usage view and draws the demo rings', async t => {
   const ui = usageDialUi(t);
   await ui.start();
   assert.deepEqual(ui.calls, ['GET']);
   assert.equal(ui.dial.getAttribute('aria-label'),
-    'Usage: claude-a 28% left, claude-b 60% left, codex-a 95% left, agy-a pool capped, go-a 45% left');
+    'Usage: claude-a 65% left, claude-b 60% left, codex-a 95% left, agy-a Claude and GPT models 0% left (capped), go-a 70% left');
   assert.equal(ui.byId('usage-more').textContent, '+1');
   assert.deepEqual(ui.rings().map(ring => [ring.attrs.class, ring.attrs.r, ring.attrs['stroke-dasharray']]), [
-    ['trk', '15', undefined], ['arc', '15', '28 100'], ['trk', '11.5', undefined], ['arc', '11.5', '60 100'],
-    ['trk', '8', undefined], ['cap', '8', undefined], ['trk', '4.5', undefined], ['arc', '4.5', '45 100'],
+    ['trk', '15', undefined], ['arc', '15', '65 100'], ['trk', '11.5', undefined], ['arc', '11.5', '60 100'],
+    ['trk', '8', undefined], ['cap', '8', undefined], ['trk', '4.5', undefined], ['arc', '4.5', '70 100'],
   ]);
   assert.match(nodeText(ui.body), /claude-a 5-hour 65% Resets 4:00 PM PDT 7-day 28% Reset time unknown 7-day Opus 50%/);
-  assert.match(nodeText(ui.body), /agy-a Pool capped Claude and GPT models quota 0% .*Gemini models quota 100%/);
+  assert.match(nodeText(ui.body), /agy-a Pool capped Claude and GPT models quota · Capped 0% .*Gemini models quota 100%/);
   assert.match(nodeText(ui.body), /go-a 5-hour 70% .*Weekly 45% .*Monthly 85%/);
   ui.dial.dispatch('click');
   assert.equal(ui.dial.getAttribute('aria-pressed'), 'true');
@@ -1111,7 +1430,7 @@ test('usage Refresh coalesces clicks, retains the oldest values on failure, and 
   await ui.advance(0);
   assert.deepEqual(ui.calls, ['GET', 'POST']);
   assert.equal(ui.dial.classList.contains('failed'), true);
-  assert.equal(ui.rings()[1].attrs['stroke-dasharray'], '28 100');
+  assert.equal(ui.rings()[1].attrs['stroke-dasharray'], '65 100');
   assert.equal(ui.age.textContent, "Couldn't refresh · Updated 18 min ago");
   ui.dial.dispatch('click');
   ui.response(() => ({ revision: 'r1', accounts: usageFixtures.map(({ windows, ...account }) => ({
@@ -1150,8 +1469,8 @@ test('usage dial handles first read, unknown windows, and overflow in saved acco
   resolve({ revision: 'r1', accounts: fixtures });
   await reading;
   assert.equal(ui.byId('usage-more').textContent, '+3');
-  assert.deepEqual(ui.rings().map(ring => ring.attrs['stroke-dasharray']).filter(Boolean), ['28 100', '45 100', '20 100']);
-  assert.match(ui.dial.getAttribute('aria-label'), /codex-a 95% left.*agy-a pool capped.*go-a 45% left.*claude-c couldn't read/);
+  assert.deepEqual(ui.rings().map(ring => ring.attrs['stroke-dasharray']).filter(Boolean), ['65 100', '60 100', '20 100']);
+  assert.match(ui.dial.getAttribute('aria-label'), /codex-a 95% left.*agy-a Claude and GPT models 0% left \(capped\).*go-a 70% left.*claude-c couldn't read/);
   assert.match(nodeText(ui.body), /Secondary Unknown Reset time unknown claude-c Couldn't read usage/);
 });
 
@@ -2345,6 +2664,145 @@ async function recoveryServer(t, accounts) {
   return { root, requestApi, revision };
 }
 
+test('loopback Claude refusal state tracks run preflights independently from doctor', async t => {
+  const account = { id: 'billing', provider: 'claude', home: '~/usage-demo',
+    bin: fileURLToPath(new URL('./fake-cli/claude', import.meta.url)) };
+  const { root, requestApi } = await recoveryServer(t, [account]);
+  const home = join(root, 'home', 'usage-demo');
+  mkdirSync(home, { recursive: true });
+  const setting = join(home, 'usage-recovery');
+  writeFileSync(setting, 'unverified');
+  saveConfig({ version: 1, accounts: [account], classes: [
+    { name: 'coding', routes: [{ account: account.id, model: 'haiku', effort: 'low' }] },
+  ] });
+  const read = async () => (await (await requestApi('claude-refusals')).json()).accounts;
+  const run = () => runClass('coding', { platform: 'cli', cwd: root, prompt: 'Reply with ok' });
+  assert.equal((await requestApi('claude-refusals', undefined, 'invalid')).status, 401);
+  assert.deepEqual(await read(), []);
+
+  const refused = await run();
+  assert.equal(refused.log.attempts[0].claudeRefusalKind, 'unreadable');
+  const [first] = await read();
+  assert.equal(first.runRefusal.kind, 'unreadable');
+  assert.equal(first.runRefusal.skipped, 1);
+  assert.equal(first.runRefusal.diagnostic, refused.log.attempts[0].claudeUsageDiagnostic);
+  assert.doesNotMatch(JSON.stringify(first), /fixture\.invalid/);
+  writeFileSync(setting, 'paid');
+  await run();
+  const [second] = await read();
+  assert.equal(second.runRefusal.kind, 'overage_on');
+  assert.equal(second.runRefusal.firstAt, first.runRefusal.firstAt);
+  assert.equal(second.runRefusal.skipped, 2);
+  assert.match(second.runRefusal.diagnostic, /"is_enabled":true/);
+
+  writeFileSync(setting, '88');
+  const { revision } = await (await requestApi('config')).json();
+  const { accounts } = await (await requestApi('account-check', { account: account.id, revision })).json();
+  assert.equal(accounts[0].usable, true);
+  assert.deepEqual(await read(), [second]);
+
+  assert.equal((await run()).log.attempts[0].outcome, 'ok');
+  const [cleared] = await read();
+  assert.equal(cleared.runRefusal, undefined);
+  assert.ok(cleared.lastAt >= second.lastAt);
+});
+
+test('loopback Accounts and Runs retain safe project setting evidence from the affected attempt', async t => {
+  const account = { id: 'project-fixture', provider: 'claude', home: '~/account',
+    bin: fileURLToPath(new URL('./fake-cli/claude', import.meta.url)) };
+  const { root, requestApi } = await recoveryServer(t, [account]);
+  const work = join(root, 'workspace');
+  const home = join(root, 'home');
+  mkdirSync(join(home, 'account'), { recursive: true });
+  mkdirSync(join(work, '.claude'), { recursive: true });
+  mkdirSync(join(home, '.claude'));
+  saveConfig({ version: 1, accounts: [account], classes: [
+    { name: 'coding', routes: [{ account: account.id, model: 'haiku', effort: 'low' }] },
+  ] });
+  writeFileSync(join(work, '.claude', 'settings.local.json'), '{"mcpServers":{"private-fixture-command":{}}}');
+  writeFileSync(join(home, '.claude', 'settings.json'), '{"hooks":{}}');
+  const run = cwd => runClass('coding', { platform: 'cli', cwd, prompt: 'Reply with ok' });
+  const accountState = async () => (await (await requestApi('claude-refusals')).json()).accounts[0]?.runRefusal;
+  const history = async id => (await (await requestApi('runs')).json()).find(row => row.run === id).attempts[0];
+
+  const project = (await run(work)).log;
+  const projectEvidence = { source: 'project', key: 'mcpServers', path: '.claude/settings.local.json' };
+  assert.deepEqual((await accountState()).settings, projectEvidence);
+  assert.deepEqual((await history(project.run)).claudeSettingsRefusal, projectEvidence);
+  assert.doesNotMatch(JSON.stringify(await history(project.run)), /private-fixture-command/);
+  const homeProject = (await run(home)).log;
+  assert.deepEqual((await history(homeProject.run)).claudeSettingsRefusal,
+    { source: 'project', key: 'hooks', path: '.claude/settings.json' });
+
+  const { revision } = await (await requestApi('config')).json();
+  const { accounts } = await (await requestApi('account-check', { account: account.id, revision })).json();
+  assert.equal(accounts[0].usable, true);
+  assert.equal((await accountState()).settings.key, 'hooks');
+  rmSync(join(work, '.claude', 'settings.local.json'));
+  assert.equal((await run(work)).log.outcome, 'ok');
+  assert.equal(await accountState(), undefined);
+  assert.deepEqual((await history(project.run)).claudeSettingsRefusal, projectEvidence);
+});
+
+test('Claude account cards show two sign-in steps for matching launchers and fall back to the saved directory', async t => {
+  const profiles = [
+    ['primary', 'studio-signed-out'],
+    ['secondary', 'lab-signed-out'],
+    ['claude-lab-signed-out', 'missing-signed-out'],
+    ['different', 'different-signed-out'],
+  ];
+  const { root, requestApi } = await recoveryServer(t, profiles.map(([id, profile]) => ({
+    id, provider: 'claude', home: join('~', '.claude-' + profile),
+  })));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  process.env.PATH = [bin, process.env.PATH].join(delimiter);
+  for (const [name, target] of [
+    ['studio-signed-out', 'studio-signed-out'],
+    ['lab-signed-out', 'lab-signed-out'],
+    ['different-signed-out', 'studio-signed-out'],
+  ]) {
+    writeFileSync(join(bin, `claude-${name}`),
+      `#!/bin/sh\nCLAUDE_CONFIG_DIR="$HOME/.claude-${target}" exec claude "$@"\n`, { mode: 0o700 });
+  }
+
+  const { config } = await (await requestApi('config')).json();
+  const report = await (await requestApi('doctor')).json();
+  const { accounts } = report;
+  assert.deepEqual(accounts.map(({ signIn }) => signIn.command), [
+    'claude-studio-signed-out',
+    'claude-lab-signed-out',
+    'CLAUDE_CONFIG_DIR="$HOME/.claude-missing-signed-out" claude',
+    'CLAUDE_CONFIG_DIR="$HOME/.claude-different-signed-out" claude',
+  ]);
+  const { evaluate } = loadUi({ globals: { extra: { config, report } } });
+  evaluate('saved = config; draft = structuredClone(config); doctorReport = report');
+  const text = node => typeof node === 'string' ? node : node.children.map(text).join('');
+  for (const [index, { id, signIn }] of accounts.entries()) {
+    const card = evaluate(`accountCard(draft.accounts[${index}], ${index})`);
+    const recovery = card.children.find(node => node?.className === 'account-recovery');
+    assert.ok(recovery, 'the signed-out account shows recovery instructions');
+    const steps = recovery.children.find(node => node?.className === 'refusal-steps');
+    if (index < 2) {
+      assert.ok(steps, 'recognized launchers show an ordered list');
+      assert.equal(steps.tag, 'ol');
+      assert.deepEqual(steps.children.map(step => text(step.children[0])), [
+        `Open Terminal and run ${signIn.command}.`,
+        'Enter /login and choose that subscription, then click Check again.',
+      ]);
+      assert.doesNotMatch(text(recovery), /CLAUDE_CONFIG_DIR|\/status|auth status/);
+    } else {
+      assert.equal(steps, undefined);
+      const command = recovery.children.find(node => node?.className === 'sign-in-command');
+      assert.equal(text(command.children.find(node => node?.tag === 'pre')), signIn.command);
+      assert.match(text(recovery), /In Claude, enter \/login and choose your subscription/);
+    }
+    const actions = card.children.find(node => node?.className === 'row account-actions');
+    const retry = actions.children.find(node => node.getAttribute('aria-label') === `Check again for ${id}`);
+    assert.equal(retry.getAttribute('aria-disabled'), 'false');
+  }
+});
+
 test('saved account checks return provider-specific sign-in instructions and keep setup, API-key and error states distinct', async t => {
   const accounts = [
     { id: 'claude', provider: 'claude', home: '~/.config/claude-signed-out' },
@@ -2837,6 +3295,89 @@ test('Connect apps renders ordered hosts, substitutes tokens, escapes quotes, an
   ui.byId('host-select-multica').dispatch('click');
   const undoCopyBtn = findNodes(panel, node => node.tag === 'button' && node.getAttribute('aria-label') === 'Copy undo step 1 command')[0];
   assert.ok(undoCopyBtn);
+});
+
+test('Connect apps shows host tool failures and removes the warning after recovery', async t => {
+  const optional = { name: 'posthog', cause: 'sign-in required', required: false,
+    lastFailed: '2026-11-30T19:46:00Z', run: 'r_optional' };
+  const required = { name: '<server-name>', cause: 'HTTP 403', required: true,
+    lastFailed: 'invalid', run: 'r_required' };
+  let statuses = { openbot: [optional], 'orca-chat': [{ ...optional, name: 'orca-tool' }] };
+  const ui = connectUiHarness(t, {
+    hostsResponse: () => ({
+      binaries: { switchboard: { path: '/opt/bin/switchboard', onPath: true } },
+      path: '/opt/bin',
+      classes: ['coding'],
+      hosts: hostDefinitions.map(host => ({
+        ...host, status: { state: 'not-detected', unavailableTools: statuses[host.id] },
+      })),
+    }),
+  });
+  await ui.evaluate('connect()');
+  ui.byId('connect-button').dispatch('click');
+  await ui.flush();
+
+  const panel = ui.byId('panel');
+  const rows = () => findNodes(panel, node => hasClass(node, 'htool'));
+  const badges = id => findNodes(ui.byId('host-select-' + id), node => hasClass(node, 'badge'));
+  assert.equal(rows().length, 1);
+  assert.match(nodeText(rows()[0]), /posthog.*14 min ago.*sign-in required.*Codex continued without it/);
+  const time = findNodes(rows()[0], node => node.tag === 'time')[0];
+  assert.equal(time.getAttribute('datetime'), optional.lastFailed);
+  assert.match(time.getAttribute('title'), /^Last failed .*11:46 AM PST$/);
+  assert.match(nodeText(panel), /Reconnect in OpenBot → Marketplace → Apps/);
+  assert.equal(badges('openbot')[0].getAttribute('title'), '1 tool unavailable');
+  assert.ok(hasClass(badges('openbot')[0], 'warn'));
+  assert.doesNotMatch(nodeText(panel), /Open run →|orca-tool/);
+
+  statuses.openbot = [optional, required];
+  ui.byId('refresh-hosts').dispatch('click');
+  await ui.flush();
+  assert.equal(rows().length, 2);
+  assert.match(nodeText(rows()[0]), /<server-name> Required.*Runs stop until it's fixed/);
+  assert.ok(hasClass(rows()[0], 'req'));
+  assert.equal(findNodes(rows()[0], node => node.tag === 'time').length, 0);
+  assert.equal(badges('openbot')[0].getAttribute('title'), '2 tools unavailable');
+  assert.equal(hasClass(badges('openbot')[0], 'warn'), false);
+
+  statuses.openbot = [];
+  ui.byId('refresh-hosts').dispatch('click');
+  await ui.flush();
+  assert.equal(rows().length, 0);
+  assert.equal(badges('openbot').length, 0);
+  assert.doesNotMatch(nodeText(panel), /Unavailable tools/);
+  ui.byId('host-select-orca-chat').dispatch('click');
+  assert.match(nodeText(rows()[0]), /orca-tool/);
+  assert.match(nodeText(panel), /Reconnect in Orca\s*, then start a new turn/);
+});
+
+test('Runs and Analytics render host tool failures within the recorded attempt', () => {
+  const { evaluate } = loadUi();
+  const run = { run: 'r_host_tools', class: 'coding', started: '2026-11-30T19:46:00Z',
+    attempts: Array.from({ length: 2 }, () => ({ account: 'codex', provider: 'codex', model: 'codex-model' })) };
+  for (const required of [false, true]) {
+    const start = attempt => ({ type: 'attempt_start', attempt, ...run.attempts[attempt] });
+    const events = [start(0), { type: 'attempt_end', attempt: 0, outcome: 'cap' }, start(1),
+      { type: 'host_tool_unavailable', attempt: 1, name: 'posthog', cause: 'sign-in required', required },
+      required ? { type: 'error', attempt: 1, message: 'The required server failed' }
+        : { type: 'text', attempt: 1, text: 'Finished the task' }];
+    const list = evaluate(`renderTimeline(${JSON.stringify(run)}, { events: ${JSON.stringify(events)} })`)
+      .find(node => hasClass(node, 'tlist'));
+    const steps = findNodes(list, node => hasClass(node, 'steps'));
+    assert.equal(steps[0].children.length, 0);
+    assert.equal(steps[1].children.length, 2);
+    assert.match(nodeText(steps[1].children[0]), required
+      ? /Required host tool failed posthog · sign-in required/
+      : /Continued without posthog · sign-in required/);
+    assert.ok(hasClass(steps[1].children[0].children[0], required ? 'err' : 'warn'));
+    assert.match(nodeText(steps[1].children[1]), required ? /Provider error/ : /Finished the task/);
+
+    const page = evaluate(`analyticsDetail = ${JSON.stringify({ run, events })}; analyticsRunPage()`);
+    const timeline = findNodes(page, node => hasClass(node, 'insight-timeline'))[0];
+    assert.match(nodeText(timeline.children[3]), required
+      ? /Required host tool failed · posthog sign-in required · the run stopped/
+      : /Host tool unavailable · posthog sign-in required · continued without it/);
+  }
 });
 
 test('Connect apps handles copy failure fallback, edge states, and narrow-width focus flow', async t => {

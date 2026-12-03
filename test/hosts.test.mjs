@@ -236,9 +236,36 @@ test('hostStatuses derives lastUsed and used/cant-check states from runs.jsonl',
 
   const statuses = hostStatuses();
   assert.equal(statuses.openbot.lastUsed, '2026-11-30T12:00:00.000Z');
+  assert.ok(!Object.hasOwn(statuses.openbot, 'unavailableTools'));
   assert.deepEqual(statuses.multica, { state: 'used', lastUsed: '2026-11-30T13:00:00.000Z' });
   assert.deepEqual(statuses['orca-chat'], { state: 'used', lastUsed: '2026-11-30T11:30:00.000Z' });
   assert.deepEqual(statuses['orca-scm'], { state: 'cant-check' });
+});
+
+test('hostStatuses reports unavailable MCP tools for the ACP host that forwarded them', async t => {
+  isolate(t);
+  const started = '2026-12-01T10:00:00.000Z';
+  const ended = '2026-12-01T10:00:01.000Z';
+  const name = 'posthog';
+  const cause = 'sign-in required';
+  for (const [run, host, required] of [['r_openbot', 'OpenBot', false], ['r_orca', 'Orca', true]]) {
+    await appendRun({
+      run, class: 'coding', platform: 'acp', started, ended, origin: { agentName: host },
+      outcome: required ? 'failed' : 'ok', attempts: [{
+        provider: 'codex', account: 'fixture', model: 'test', effort: null, started, ended,
+        reason: 'test fixture', outcome: required ? 'other' : 'ok',
+        hostTools: { forwarded: [name], unavailable: [{ name, cause, ...(required ? { required: true } : {}) }] },
+      }],
+    });
+  }
+  const statuses = hostStatuses();
+  assert.deepEqual(statuses.openbot.unavailableTools, [
+    { name, host: 'OpenBot', cause, required: false, lastFailed: ended, run: 'r_openbot' },
+  ]);
+  assert.deepEqual(statuses['orca-chat'].unavailableTools, [
+    { name, host: 'Orca', cause, required: true, lastFailed: ended, run: 'r_orca' },
+  ]);
+  assert.ok(!Object.hasOwn(statuses.multica, 'unavailableTools'));
 });
 
 test('GET /api/hosts requires a session token and returns binaries, path, classes, and ordered hosts', async t => {
