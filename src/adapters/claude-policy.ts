@@ -125,6 +125,10 @@ function sameIdentity(a: BigIntStats, b: BigIntStats) {
   return a.ino > 0n && a.dev === b.dev && a.ino === b.ino;
 }
 
+function fileSignature({ dev, ino, size, ctimeNs, mtimeNs }: BigIntStats) {
+  return [dev, ino, size, ctimeNs, mtimeNs].join(':');
+}
+
 function readBoundedFd(fd: number, limit: number): Buffer | undefined {
   const bytes = Buffer.alloc(limit + 1);
   let size = 0;
@@ -137,7 +141,7 @@ function readBoundedFd(fd: number, limit: number): Buffer | undefined {
   return bytes.subarray(0, size);
 }
 
-function readSettings(path: string, root: string, source: string, optional = false, userHome?: string): Settings | undefined {
+function readSettings(path: string, root: string, source: string, optional = false, userHome?: string) {
   let file = path;
   try {
     const link = lstatSync(path, { bigint: true, throwIfNoEntry: false });
@@ -168,8 +172,9 @@ function readSettings(path: string, root: string, source: string, optional = fal
           (shared ? realpathSync(path) !== file || info.uid !== initial.uid || (info.mode & 0o022n)
             : !within(root, realpathSync(path)))) throw invalidSettings(source);
       const bytes = readBoundedFd(fd, settingsLimit);
-      if (!bytes) throw invalidSettings(source);
-      return parseSettings(bytes.toString('utf8'), source);
+      const signature = fileSignature(info);
+      if (!bytes || fileSignature(fstatSync(fd, { bigint: true })) !== signature) throw invalidSettings(source);
+      return { settings: parseSettings(bytes.toString('utf8'), source), info, signature };
     } finally {
       closeSync(fd);
     }
@@ -395,7 +400,7 @@ function hostOptions(account: Account, job: Job | undefined, cwd: string) {
       const path = resolve(cwd, value);
       try {
         const root = isAbsolute(value) ? realpathSync(dirname(path)) : cwd;
-        if (isAbsolute(value) || within(root, path)) settings = readSettings(path, root, 'host');
+        if (isAbsolute(value) || within(root, path)) settings = readSettings(path, root, 'host')?.settings;
       } catch (error) {
         if (error instanceof ProviderError) throw error;
         throw cannotInspect(error, { path });
@@ -433,22 +438,34 @@ function checkManaged(home: string) {
 function localSettings(account: Account, cwd: string, workspace: boolean, userHome: string) {
   checkManaged(account.home);
   const user = readSettings(join(account.home, 'settings.json'), account.home, 'account user', true, userHome);
-  if (user) inspectSettings(user, 'account user', true);
+  if (user) inspectSettings(user.settings, 'account user', true);
   if (!workspace) return;
+  const hostHome = user && exists(userHome) ? realpathSync(userHome) : undefined;
+  let sharedHomeSignature: string | undefined;
   const roots = new Set<string>();
   for (let dir = cwd; !roots.has(dir); dir = dirname(dir)) roots.add(dir);
   for (const root of roots) {
     for (const [name, source] of [['settings.json', 'project'], ['settings.local.json', 'project-local']]) {
-      const settings = readSettings(join(root, '.claude', name), root, source, true);
-      if (settings) inspectSettings(settings, source);
+      const candidate = readSettings(join(root, '.claude', name), root, source, true);
+      if (!candidate) continue;
+      // This ancestor can be the account's shared user settings. A project source
+      // in Claude's own settings readback is still inspected as project settings.
+      if (root === hostHome && root !== cwd && source === 'project' && user &&
+          candidate.info.uid === BigInt(userInfo().uid) && !(candidate.info.mode & 0o022n) &&
+          sameIdentity(user.info, candidate.info) && user.signature === candidate.signature) {
+        sharedHomeSignature = candidate.signature;
+        continue;
+      }
+      inspectSettings(candidate.settings, source);
     }
   }
   const { mainCheckouts } = gitCheckoutRoots(account, cwd, roots);
   for (const checkout of mainCheckouts) {
     if (roots.has(checkout)) continue;
     const local = readSettings(join(checkout, '.claude', 'settings.local.json'), checkout, 'main checkout local', true);
-    if (local) inspectSettings(local, 'main checkout local');
+    if (local) inspectSettings(local.settings, 'main checkout local');
   }
+  return sharedHomeSignature;
 }
 
 function resolveBinary(account: Account, cwd?: string) {
@@ -481,8 +498,7 @@ function binaryChanged() {
 
 function fileIdentity(path: string) {
   try {
-    const { dev, ino, size, ctimeNs, mtimeNs } = statSync(path, { bigint: true });
-    return [dev, ino, size, ctimeNs, mtimeNs].join(':');
+    return fileSignature(statSync(path, { bigint: true }));
   } catch {
     throw binaryChanged();
   }
@@ -518,10 +534,16 @@ export function claudeLaunchPolicy(account: Account, job?: Job) {
     throw cannotInspect(error, { op: 'userInfo' });
   }
 
+  // The preflight binding also checks this snapshot before and during execution.
+  let sharedHomeSignature: string | null | undefined;
   function verify(cwd: string) {
     if (resolveBinary(account, job?.cwd) !== bin || fileIdentity(bin) !== signature) throw binaryChanged();
     try {
-      localSettings(selected, cwd, Boolean(job), env.HOME);
+      const current = localSettings(selected, cwd, Boolean(job), env.HOME) ?? null;
+      if (sharedHomeSignature !== undefined && current !== sharedHomeSignature) {
+        throw claudeRefusal('shared Claude home settings changed during the check. Retry the route.');
+      }
+      sharedHomeSignature = current;
       if ((exists(home) && realpathSync(home) !== home) || realpathSync(cwd) !== cwd) {
         throw claudeRefusal('the workspace or account directory changed. Check the route and retry.');
       }

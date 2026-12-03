@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -213,7 +213,13 @@ test('acp: Claude runs only after its usage check confirms paid usage is off', a
           { account: 'fallback', model: 'gpt-6.2-sol', effort: 'xhigh' },
         ],
       }]);
-      const acp = spawnAcp(env, 'operator', { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' });
+      mkdirSync(join(env.root, '.claude'));
+      const shared = join(env.root, '.claude', 'settings.json');
+      writeFileSync(shared, JSON.stringify({ hooks: {} }), { mode: 0o600 });
+      const selected = join(env.root, 'config', 'switchboard', mode);
+      mkdirSync(selected, { recursive: true });
+      symlinkSync(shared, join(selected, 'settings.json'));
+      const acp = spawnAcp(env, 'operator', { HOME: env.root, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' });
       await acp.request('initialize', { protocolVersion: 1 });
       const { result: { sessionId } } = await acp.request('session/new', { cwd: env.cwd, mcpServers: [] });
       assert.equal((await sendPrompt(acp, sessionId)).result.stopReason, 'end_turn');
