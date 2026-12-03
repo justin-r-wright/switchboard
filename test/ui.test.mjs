@@ -2744,6 +2744,40 @@ test('loopback Accounts and Runs retain safe project setting evidence from the a
   assert.deepEqual((await history(project.run)).claudeSettingsRefusal, projectEvidence);
 });
 
+test('Claude sign-in instructions use matching profile launchers and fall back to the saved directory', async t => {
+  const profiles = [
+    ['primary', 'studio-signed-out'],
+    ['secondary', 'lab-signed-out'],
+    ['claude-lab-signed-out', 'missing-signed-out'],
+    ['different', 'different-signed-out'],
+  ];
+  const { root, requestApi } = await recoveryServer(t, profiles.map(([id, profile]) => ({
+    id, provider: 'claude', home: join('~', '.claude-' + profile),
+  })));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  process.env.PATH = [bin, process.env.PATH].join(delimiter);
+  for (const [name, target] of [
+    ['studio-signed-out', 'studio-signed-out'],
+    ['lab-signed-out', 'lab-signed-out'],
+    ['different-signed-out', 'studio-signed-out'],
+  ]) {
+    writeFileSync(join(bin, `claude-${name}`),
+      `#!/bin/sh\nCLAUDE_CONFIG_DIR="$HOME/.claude-${target}" exec claude "$@"\n`, { mode: 0o700 });
+  }
+
+  const { accounts } = await (await requestApi('doctor')).json();
+  assert.deepEqual(accounts.map(({ signIn }) => signIn.command), [
+    'claude-studio-signed-out',
+    'claude-lab-signed-out',
+    'CLAUDE_CONFIG_DIR="$HOME/.claude-missing-signed-out" claude',
+    'CLAUDE_CONFIG_DIR="$HOME/.claude-different-signed-out" claude',
+  ]);
+  for (const { signIn } of accounts) {
+    assert.equal(signIn.next, 'In Claude, enter /login and choose your subscription. Keep Extra Usage off.');
+  }
+});
+
 test('saved account checks return provider-specific sign-in instructions and keep setup, API-key and error states distinct', async t => {
   const accounts = [
     { id: 'claude', provider: 'claude', home: '~/.config/claude-signed-out' },
