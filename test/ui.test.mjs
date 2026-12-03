@@ -3238,6 +3238,89 @@ test('Connect apps renders ordered hosts, substitutes tokens, escapes quotes, an
   assert.ok(undoCopyBtn);
 });
 
+test('Connect apps shows host tool failures and removes the warning after recovery', async t => {
+  const optional = { name: 'posthog', cause: 'sign-in required', required: false,
+    lastFailed: '2026-11-30T19:46:00Z', run: 'r_optional' };
+  const required = { name: '<server-name>', cause: 'HTTP 403', required: true,
+    lastFailed: 'invalid', run: 'r_required' };
+  let statuses = { openbot: [optional], 'orca-chat': [{ ...optional, name: 'orca-tool' }] };
+  const ui = connectUiHarness(t, {
+    hostsResponse: () => ({
+      binaries: { switchboard: { path: '/opt/bin/switchboard', onPath: true } },
+      path: '/opt/bin',
+      classes: ['coding'],
+      hosts: hostDefinitions.map(host => ({
+        ...host, status: { state: 'not-detected', unavailableTools: statuses[host.id] },
+      })),
+    }),
+  });
+  await ui.evaluate('connect()');
+  ui.byId('connect-button').dispatch('click');
+  await ui.flush();
+
+  const panel = ui.byId('panel');
+  const rows = () => findNodes(panel, node => hasClass(node, 'htool'));
+  const badges = id => findNodes(ui.byId('host-select-' + id), node => hasClass(node, 'badge'));
+  assert.equal(rows().length, 1);
+  assert.match(nodeText(rows()[0]), /posthog.*14 min ago.*sign-in required.*Codex continued without it/);
+  const time = findNodes(rows()[0], node => node.tag === 'time')[0];
+  assert.equal(time.getAttribute('datetime'), optional.lastFailed);
+  assert.match(time.getAttribute('title'), /^Last failed .*11:46 AM PST$/);
+  assert.match(nodeText(panel), /Reconnect in OpenBot → Marketplace → Apps/);
+  assert.equal(badges('openbot')[0].getAttribute('title'), '1 tool unavailable');
+  assert.ok(hasClass(badges('openbot')[0], 'warn'));
+  assert.doesNotMatch(nodeText(panel), /Open run →|orca-tool/);
+
+  statuses.openbot = [optional, required];
+  ui.byId('refresh-hosts').dispatch('click');
+  await ui.flush();
+  assert.equal(rows().length, 2);
+  assert.match(nodeText(rows()[0]), /<server-name> Required.*Runs stop until it's fixed/);
+  assert.ok(hasClass(rows()[0], 'req'));
+  assert.equal(findNodes(rows()[0], node => node.tag === 'time').length, 0);
+  assert.equal(badges('openbot')[0].getAttribute('title'), '2 tools unavailable');
+  assert.equal(hasClass(badges('openbot')[0], 'warn'), false);
+
+  statuses.openbot = [];
+  ui.byId('refresh-hosts').dispatch('click');
+  await ui.flush();
+  assert.equal(rows().length, 0);
+  assert.equal(badges('openbot').length, 0);
+  assert.doesNotMatch(nodeText(panel), /Unavailable tools/);
+  ui.byId('host-select-orca-chat').dispatch('click');
+  assert.match(nodeText(rows()[0]), /orca-tool/);
+  assert.match(nodeText(panel), /Reconnect in Orca\s*, then start a new turn/);
+});
+
+test('Runs and Analytics render host tool failures within the recorded attempt', () => {
+  const { evaluate } = loadUi();
+  const run = { run: 'r_host_tools', class: 'coding', started: '2026-11-30T19:46:00Z',
+    attempts: Array.from({ length: 2 }, () => ({ account: 'codex', provider: 'codex', model: 'codex-model' })) };
+  for (const required of [false, true]) {
+    const start = attempt => ({ type: 'attempt_start', attempt, ...run.attempts[attempt] });
+    const events = [start(0), { type: 'attempt_end', attempt: 0, outcome: 'cap' }, start(1),
+      { type: 'host_tool_unavailable', attempt: 1, name: 'posthog', cause: 'sign-in required', required },
+      required ? { type: 'error', attempt: 1, message: 'The required server failed' }
+        : { type: 'text', attempt: 1, text: 'Finished the task' }];
+    const list = evaluate(`renderTimeline(${JSON.stringify(run)}, { events: ${JSON.stringify(events)} })`)
+      .find(node => hasClass(node, 'tlist'));
+    const steps = findNodes(list, node => hasClass(node, 'steps'));
+    assert.equal(steps[0].children.length, 0);
+    assert.equal(steps[1].children.length, 2);
+    assert.match(nodeText(steps[1].children[0]), required
+      ? /Required host tool failed posthog · sign-in required/
+      : /Continued without posthog · sign-in required/);
+    assert.ok(hasClass(steps[1].children[0].children[0], required ? 'err' : 'warn'));
+    assert.match(nodeText(steps[1].children[1]), required ? /Provider error/ : /Finished the task/);
+
+    const page = evaluate(`analyticsDetail = ${JSON.stringify({ run, events })}; analyticsRunPage()`);
+    const timeline = findNodes(page, node => hasClass(node, 'insight-timeline'))[0];
+    assert.match(nodeText(timeline.children[3]), required
+      ? /Required host tool failed · posthog sign-in required · the run stopped/
+      : /Host tool unavailable · posthog sign-in required · continued without it/);
+  }
+});
+
 test('Connect apps handles copy failure fallback, edge states, and narrow-width focus flow', async t => {
   await t.test('copy failure selects value node and shows fallback toast', async st => {
     const copyFailUi = connectUiHarness(st, { clipboardReject: true });
