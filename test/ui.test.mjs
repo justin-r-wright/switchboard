@@ -873,6 +873,31 @@ test('Runs attributes a successful result only to its recorded winning attempt',
   assert.match(row('review', { ...attempt, provider: 'codex' }), /review.*Stopped for review/);
 });
 
+test('Accounts renders the generic blocked message for an unrecognized Claude run refusal', async () => {
+  const id = 'claude-fixture';
+  const { evaluate, byId } = loadUi({
+    timers: { setTimeout: () => 0 },
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({ revision: 'fixture', accounts: [{
+        id, lastAt: 2000, runRefusal: { kind: 'future_kind', skipped: 1, firstAt: 1000, lastAt: 2000 },
+      }] }),
+    }),
+  });
+  evaluate(`
+    saved = { version: 1, accounts: [{ id: '${id}', provider: 'claude', home: 'fixture' }], classes: [] };
+    draft = structuredClone(saved);
+    revision = 'fixture';
+    session = 'fixture-session';
+    pane = 'accounts';
+  `);
+
+  await evaluate('readClaudeRunChecks()');
+  assert.equal(nodeText(byId('account-status-' + id)), 'Blocked');
+  assert.equal(nodeText(byId('account-reason-' + id)), 'Route blocked');
+  assert.match(nodeText(byId('account-card-' + id)), /Switchboard blocked this Claude route\./);
+});
+
 test('Check again keeps a run refusal until the next passing run refreshes the Accounts card', async () => {
   const id = 'claude-fixture';
   const revision = 'fixture';

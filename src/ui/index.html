@@ -3538,7 +3538,7 @@ function claudeCardState(account, report = doctorReport?.accounts.find(row => ro
   const checkedKind = !(run && errorAt) && report?.claudeRefusalKind;
   let checkResult;
   // Show a check without recovery steps alongside the existing run recovery panel.
-  const runSettings = run?.kind === 'route_policy' && claudeSettingsCopy(run.settings);
+  const runSettings = run?.kind === 'route_policy' ? claudeSettingsCopy(run.settings) : undefined;
   const runCopy = runSettings || claudeRefusalCopy(run?.kind);
   if (checkedRun && checkedKind && (runCopy?.actionable || run?.kind === 'unreadable') &&
       !claudeRefusalCopy(checkedKind)?.actionable && checkedKind !== 'unreadable') {
