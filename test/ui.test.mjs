@@ -865,15 +865,28 @@ test('Check again keeps a run refusal until the next passing run refreshes the A
   assert.equal(byId('account-refusal-count').textContent, 1);
   assert.equal(byId('announcer').textContent, id + ' · Usage credits are on · ' + capResult);
 
-  doctor = { id, usable: true, checkedAt: 9000, startedAt: 8000, windows: [], overageGuard: 'ok' };
+  doctor = { id, usable: false, checkedAt: 9000, startedAt: 8000, windows: [], overageGuard: 'blocked',
+    claudeRefusalKind: 'route_policy', reason: 'Raw policy refusal' };
+  await evaluate('checkAccounts(draft.accounts[0])');
+  assert.match(card(), /Usage credits are on/);
+  assert.match(card(), /✕ Usage credits on/);
+  assert.match(card(), /Open Usage settings/);
+  assert.ok(card().includes('last checked ' + evaluate('nowLabel(9000)')));
+  assert.match(card(), /Route blocked/);
+  assert.doesNotMatch(card(), /Capped|Raw policy refusal/);
+  assert.equal(nodeText(byId('account-status-' + id)), 'Usage credits on');
+  assert.equal(byId('account-refusal-count').textContent, 1);
+  assert.equal(byId('announcer').textContent, id + ' · Usage credits are on · Route blocked');
+
+  doctor = { id, usable: true, checkedAt: 11000, startedAt: 10000, windows: [], overageGuard: 'ok' };
   await evaluate('checkAccounts(draft.accounts[0])');
   assert.match(card(), /Usage credits are on/);
   assert.match(card(), /✓ Check passed .* · next run confirms/);
-  assert.doesNotMatch(card(), /Capped/);
+  assert.doesNotMatch(card(), /Capped|Route blocked/);
   assert.equal(byId('account-refusal-count').textContent, 1);
   assert.equal(byId('announcer').textContent, id + ' · Check passed. The next run confirms.');
 
-  checks = [{ id, lastAt: 10000 }];
+  checks = [{ id, lastAt: 12000 }];
   await evaluate('readClaudeRunChecks()');
   assert.match(card(), /✓ Usage credits off/);
   assert.doesNotMatch(card(), /Usage credits are on|next run confirms/);

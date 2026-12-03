@@ -3479,6 +3479,11 @@ function claudeRefusalCopy(kind) {
   return kind && (Object.hasOwn(claudeRefusalMessages, kind) ? claudeRefusalMessages[kind] : claudeRefusalMessages.route_policy);
 }
 
+function claudeRecoveryCopy(kind) {
+  const copy = claudeRefusalCopy(kind);
+  if (copy?.actionable || kind === 'unreadable') return copy;
+}
+
 function claudeCardState(account, report = doctorReport?.accounts.find(row => row.id === account.id)) {
   if (!savedCardAccount(account)) return {};
   const state = claudeRunChecks.get(account.id);
@@ -3492,12 +3497,16 @@ function claudeCardState(account, report = doctorReport?.accounts.find(row => ro
   const checkAt = errorAt ?? report?.checkedAt;
   const checkedRun = run && (errorAt > run.lastAt || (report?.manual && report.startedAt >= run.lastAt));
   const checkedKind = !(run && errorAt) && report?.claudeRefusalKind;
-  // A quota cap can follow a billing fix while the run's recovery panel is still open.
-  const cappedCheck = checkedRun && checkedKind === 'usage_cap' && run.kind !== 'usage_cap' && run.kind !== 'route_policy';
-  const capResult = cappedCheck ? 'Capped' + (report.failedResetAt ? ' · resets ' + nowLabel(report.failedResetAt) : '') : undefined;
-  const kind = run && (!checkedRun || cappedCheck) ? run.kind : checkedKind || run?.kind;
+  let checkResult;
+  // Show a check without recovery steps alongside the existing run recovery panel.
+  if (checkedRun && checkedKind && claudeRecoveryCopy(run.kind) && !claudeRecoveryCopy(checkedKind)) {
+    const copy = claudeRefusalCopy(checkedKind);
+    checkResult = copy.title ?? copy.short;
+    if (checkedKind === 'usage_cap' && report.failedResetAt) checkResult += ' · resets ' + nowLabel(report.failedResetAt);
+  }
+  const kind = run && (!checkedRun || checkResult) ? run.kind : checkedKind || run?.kind;
   return {
-    kind, run, report, capResult, checkAt: !run || checkedRun ? checkAt : undefined,
+    kind, run, report, checkResult, checkAt: !run || checkedRun ? checkAt : undefined,
     checkPassed: checkedRun && !errorAt && report?.usable,
     signIn: claudeRefusalCopy(kind)?.signIn && (report?.claudeRefusalKind === kind ? report.signIn : state?.signIn),
   };
@@ -3536,7 +3545,7 @@ function accountCheckAnnouncement(account) {
   let message = claudeRefusalCopy(state.kind)?.title ?? claudeAccountChip(account, state).textContent;
   if (state.kind === 'unreadable') message = 'Couldn’t confirm usage credits are off. Nothing to change.';
   if (state.signIn) message = claudeSignInTitle(state.kind, state.signIn).map(part => part.textContent ?? part).join('');
-  return state.capResult ? message + ' · ' + state.capResult : message;
+  return state.checkResult ? message + ' · ' + state.checkResult : message;
 }
 
 function claudeSignInTitle(kind, signIn) {
@@ -3567,9 +3576,9 @@ function refusalDetails(diagnostic, id, classes = '') {
     el('summary', { id: id + '-summary' }, 'Details'), el('pre', {}, display));
 }
 
-function claudeRecovery(account, { kind, report, run, checkAt, checkPassed, capResult, signIn }) {
-  const copy = claudeRefusalCopy(kind);
-  if (!copy || kind === 'usage_cap' || copy === claudeRefusalMessages.route_policy) return null;
+function claudeRecovery(account, { kind, report, run, checkAt, checkPassed, checkResult, signIn }) {
+  const copy = claudeRecoveryCopy(kind);
+  if (!copy) return null;
   const titleId = 'account-reason-' + account.id;
   const email = report?.claudeAccountEmail;
   const meta = run ? 'Skipped ' + run.skipped + (run.skipped === 1 ? ' run' : ' runs') + ' · since ' + nowLabel(run.firstAt) +
@@ -3581,7 +3590,7 @@ function claudeRecovery(account, { kind, report, run, checkAt, checkPassed, capR
   return el('section', { class: 'account-recovery', 'aria-labelledby': titleId },
     el('div', { class: 'refusal-head' }, marker(unreadable ? 'unk' : 'err', unreadable ? '?' : '✕'),
       el('div', { class: 'break' }, title, meta && el('div', { class: 'meta muted num' }, meta),
-        capResult && el('div', { class: 'meta muted num' }, capResult),
+        checkResult && el('div', { class: 'meta muted num' }, checkResult),
         checkPassed && el('div', { class: 'meta muted num' }, '✓ Check passed ' + nowLabel(checkAt) + ' · next run confirms'))),
     unreadable ? [
       el('p', { class: 'small muted refusal-indent' },
