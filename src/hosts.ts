@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { basename, delimiter, isAbsolute, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gatewayEntries, gatewayPrefix, isGatewayLauncher, type GatewayBin } from './gateway.js';
+import { hostToolHealth, type HostToolStatus } from './host-tools.js';
 import { readRuns } from './state.js';
 import { readPrivate } from './storage.js';
 
@@ -15,6 +16,7 @@ export type HostStatus = {
   state: 'connected' | 'used' | 'not-detected' | 'cant-check';
   entryName?: string;
   lastUsed?: string;
+  unavailableTools?: HostToolStatus[];
 };
 
 export const hosts: Host[] = [
@@ -269,25 +271,27 @@ function openbotStatus(lastUsed: string | undefined): HostStatus {
   return { state: 'not-detected', ...base };
 }
 
-function newestStarted(
-  runs: ReturnType<typeof readRuns>,
-  predicate: (run: ReturnType<typeof readRuns>[number]) => boolean,
-): string | undefined {
-  for (const run of runs) {
-    if (predicate(run) && typeof run.started === 'string' && run.started) return run.started;
-  }
-  return undefined;
+function newestStarted(runs: ReturnType<typeof readRuns>): string | undefined {
+  return runs.find(run => typeof run.started === 'string' && run.started)?.started;
 }
 
 export function hostStatuses(): Record<HostId, HostStatus> {
   const runs = readRuns(Number.MAX_SAFE_INTEGER);
-  const openbotLast = newestStarted(runs, run => run.platform === 'acp' && /openbot/i.test(run.origin?.agentName ?? ''));
-  const multicaLast = newestStarted(runs, run => run.platform === 'multica');
-  const orcaChatLast = newestStarted(runs, run => run.platform === 'acp' && /orca/i.test(run.origin?.agentName ?? ''));
+  const acp = runs.filter(run => run.platform === 'acp');
+  const openbot = acp.filter(run => /openbot/i.test(run.origin?.agentName ?? ''));
+  const orcaChat = acp.filter(run => /orca/i.test(run.origin?.agentName ?? ''));
+  const openbotLast = newestStarted(openbot);
+  const multicaLast = newestStarted(runs.filter(run => run.platform === 'multica'));
+  const orcaChatLast = newestStarted(orcaChat);
+  const openbotTools = hostToolHealth(openbot);
+  const orcaChatTools = hostToolHealth(orcaChat);
   return {
-    openbot: openbotStatus(openbotLast),
+    openbot: { ...openbotStatus(openbotLast), ...(openbotTools.length ? { unavailableTools: openbotTools } : {}) },
     multica: multicaLast ? { state: 'used', lastUsed: multicaLast } : { state: 'not-detected' },
-    'orca-chat': orcaChatLast ? { state: 'used', lastUsed: orcaChatLast } : { state: 'not-detected' },
+    'orca-chat': {
+      ...(orcaChatLast ? { state: 'used', lastUsed: orcaChatLast } : { state: 'not-detected' }),
+      ...(orcaChatTools.length ? { unavailableTools: orcaChatTools } : {}),
+    },
     'orca-scm': { state: 'cant-check' },
   };
 }

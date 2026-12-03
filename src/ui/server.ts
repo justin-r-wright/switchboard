@@ -440,7 +440,7 @@ export function createUiServer({ latest }: { latest?: LatestLookup } = {}) {
         const checked = report
           ? { ...report.result, accounts: report.result.accounts.filter(result =>
             accounts.some(account => account.id === result.id && report?.connections.has(connection(account)))) }
-          : { configPath: configPath(), configured: false, accounts: [], warnings: [] };
+          : { configPath: configPath(), configured: false, accounts: [], warnings: [], hostTools: [] };
         const detection = includeCapabilities
           ? new Map(accounts.map(account => [account, detectCapabilities(account)])) : undefined;
         const routes = selected ? routeStatus(selected, checked, accounts, detection, groups) : [];

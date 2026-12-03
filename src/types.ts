@@ -15,7 +15,13 @@ export type Account = {
 export type Route = { account: string; model: string; effort: string | null };
 export type Group = { name: string; accounts: string[]; mode?: 'manual' | 'auto' };
 export type GroupRoute = { group: string; model: string; effort: string | null };
-export type Class = { name: string; requires?: string[]; safeCommands?: string[]; routes: (Route | GroupRoute)[] };
+export type Class = {
+  name: string;
+  requires?: string[];
+  safeCommands?: string[];
+  requiredHostTools?: string[];
+  routes: (Route | GroupRoute)[];
+};
 export type Config = { version: 1; accounts: Account[]; classes: Class[]; groups?: Group[] };
 export type Model = { id: string; label: string; efforts: string[] };
 export type UsageFailure = 'extra_usage_unverified' | 'paid_usage_enabled';
@@ -58,11 +64,18 @@ export type ToolResult = {
   timelineOutput?: string;
   durationMs?: number;
 };
+export type HostToolCause = 'sign-in required' | 'timed out while starting' | 'connection closed'
+  | 'request failed' | 'command not found' | 'failed to start' | `HTTP ${number}`;
+export type HostTools = {
+  forwarded: string[];
+  unavailable?: { name: string; cause: HostToolCause; required?: true }[];
+};
 export type NormEvent =
   | { type: 'tool'; tool: ToolEvent }
   | { type: 'tool_start'; tool: ToolEvent }
   | { type: 'tool_end'; id: string; ok: boolean; output?: string }
   | { type: 'tool_result'; result: ToolResult }
+  | { type: 'host_tool_unavailable'; name: string; cause: HostToolCause; required: boolean }
   | { type: 'text'; text: string }
   | { type: 'claude'; raw: Record<string, unknown> };
 
@@ -78,6 +91,7 @@ export type Job = {
   claudeArgs?: string[];
   claudeInput?: Record<string, unknown>;
   mcpServers?: import('./mcp.js').McpServer[];
+  requiredHostTools?: string[];
   resume?: Session;
 };
 
@@ -120,6 +134,7 @@ export type Attempt = (Failure | { outcome: 'ok'; reason: string }) & {
   finalText?: string;
   claudeResult?: Record<string, unknown>;
   usage?: AttemptUsage;
+  hostTools?: HostTools;
 };
 
 export interface Adapter {
