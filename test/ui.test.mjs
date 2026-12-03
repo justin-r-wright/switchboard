@@ -1281,7 +1281,8 @@ test('group members and the dial prioritize all-models windows without changing 
     return meter;
   };
   const both = assertMeter(first, 'both-windows', '5-hour', 84, 'Tue, Jul 21, 2026, 4:00 PM PDT');
-  assert.match(nodeText(both), /7-day 56%.*Fable 85%/);
+  const bothDetails = findNodes(both, node => hasClass(node, 'group-window-details'));
+  assert.deepEqual(bothDetails.map(nodeText), ['7-day 56%', 'Fable 85%']);
   const weekly = assertMeter(second, 'weekly-only', '7-day', 94, 'Thu, Jul 23, 2026, 12:00 PM PDT');
   assert.match(nodeText(weekly), /Fable 92%/);
   const partly = assertMeter(third, 'partly-capped', '5-hour', 90, 'Tue, Jul 21, 2026, 4:00 PM PDT');
@@ -1296,6 +1297,34 @@ test('group members and the dial prioritize all-models windows without changing 
   assert.deepEqual(ui.rings().map(ring => ring.getAttribute('stroke-dasharray')).filter(Boolean), ['94 100', '84 100', '90 100']);
   assert.equal(ui.dial.classList.contains('scoped-cap'), true);
   assert.match(nodeText(ui.body), /partly-capped.*7-day Fable · Capped 0%/);
+});
+
+test('a secondary all-models cap marks the card and dial capped even with 5-hour quota', async t => {
+  const fixtures = [
+    { id: 'weekly-capped', provider: 'claude', windows: [
+      { name: 'five_hour', remainingPercent: 40, resetAt: '2026-07-21T23:00:00Z' },
+      { name: 'seven_day', remainingPercent: 0, resetAt: '2026-07-23T19:00:00Z' },
+    ] },
+    { id: 'available', provider: 'claude', windows: [{ name: 'five_hour', remainingPercent: 50 }] },
+  ];
+  const ui = usageDialUi(t, fixtures, [{ name: 'fixture', accounts: fixtures.map(({ id }) => id) }]);
+  await ui.start();
+  ui.byId('group-select-0').dispatch('click');
+
+  const card = ui.byId('member-0-row');
+  const [name] = findNodes(card, node => hasClass(node, 'who'));
+  assert.match(nodeText(name), /weekly-capped Capped · Thu 12:00 PM PDT/);
+  assert.equal(hasClass(card, 'next'), false);
+  assert.equal(hasClass(ui.byId('member-1-row'), 'next'), true);
+  const [meter] = findNodes(card, node => hasClass(node, 'meter'));
+  assert.match(nodeText(meter), /5-hour 40% left.*7-day 0% · Capped/);
+  const [, bar] = meter.children;
+  assert.equal(bar.getAttribute('value'), '40');
+  assert.equal(hasClass(bar, 'cached'), true);
+  assert.equal(bar.getAttribute('aria-label'), 'weekly-capped 5-hour remaining');
+  assert.match(ui.dial.getAttribute('aria-label'), /weekly-capped capped, available 50% left/);
+  assert.deepEqual(ui.rings().map(ring => ring.getAttribute('class')), ['trk', 'cap', 'trk', 'arc']);
+  assert.match(nodeText(ui.body), /weekly-capped Capped 5-hour 40%.*7-day 0%/);
 });
 
 test('usage dial prefers Weekly to other windows and names a model-only limit', async t => {

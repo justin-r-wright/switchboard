@@ -1941,6 +1941,10 @@ function memberReading(id) {
   return usageReading(account);
 }
 
+function exhaustedAllModels(windows) {
+  return windows.find(window => !window.appliesTo && usagePercent(window.remainingPercent) === 0);
+}
+
 function usageSummary(reading) {
   const windows = reading?.windows.filter(window => Number.isFinite(window.remainingPercent)) ?? [];
   const allModels = windows.filter(window => !window.appliesTo);
@@ -1952,7 +1956,11 @@ function usageSummary(reading) {
     allModels[0] ?? lowestScoped;
   const scopedCaps = scoped.filter(window => window.remainingPercent <= 0);
   const scopedDetails = scopedCaps.length ? scopedCaps : [lowestScoped].filter(Boolean);
-  return { main, secondary: [...allModels, ...scopedDetails].filter(window => window !== main), scopedCaps };
+  return {
+    main, otherAllModels: allModels.filter(window => window !== main),
+    scopedDetails: scopedDetails.filter(window => window !== main), scopedCaps,
+    exhausted: exhaustedAllModels(allModels),
+  };
 }
 
 function usageWindowLabel(window) {
@@ -2034,7 +2042,7 @@ function groupEditor(group) {
   const pick = ['soonest_reset', 'only_one_with_quota'].includes(auto?.reason) ? order[0] : undefined;
   const ready = order.find(id => {
     const reading = memberReading(id);
-    return reading && !reading.capped && !reading.unavailable;
+    return reading && !reading.capped && !reading.unavailable && !exhaustedAllModels(reading.windows);
   });
   const name = input(groupNameEdits.get(group) ?? group.name, {
     id: 'group-name', class: 'big', autocomplete: 'off', 'aria-label': 'Group name',
@@ -2098,17 +2106,22 @@ function groupEditor(group) {
       })));
 }
 
-function groupMemberMeter(main, secondary, account, reset) {
+function groupMemberMeter({ main, otherAllModels, scopedDetails }, account, reset, capped) {
   const scoped = main?.appliesTo;
   const name = scoped ? usageWindowLabel(main) + (main.remainingPercent <= 0 ? ' · Capped' : '') : main?.name;
-  const node = meter(main ? { ...main, name } : { name: 'Usage', resetAt: reset }, true, account, !main);
-  if (secondary.length) node.append(el('div', { class: 'group-window-details' }, secondary.map(window => {
-    const capped = window.remainingPercent <= 0;
-    return el('span', { class: capped ? 'tone risk break' : 'muted break',
-      title: window.resetAt ? `Resets ${nowLabel(window.resetAt, true)}` : undefined },
-      usageWindowLabel(window), ' ', el('span', { class: 'num' }, `${Math.round(usagePercent(window.remainingPercent))}%`),
-      capped && ' · Capped');
-  })));
+  const node = meter(main ? { ...main, name } : { name: 'Usage', resetAt: reset }, true, account, {
+    capped: !main, muted: capped && main?.remainingPercent > 0,
+  });
+  for (const details of [otherAllModels, scopedDetails]) {
+    if (!details.length) continue;
+    node.append(el('div', { class: 'group-window-details' }, details.map(window => {
+      const capped = window.remainingPercent <= 0;
+      return el('span', { class: capped ? 'tone risk break' : 'muted break',
+        title: window.resetAt ? `Resets ${nowLabel(window.resetAt, true)}` : undefined },
+        usageWindowLabel(window), ' ', el('span', { class: 'num' }, `${Math.round(usagePercent(window.remainingPercent))}%`),
+        capped && ' · Capped');
+    })));
+  }
   return node;
 }
 
@@ -2117,13 +2130,14 @@ function groupMember(group, order, index, ready, pick) {
   const prefix = `member-${index}`;
   const account = accountById(id);
   const reading = memberReading(id);
-  const { main, secondary } = usageSummary(reading);
-  const exhausted = [main, ...secondary].find(window => window && !window.appliesTo && window.remainingPercent <= 0);
-  const reset = exhausted?.resetAt ?? latestMemberReset(reading);
-  const status = reading?.capped ? chip(capLabel(reset), 'warn', nowLabel(reset, true)) :
+  const summary = usageSummary(reading);
+  const { main, exhausted } = summary;
+  const capped = reading?.capped || Boolean(exhausted);
+  const reset = exhausted ? exhausted.resetAt : latestMemberReset(reading);
+  const status = capped ? chip(capLabel(reset), 'warn', nowLabel(reset, true)) :
     reading?.unavailable ? chip('Unavailable', 'risk') : null;
   const usage = !account || !savedAccount(account) ? el('div', { class: 'meter muted meta' }, 'Save to read usage') :
-    main || reading?.capped ? groupMemberMeter(main, secondary, id, reset) :
+    main || capped ? groupMemberMeter(summary, id, reset, capped) :
       el('div', { class: 'meter muted meta' }, 'Usage unknown', usagePending
         ? el('progress', { class: 'bar', 'aria-label': `Loading usage for ${id}` })
         : el('span', { class: 'group-empty-bar', 'aria-hidden': 'true' }));
@@ -3110,10 +3124,10 @@ function usagePercent(value) {
   return Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : undefined;
 }
 
-function meter(window, showLeft = false, account, capped = false, cached = false) {
+function meter(window, showLeft = false, account, { capped = false, cached = false, muted = false } = {}) {
   const percent = capped ? 0 : usagePercent(window.remainingPercent);
   const label = windowName(window.name);
-  const tone = cached ? 'cached' : percent === 0 ? 'risk' : percent <= 20 ? 'warn' : '';
+  const tone = cached || muted ? 'cached' : percent === 0 ? 'risk' : percent <= 20 ? 'warn' : '';
   return el('div', { class: 'meter' },
     el('div', { class: 'l' }, trunc(label), el('span', { class: 'num' },
       percent === undefined ? 'Unknown' : `${Math.round(percent)}%${showLeft === true ? ' left' : ''}`)),
@@ -5154,9 +5168,9 @@ function renderUsageDial() {
   const firstRead = !usageReport && !usageError;
   const accounts = (saved?.accounts ?? []).map(account => {
     const reading = usageReading(account);
-    const { main, scopedCaps } = usageSummary(reading);
+    const { main, exhausted, scopedCaps } = usageSummary(reading);
     const percent = usagePercent(main?.remainingPercent);
-    const capped = reading?.capped || (percent === 0 && !main.appliesTo) ? 'capped' :
+    const capped = reading?.capped || exhausted ? 'capped' :
       reading?.poolCapped || scopedCaps.length ? 'pool capped' : '';
     return { account, reading, main, percent, capped, scopedCaps };
   });
@@ -5168,8 +5182,9 @@ function renderUsageDial() {
   usageOldest = times.length ? Math.min(...times) : undefined;
   usageDialLabel = !reporting.length ? 'Usage: no accounts' : firstRead ? 'Usage: reading…' :
     'Usage: ' + reporting.map(({ account, main, percent, capped, scopedCaps }) => {
+      if (capped === 'capped') return `${account.id} capped`;
       const notes = scopedCaps.map(window => window === main ? 'capped' : `${usageWindowLabel(window)} capped`);
-      if (capped && (capped === 'capped' || !notes.length)) notes.unshift(capped);
+      if (capped && !notes.length) notes.push(capped);
       if (percent === undefined) return `${account.id} ${notes.join(', ') || "couldn't read"}`;
       const scope = main.appliesTo ? usageWindowLabel(main) + ' ' : '';
       return `${account.id} ${scope}${Math.round(percent)}% left` + (notes.length ? ` (${notes.join(', ')})` : '');
@@ -5189,7 +5204,7 @@ function renderUsageDial() {
   const rings = visible.flatMap(({ percent, capped }, index) => {
     const radius = [15, 11.5, 8, 4.5][index];
     const track = circle(radius, 'trk');
-    if (percent === 0 || (percent === undefined && capped)) return [track, circle(radius, 'cap')];
+    if (capped === 'capped' || percent === 0 || (percent === undefined && capped)) return [track, circle(radius, 'cap')];
     if (percent === undefined) return [track];
     return [track, circle(radius, percent <= 20 ? 'arc warn' : 'arc', percent)];
   });
@@ -5434,7 +5449,7 @@ function usageAccount(account, reading) {
   }
   const checking = Boolean(usagePending && (!usagePending.accountId || usagePending.accountId === id));
   const meters = groups.size > 0 && el('div', {}, [...groups].map(([pool, windows]) => el('div', { class: 'usage-pool' },
-    el('div', { class: 'meters' }, windows.map(window => meter(window, true, id, false, Boolean(recovery)))),
+    el('div', { class: 'meters' }, windows.map(window => meter(window, true, id, { cached: Boolean(recovery) }))),
     pool && el('small', { class: 'usage-pool-note muted' }, 'Shared by ', pool))));
   const age = Number.isFinite(reading?.updatedAt)
     ? usageAge(recovery ? 'Last verified · ' : 'Updated ', reading.updatedAt, `usage-updated-${id}`)
