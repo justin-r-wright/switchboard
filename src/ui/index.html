@@ -829,6 +829,24 @@ button[aria-pressed=true],button.btn[aria-pressed=true]{background:var(--accent-
 .host-status .src{font-size:var(--fs-1);color:var(--muted);overflow-wrap:anywhere}
 .host-section h3{font-size:var(--fs-2);display:flex;gap:var(--s2);align-items:baseline;margin-bottom:var(--s3)}
 .host-section h3 .muted{font-weight:400}
+.badge.warn{background:color-mix(in srgb,var(--warn) 14%,var(--surface));color:var(--warn)}
+.host-tools h3{align-items:center}
+.htools{border:1px solid var(--line);border-radius:var(--r1);overflow:hidden}
+.htools ul{list-style:none;margin:0;padding:0}
+.htool{display:grid;grid-template-columns:22px minmax(0,1fr) auto;grid-template-areas:"mk name when" ". why link";column-gap:var(--s2);row-gap:2px;align-items:start;padding:var(--s2) var(--s3)}
+.htool+.htool,.htools .fix{border-top:1px solid var(--line)}
+.htool .mk{grid-area:mk;margin-top:4px}
+.htool .nm{grid-area:name;min-height:22px;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);min-width:0}
+.htool .nm b{font:600 var(--fs-2) var(--font-mono);overflow-wrap:anywhere;min-width:0}
+.htool time{grid-area:when;justify-self:end;font-size:var(--fs-1);color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap;line-height:22px}
+.htool .why{grid-area:why;align-self:center;font-size:var(--fs-1);color:var(--muted);overflow-wrap:anywhere;min-width:0}
+.htool .why .cause{color:var(--fg);font-weight:500}
+.htool .lnk{grid-area:link;justify-self:end;align-self:center;font-size:var(--fs-1);white-space:nowrap}
+.htool.req{background:color-mix(in srgb,var(--risk) 8%,var(--surface))}
+.htool.req .why .stop{color:var(--risk);font-weight:500}
+.htools .fix{padding:var(--s2) var(--s3);background:var(--surface-2);font-size:var(--fs-2);overflow-wrap:anywhere}
+.htl b{color:var(--fg);font:600 var(--fs-1) var(--font-mono)}
+.htl .risk-text{color:var(--risk);font-weight:600}
 .hsteps{list-style:none;margin:0;padding:0;display:grid;gap:var(--s4)}
 .hstep{display:grid;grid-template-columns:20px minmax(0,1fr);gap:var(--s3);align-items:start}
 .hstep>div{display:grid;gap:var(--s2);min-width:0}
@@ -858,6 +876,7 @@ details.undo[open] summary{margin-bottom:var(--s3)}
   .connect-head .insight-tools{width:100%}
   .connect-head .insight-tools select{flex:1}
   .connect-page .cl{min-height:52px}
+  .htool{padding-block:var(--s1) 0}
   .val{padding:10px var(--s3)}
   .hfields{grid-template-columns:minmax(0,1fr) auto;row-gap:var(--s1)}
   .hfields dt{grid-column:1/-1;margin-top:var(--s2)}
@@ -952,7 +971,8 @@ let openRoute, changingAccount = false;
 let runs = [], runError;
 const expandedRuns = new Set();
 const runDetails = new Map();
-const runFilters = { class: '', agent: '', result: 'all', failover: false };
+const defaultRunFilters = { class: '', agent: '', result: 'all', failover: false };
+const runFilters = { ...defaultRunFilters };
 let doctorReport, doctorError, checking = false, doctorGeneration = 0;
 let capabilityReports = new Map(), refreshEditingCapabilities;
 let checkingAccount;
@@ -1496,7 +1516,7 @@ function updateTabs() {
   byId('tab-review').setAttribute('aria-label', count ? `Needs review, ${count}` : 'Needs review');
 }
 
-function activate(tab) {
+function activate(tab, { refreshHistory = true } = {}) {
   usageView = undefined;
   connectView = undefined;
   pane = tab.dataset.tab;
@@ -1508,7 +1528,7 @@ function activate(tab) {
   render();
   if (pane === 'accounts') void readClaudeRunChecks();
   if (pane === 'classes' || pane === 'accounts') void checkRoutes();
-  if (pane === 'runs' || pane === 'review') void readHistory();
+  if (refreshHistory && (pane === 'runs' || pane === 'review')) void readHistory();
   if (pane === 'analytics' && !analyticsDetail) void loadAnalytics();
 }
 
@@ -4086,7 +4106,7 @@ function runsPage() {
     classes, agents, results, failover, count, clear), content);
 
   function clearFilters() {
-    Object.assign(runFilters, { class: '', agent: '', result: 'all', failover: false });
+    Object.assign(runFilters, defaultRunFilters);
     classes.value = agents.value = '';
     resultInputs.get('all').checked = true;
     failover.querySelector('input').checked = false;
@@ -4494,6 +4514,12 @@ function renderTimeline(run, { events, rawLog }) {
         break;
       }
       case 'tool': step = toolStep(attempt?.provider, event, tools.get(event), id); break;
+      case 'host_tool_unavailable':
+        step = el('li', { class: 'st-row' }, marker(event.required ? 'err' : 'warn', event.required ? '✕' : '!'),
+          el('div', { class: 'ln break htl' }, event.required
+            ? el('strong', { class: 'risk-text' }, 'Required host tool failed') : 'Continued without',
+          ' ', el('b', {}, event.name), ' · ', event.cause));
+        break;
       case 'text': step = assistantStep(event.text, id); break;
       case 'error':
         if (refusal?.phase !== 'preflight' || (!refusal.claudeRefusalKind && !attemptPolicyCopy(refusal))) step = providerError(event, refusal);
@@ -5699,6 +5725,45 @@ function hostSteps(host, steps, data, kind) {
   }));
 }
 
+function openHostToolRun(run) {
+  const tab = byId('tab-runs');
+  Object.assign(runFilters, defaultRunFilters);
+  expandedRuns.add(run);
+  runError = undefined;
+  activate(tab, { refreshHistory: false });
+  const target = byId(`run-${run}-toggle`) ?? tab;
+  target.scrollIntoView({ block: 'nearest' });
+  target.focus({ preventScroll: true });
+}
+
+function hostUnavailableTools(host) {
+  const tools = host.status.unavailableTools;
+  if (!tools?.length) return;
+  const rows = tools.map(tool => {
+    const time = Date.parse(tool.lastFailed);
+    return { tool, time: Number.isFinite(time) ? time : -Infinity };
+  }).sort((a, b) => Number(b.tool.required) - Number(a.tool.required) || b.time - a.time);
+  const reconnect = host.id === 'openbot' ? 'OpenBot → Marketplace → Apps' : host.id === 'orca-chat' ? 'Orca' : host.name;
+  return el('section', { class: 'host-section host-tools', 'aria-labelledby': 'host-tools-title' },
+    el('h3', { id: 'host-tools-title' }, 'Unavailable tools', el('span', { class: 'help', 'aria-hidden': 'true',
+      title: `${host.name}'s MCP servers that didn't start in its latest Codex runs. Each one clears after a later run starts it.`,
+    }, '?')),
+    el('div', { class: 'htools' },
+      el('ul', { role: 'list' }, rows.map(({ tool, time }) =>
+        el('li', { class: tool.required ? 'htool req' : 'htool' },
+          marker(tool.required ? 'err' : 'warn', tool.required ? '✕' : '!'),
+          el('span', { class: 'nm' }, el('b', {}, tool.name),
+            tool.required && chip('Required', 'risk nodot', "Listed in this class's requiredHostTools")),
+          Number.isFinite(time) && el('time', { datetime: tool.lastFailed, title: `Last failed ${nowLabel(tool.lastFailed, true)}` },
+            el('span', { class: 'sr-only' }, 'Last failed '), ageLabel(time)),
+          el('span', { class: 'why' }, el('span', { class: 'cause' }, tool.cause), ' · ',
+            tool.required ? el('span', { class: 'stop' }, "Runs stop until it's fixed") : 'Codex continued without it'),
+          runs.some(run => run.run === tool.run) && button('Open run →', () => openHostToolRun(tool.run), {
+            class: 'lnk', 'aria-label': `Open the run where ${tool.name} failed`,
+          })))),
+      el('div', { class: 'fix' }, 'Reconnect in ', el('b', {}, reconnect), ', then start a new turn.')));
+}
+
 function hostDetail(host, data) {
   const statusInfo = hostStatusInfo(host);
   const usesSwitchboard = JSON.stringify(host.setup).includes('{{switchboard}}');
@@ -5711,6 +5776,7 @@ function hostDetail(host, data) {
       el('h2', { id: 'host-name', tabindex: -1 }, host.name),
       el('div', { class: 'host-status' }, statusInfo.chipNode, hostVerifiedChip(host, true),
         el('span', { class: 'src' }, statusInfo.basedOn))),
+    hostUnavailableTools(host),
     usesSwitchboard && !data.binaries.switchboard.onPath && banner([
       el('span', { 'aria-hidden': 'true' }, '⚠ '),
       el('code', {}, 'switchboard'),
@@ -5788,8 +5854,14 @@ function connectPage() {
   const list = el('aside', { class: 'side' }, el('div', { class: 'clist' },
     hostsData.hosts.map(host => {
       const info = hostStatusInfo(host);
+      const tools = host.status.unavailableTools;
+      const unavailable = tools?.length && `${countLabel(tools.length, 'tool')} unavailable`;
       return button([
-        el('span', { class: 'n' }, host.name),
+        el('span', { class: 'n' }, host.name, unavailable ? [
+          el('span', { class: tools.some(tool => tool.required) ? 'badge' : 'badge warn', title: unavailable,
+            'aria-hidden': 'true' }, tools.length),
+          el('span', { class: 'sr-only' }, ', ' + unavailable),
+        ] : null),
         el('span', { class: 'sub' }, info.chipNode, hostVerifiedChip(host, false)),
       ], () => {
         selectedHost = host.id;
@@ -6261,6 +6333,7 @@ function timelineTitle(event) {
   const labels = {
     run_start: 'Run started', auto_order: 'Auto order', attempt_start: 'Attempt started', preflight: 'Preflight',
     failover: 'Failover', handoff: 'Handoff', tool: 'Tool call', tool_end: 'Tool finished',
+    host_tool_unavailable: event.required ? 'Required host tool failed' : 'Host tool unavailable',
     text: 'Assistant', error: 'Error', attempt_end: 'Attempt ended', review: 'Needs review',
     truncated: 'Timeline truncated', run_end: 'Run ended',
   };
@@ -6273,7 +6346,9 @@ function analyticsRunPage() {
   const content = events?.length ? el('ol', { class: 'insight-timeline' }, events.map(event =>
     el('li', {}, insightTime(event.t, { class: 'meta muted' }),
       el('div', {}, el('b', {}, timelineTitle(event))),
-      el('p', {}, attemptReason(refusalEventAttempt(run, event), true,
+      el('p', {}, event.type === 'host_tool_unavailable'
+        ? `${event.cause} · ${event.required ? 'the run stopped' : 'continued without it'}`
+        : attemptReason(refusalEventAttempt(run, event), true,
         event.summary ?? event.reason ?? event.message ?? event.model ?? ''))))) :
     el('ol', { class: 'insight-timeline' }, run.attempts.map(attempt =>
       el('li', {}, attempt.started && insightTime(attempt.started, { class: 'meta muted' }),
