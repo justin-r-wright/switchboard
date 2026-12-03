@@ -358,6 +358,7 @@ if (provider === 'claude') {
             limits.five_hour = { utilization: /^\d+$/.test(recovery) ? 100 - Number(recovery) : 1, resets_at: resetsIn(2) };
             if (recovery === 'unverified') delete limits.extra_usage.is_enabled;
             if (recovery === 'paid') limits.extra_usage.is_enabled = true;
+            if (recovery === 'no-allowance') response.rate_limits = null;
           }
         }
         send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response } });

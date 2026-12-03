@@ -1102,6 +1102,23 @@ test('provider usage recovery', async t => {
   assert.deepEqual(sibling, failedAgain);
   assert.equal(readFileSync(join(accounts[1].home, 'usage-reads'), 'utf8'), betaReads);
 
+  state(1, 'no-allowance');
+  now += 60_000;
+  activate(control(1, 'Check again'));
+  const [, missing] = await lastRead();
+  assert.equal(missing.recovery, 'unknown');
+  assert.equal(missing.updatedAt, undefined);
+  assert.deepEqual(missing.windows, []);
+  assert.match(nodeText(card(1)), /Allowance unavailable.*No successful read/);
+  assert.doesNotMatch(nodeText(card(1)), /Not signed in|Extra Usage/);
+  const { accounts: [unavailable] } = await (await api('account-check', 'POST', true, {
+    account: ids[1], revision: snapshot.revision,
+  })).json();
+  assert.equal(unavailable.reason, 'Claude Code returned no subscription usage data');
+  assert.equal(unavailable.subscription, true);
+  assert.equal(unavailable.usable, false);
+  assert.equal(unavailable.overageGuard, 'unknown');
+
   state(1, 'unknown');
   now += 60_000;
   activate(control(1, 'Check again'));
