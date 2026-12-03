@@ -10,6 +10,7 @@ import {
   discoverAccounts, doctor, listModels, listTemplates, loadConfig, readRuns, routeStatus, saveConfig, validateConfig,
   type Account, type Class, type Config, type DoctorResult, type Group,
 } from '../index.js';
+import { readClaudePreflights } from '../state.js';
 import { hasProviderLog, readProviderLog, readTimeline, runIdPattern } from '../timeline.js';
 import type { UsageFailure } from '../types.js';
 import { copySignIn, reuseOffer, signInInstructions } from './sign-in.js';
@@ -187,8 +188,14 @@ export function createUiServer({ latest }: { latest?: LatestLookup } = {}) {
     return row.subscription === false && !row.blocked && !/api[- ]?key/i.test(row.reason ?? '');
   }
 
+  function claudeSignIn(kind: AccountReport['claudeRefusalKind']) {
+    return kind === 'signed_out' || kind === 'identity_mismatch';
+  }
+
   async function checkSnapshot(snapshot: ReturnType<typeof configSnapshot>, accountId?: string) {
-    const result = await doctor({ accountId, probeOptIn: true });
+    // A provider check started before a passing run must not restore an older refusal.
+    const startedAt = Date.now();
+    const result = await doctor({ accountId, probeOptIn: true, includeClaudeEmail: true });
     if (configSnapshot().revision !== snapshot.revision) throw new HttpError(409, 'Saved accounts changed. Try Check again.');
     const connections = new Map(snapshot.config.accounts.map(account => [account.id, connection(account)]));
     const connectionSet = new Set(connections.values());
@@ -213,9 +220,10 @@ export function createUiServer({ latest }: { latest?: LatestLookup } = {}) {
     return {
       ...result, checkedAt, revision: snapshot.revision,
       accounts: result.accounts.map(row => {
-        if (!canOfferSignIn(row)) return row;
+        const checked = { ...row, checkedAt, startedAt };
+        if (!claudeSignIn(row.claudeRefusalKind) && !canOfferSignIn(row)) return checked;
         const account = absoluteAccount(savedAccount(snapshot, row.id, snapshot.revision));
-        return { ...row, signIn: signInInstructions(account), reuse: reuseOffer(account, recoverySecret) };
+        return { ...checked, signIn: signInInstructions(account), reuse: reuseOffer(account, recoverySecret) };
       }),
     };
   }
@@ -345,6 +353,16 @@ export function createUiServer({ latest }: { latest?: LatestLookup } = {}) {
       }
       case 'GET /api/templates':
         return json(response, 200, listTemplates());
+      case 'GET /api/claude-refusals': {
+        const { config, revision } = configSnapshot();
+        const accounts = config.accounts.filter(account => account.provider === 'claude').map(absoluteAccount);
+        const rows = readClaudePreflights(accounts).map(row => ({
+          ...row,
+          signIn: claudeSignIn(row.runRefusal?.kind)
+            ? signInInstructions(accounts.find(account => account.id === row.id)!) : undefined,
+        }));
+        return json(response, 200, { revision, accounts: rows });
+      }
       case 'GET /api/runs':
         return json(response, 200, readRuns(200).map(run => ({
           ...run,
