@@ -21,6 +21,13 @@ export type Model = { id: string; label: string; efforts: string[] };
 export type UsageFailure = 'extra_usage_unverified' | 'paid_usage_enabled';
 export type ClaudeRefusalKind = 'overage_on' | 'spend_on' | 'unreadable' | 'signed_out' | 'identity_mismatch'
   | 'usage_cap' | 'route_policy';
+export type ClaudeSettingsRefusal =
+  | { source: 'project'; key?: 'hooks' | 'mcpServers' | 'enableAllProjectMcpServers' |
+      'enabledMcpjsonServers' | 'disabledMcpjsonServers';
+      path?: '.claude/settings.json' | '.claude/settings.local.json' |
+        '~/.claude/settings.json' | '~/.claude/settings.local.json' }
+  | { source: 'shared_account'; key: 'hooks'; path: '~/.claude/settings.json';
+      context?: { host: 'openbot'; agentName?: string; className?: string } };
 export type Failure = {
   outcome: 'cap' | 'outage' | 'other';
   reason: string;
@@ -30,6 +37,7 @@ export type Failure = {
   blockProvider?: boolean;
   terminalPreflight?: boolean;
   claudeRefusalKind?: ClaudeRefusalKind;
+  claudeSettingsRefusal?: ClaudeSettingsRefusal;
   claudeUsageDiagnostic?: string;
   usageFailure?: UsageFailure;
 };
@@ -73,9 +81,10 @@ export type Job = {
   resume?: Session;
 };
 
-export type Preflight =
+export type Preflight = (
   | { ok: true; model?: string; windows?: Window[]; binding?: import('./adapters/claude.js').ClaudeBinding }
-  | ({ ok: false; kind: Failure['outcome']; subscription?: boolean; windows?: Window[] } & Omit<Failure, 'outcome'>);
+  | ({ ok: false; kind: Failure['outcome']; subscription?: boolean; windows?: Window[] } & Omit<Failure, 'outcome'>)
+) & { claudeAccountEmail?: string };
 
 export type Window = {
   name: string;

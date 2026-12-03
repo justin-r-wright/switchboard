@@ -15,6 +15,7 @@ import { analyticsHistory } from '../dist/ui/analytics.js';
 import { hosts as hostDefinitions } from '../dist/hosts.js';
 import { routeStatus, saveConfig, validateConfig } from '../dist/index.js';
 import { claudeAllowance } from '../dist/adapters/claude.js';
+import { runClass } from '../dist/router.js';
 import { appendRun, readRuns, recordCap, statePath } from '../dist/state.js';
 import { openTimeline, publishProviderLog, readTimeline, retention } from '../dist/timeline.js';
 
@@ -655,6 +656,7 @@ function loadUi({ fetch, timers, globals } = {}) {
   }
   FakeNode.prototype = {
     get id() { return this.attrs.id; },
+    set id(value) { this.setAttribute('id', value); },
     get isConnected() {
       for (let node = this; node; node = node.parent) {
         if (node === body || (node.attrs.id && nodes.get(node.attrs.id) === node)) return true;
@@ -789,6 +791,209 @@ function loadUi({ fetch, timers, globals } = {}) {
 const nodeText = node => typeof node === 'string' ? node
   : node?.textContent ?? (node?.children ? node.children.map(nodeText).join(' ').replace(/\s+/g, ' ').trim() : '');
 
+test('Runs maps Claude refusal kinds to user-facing messages and preserves older reasons', () => {
+  const { evaluate } = loadUi();
+  const expected = {
+    overage_on: ['Usage credits on', 'Usage credits are on. Turn them off to use this account.'],
+    spend_on: ['Usage credits on', 'Usage credits can still be charged. Turn them off to use this account.'],
+    unreadable: ['Can’t confirm', 'Couldn’t confirm usage credits are off. Nothing to change; rechecks next run.'],
+    signed_out: ['Not signed in', 'Not signed in. Sign in from Terminal to use this account.'],
+    identity_mismatch: ['Sign in again', 'Sign-in doesn’t match this account’s subscription. Sign in again.'],
+    usage_cap: ['Capped', 'This Claude account has reached its usage limit.'],
+    route_policy: ['Route blocked', 'Switchboard blocked this Claude route.'],
+  };
+  for (const [kind, [short, long]] of Object.entries(expected)) {
+    const attempt = JSON.stringify({ claudeRefusalKind: kind, reason: 'Check Claude usage settings' });
+    assert.equal(evaluate(`attemptReason(${attempt})`), short);
+    assert.equal(evaluate(`attemptReason(${attempt}, true)`), long);
+  }
+  assert.equal(evaluate('attemptReason({ reason: "old reason" }, true)'), 'old reason');
+  assert.equal(evaluate('attemptReason({ claudeRefusalKind: "future_kind", reason: "raw reason" })'), 'Route blocked');
+});
+
+test('Runs displays the same recorded policy reason with or without a timeline', () => {
+  const settings = { source: 'shared_account', key: 'hooks', path: '~/.claude/settings.json' };
+  const shared = 'Switchboard read the account’s hooks entry in ~/.claude/settings.json as a project setting.';
+  const generic = 'Route blocked · Switchboard blocked this Claude route.';
+  const cases = [
+    ['route_policy', settings, shared],
+    ['route_policy', { source: 'project', key: 'mcpServers', path: '.claude/settings.local.json' },
+      'Switchboard skipped this account because the project defines mcpServers in .claude/settings.local.json.'],
+    ['route_policy', { ...settings, source: 'project' },
+      'Switchboard skipped this account because the project defines hooks in ~/.claude/settings.json.'],
+    ['route_policy', { source: 'project', key: 'unrecognizedKey', path: '/private/fixture/settings.json' },
+      'A project setting blocked this account.'],
+    ['route_policy', { ...settings, path: '/private/fixture/settings.json' }, generic],
+    ['unknown_kind', settings, generic],
+    [undefined, undefined, generic],
+  ];
+  for (const [kind, detail, expected] of cases) {
+    const cap = { provider: 'claude', account: 'capped-fixture', model: 'haiku', outcome: 'cap', claudeRefusalKind: 'usage_cap' };
+    const skipped = { provider: 'claude', account: 'blocked-fixture', model: 'haiku', outcome: 'skipped',
+      phase: 'preflight', reason: 'Legacy hooks and MCP string with /private/fixture/private-command',
+      claudeRefusalKind: kind, claudeSettingsRefusal: detail };
+    const success = { provider: 'codex', account: 'winner-fixture', model: 'gpt-6.2-sol', effort: 'high', outcome: 'ok' };
+    const run = { run: 'r_fixture', outcome: 'ok', class: 'coding', attempts: [cap, skipped, success] };
+    const events = run.attempts.flatMap((attempt, index) => [
+      { type: 'attempt_start', attempt: index, ...attempt },
+      { type: 'preflight', attempt: index, ok: index === 2, ...attempt },
+      { type: 'attempt_end', attempt: index, ...attempt },
+    ]);
+    const { evaluate } = loadUi({ globals: { extra: { run, events } } });
+    evaluate('draft = { accounts: [] }');
+    const normalize = text => text.replace(/\s+\.(?=\s|$)/g, '.').replace(/\s+/g, ' ').trim();
+    for (const [tree, groups] of [
+      [evaluate('renderTimeline(run, { events })'), nodes => nodes.find(node => node.className === 'tlist').children],
+      [evaluate('missingTimeline(run)'), nodes => nodes.find(node => node.getAttribute('role') === 'table').children.slice(1)],
+    ]) {
+      const attempts = groups(tree);
+      assert.equal(attempts.length, 3);
+      assert.match(nodeText(attempts[0]), /capped-fixture.*This Claude account has reached its usage limit/);
+      assert.ok(normalize(nodeText(attempts[1])).includes(expected), nodeText(attempts[1]));
+      assert.match(nodeText(attempts[2]), /winner-fixture/);
+      assert.doesNotMatch(attempts.map(nodeText).join(' '), /private-command|unrecognizedKey|private\/fixture/);
+    }
+  }
+});
+
+test('Runs attributes a successful result only to its recorded winning attempt', () => {
+  const { evaluate } = loadUi();
+  function row(outcome, attempt) {
+    const run = { run: 'r_result', class: 'coding', outcome, started: '2026-01-01T00:00:00Z',
+      ended: '2026-01-01T00:01:00Z', attempts: [attempt] };
+    return nodeText(evaluate(`runRow(${JSON.stringify(run)})`));
+  }
+  const attempt = { outcome: 'ok', account: 'fixture', model: 'fixture-model', effort: 'low' };
+  for (const [provider, name] of [['codex', 'Codex'], ['claude', 'Claude Code'], ['opencode-go', 'OpenCode Go']]) {
+    assert.match(row('ok', { ...attempt, provider }), new RegExp(`Completed on ${name}.*fixture-model`));
+  }
+  assert.doesNotMatch(row('ok', attempt), /Completed on/);
+  assert.doesNotMatch(row('ok', { ...attempt, outcome: 'skipped', provider: 'claude' }), /Completed on/);
+  assert.match(row('failed', { ...attempt, provider: 'codex' }), /failed.*No route completed/);
+  assert.match(row('review', { ...attempt, provider: 'codex' }), /review.*Stopped for review/);
+});
+
+test('Accounts renders the generic blocked message for an unrecognized Claude run refusal', async () => {
+  const id = 'claude-fixture';
+  const { evaluate, byId } = loadUi({
+    timers: { setTimeout: () => 0 },
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({ revision: 'fixture', accounts: [{
+        id, lastAt: 2000, runRefusal: { kind: 'future_kind', skipped: 1, firstAt: 1000, lastAt: 2000 },
+      }] }),
+    }),
+  });
+  evaluate(`
+    saved = { version: 1, accounts: [{ id: '${id}', provider: 'claude', home: 'fixture' }], classes: [] };
+    draft = structuredClone(saved);
+    revision = 'fixture';
+    session = 'fixture-session';
+    pane = 'accounts';
+  `);
+
+  await evaluate('readClaudeRunChecks()');
+  assert.equal(nodeText(byId('account-status-' + id)), 'Blocked');
+  assert.equal(nodeText(byId('account-reason-' + id)), 'Route blocked');
+  assert.match(nodeText(byId('account-card-' + id)), /Switchboard blocked this Claude route\./);
+});
+
+test('Check again keeps a run refusal until the next passing run refreshes the Accounts card', async () => {
+  const id = 'claude-fixture';
+  const revision = 'fixture';
+  const runRefusal = {
+    kind: 'unreadable', skipped: 2, firstAt: 1000, lastAt: 2000, diagnostic: '{"latest_run":true}',
+  };
+  let checks = [{ id, lastAt: 2000, runRefusal }];
+  let doctor = { id, usable: false, checkedAt: 4000, startedAt: 3000, windows: [],
+    claudeRefusalKind: 'unreadable', claudeUsageDiagnostic: '{"doctor_only":true}', reason: 'Check Claude usage settings' };
+  const { evaluate, byId } = loadUi({
+    timers: { setTimeout: () => 0 },
+    fetch: async endpoint => {
+      const payloads = {
+        '/api/claude-refusals': { revision, accounts: checks },
+        '/api/account-check': { revision, accounts: [doctor] },
+        '/api/route-status': { routes: [], capabilities: [] },
+      };
+      assert.ok(payloads[endpoint], endpoint);
+      return { ok: true, json: async () => payloads[endpoint] };
+    },
+  });
+  evaluate(`
+    saved = { version: 1, accounts: [{ id: '${id}', provider: 'claude', home: 'fixture' }], classes: [] };
+    draft = structuredClone(saved);
+    revision = '${revision}';
+    session = 'fixture-session';
+    pane = 'accounts';
+  `);
+  const card = () => nodeText(byId('account-card-' + id));
+  await evaluate('readClaudeRunChecks()');
+  assert.match(card(), /You don’t need to change anything/);
+  assert.equal(byId('account-refusal-count').hidden, true);
+
+  await evaluate('checkAccounts(draft.accounts[0])');
+  assert.match(card(), /last checked/);
+  assert.match(card(), /"latest_run": true/);
+  assert.doesNotMatch(card(), /doctor_only|Check Claude usage settings/);
+  assert.match(byId('announcer').textContent, /Couldn’t confirm usage credits are off. Nothing to change./);
+
+  checks = [{ id, lastAt: 5000, runRefusal: { ...runRefusal, kind: 'overage_on', lastAt: 5000 } }];
+  await evaluate('readClaudeRunChecks()');
+  const resetAt = '2026-12-03T18:00:00Z';
+  doctor = { id, usable: false, checkedAt: 7000, startedAt: 6000, windows: [], overageGuard: 'ok',
+    claudeRefusalKind: 'usage_cap', failedResetAt: resetAt };
+  await evaluate('checkAccounts(draft.accounts[0])');
+  assert.match(card(), /Usage credits are on/);
+  assert.match(card(), /✕ Usage credits on/);
+  assert.match(card(), /last checked/);
+  const capResult = 'Capped · resets ' + evaluate(`nowLabel('${resetAt}')`);
+  assert.ok(card().includes(capResult));
+  assert.equal(nodeText(byId('account-status-' + id)), 'Usage credits on');
+  assert.equal(byId('account-refusal-count').textContent, 1);
+  assert.equal(byId('announcer').textContent, id + ' · Usage credits are on · ' + capResult);
+
+  doctor = { id, usable: false, checkedAt: 9000, startedAt: 8000, windows: [], overageGuard: 'blocked',
+    claudeRefusalKind: 'route_policy', reason: 'Raw policy refusal' };
+  await evaluate('checkAccounts(draft.accounts[0])');
+  assert.match(card(), /Usage credits are on/);
+  assert.match(card(), /✕ Usage credits on/);
+  assert.match(card(), /Open Usage settings/);
+  assert.ok(card().includes('last checked ' + evaluate('nowLabel(9000)')));
+  assert.match(card(), /Route blocked/);
+  assert.doesNotMatch(card(), /Capped|Raw policy refusal/);
+  assert.equal(nodeText(byId('account-status-' + id)), 'Usage credits on');
+  assert.equal(byId('account-refusal-count').textContent, 1);
+  assert.equal(byId('announcer').textContent, id + ' · Usage credits are on · Route blocked');
+
+  doctor = { id, usable: true, checkedAt: 11000, startedAt: 10000, windows: [], overageGuard: 'ok' };
+  await evaluate('checkAccounts(draft.accounts[0])');
+  assert.match(card(), /Usage credits are on/);
+  assert.match(card(), /✓ Check passed .* · next run confirms/);
+  assert.doesNotMatch(card(), /Capped|Route blocked/);
+  assert.equal(byId('account-refusal-count').textContent, 1);
+  assert.equal(byId('announcer').textContent, id + ' · Check passed. The next run confirms.');
+
+  const details = { source: 'shared_account', key: 'hooks', path: '~/.claude/settings.json',
+    context: { host: 'openbot', agentName: 'Fixture Agent', className: 'operator' } };
+  checks = [{ id, lastAt: 12000, runRefusal: { ...runRefusal, kind: 'route_policy', settings: details, lastAt: 12000 } }];
+  await evaluate('readClaudeRunChecks()');
+  assert.match(card(), /Account hooks read as project hooks.*~\/.claude\/settings.json.*Keep your Claude hooks/);
+  assert.match(card(), /let queued turns finish.*Quit and reopen OpenBot.*Start a new Fixture Agent turn with Switchboard\/operator/);
+
+  doctor = { ...doctor, startedAt: 13000, checkedAt: 14000 };
+  await evaluate('checkAccounts(draft.accounts[0])');
+  assert.match(card(), /Account hooks read as project hooks/);
+  assert.match(card(), /✓ Check passed .* · next run confirms/);
+  assert.equal(nodeText(byId('account-status-' + id)), 'Blocked');
+  assert.equal(byId('announcer').textContent, id + ' · Check passed. The next run confirms.');
+
+  checks = [{ id, lastAt: 15000 }];
+  await evaluate('readClaudeRunChecks()');
+  assert.match(card(), /✓ Usage credits off/);
+  assert.doesNotMatch(card(), /Usage credits are on|Account hooks read as project hooks|next run confirms/);
+  assert.equal(byId('account-refusal-count').hidden, true);
+});
+
 test('provider usage recovery', async t => {
   const root = isolate(t);
   const ids = ['work-alpha', 'work-beta'];
@@ -896,6 +1101,23 @@ test('provider usage recovery', async t => {
   assert.equal(nodeText(ui.byId('announcer')), 'work-alpha: usage updated.');
   assert.deepEqual(sibling, failedAgain);
   assert.equal(readFileSync(join(accounts[1].home, 'usage-reads'), 'utf8'), betaReads);
+
+  state(1, 'no-allowance');
+  now += 60_000;
+  activate(control(1, 'Check again'));
+  const [, missing] = await lastRead();
+  assert.equal(missing.recovery, 'unknown');
+  assert.equal(missing.updatedAt, undefined);
+  assert.deepEqual(missing.windows, []);
+  assert.match(nodeText(card(1)), /Allowance unavailable.*No successful read/);
+  assert.doesNotMatch(nodeText(card(1)), /Not signed in|Extra Usage/);
+  const { accounts: [unavailable] } = await (await api('account-check', 'POST', true, {
+    account: ids[1], revision: snapshot.revision,
+  })).json();
+  assert.equal(unavailable.reason, 'Claude Code returned no subscription usage data');
+  assert.equal(unavailable.subscription, true);
+  assert.equal(unavailable.usable, false);
+  assert.equal(unavailable.overageGuard, 'unknown');
 
   state(1, 'unknown');
   now += 60_000;
@@ -2344,6 +2566,86 @@ async function recoveryServer(t, accounts) {
   const { revision } = await (await requestApi('config')).json();
   return { root, requestApi, revision };
 }
+
+test('loopback Claude refusal state tracks run preflights independently from doctor', async t => {
+  const account = { id: 'billing', provider: 'claude', home: '~/usage-demo',
+    bin: fileURLToPath(new URL('./fake-cli/claude', import.meta.url)) };
+  const { root, requestApi } = await recoveryServer(t, [account]);
+  const home = join(root, 'home', 'usage-demo');
+  mkdirSync(home, { recursive: true });
+  const setting = join(home, 'usage-recovery');
+  writeFileSync(setting, 'unverified');
+  saveConfig({ version: 1, accounts: [account], classes: [
+    { name: 'coding', routes: [{ account: account.id, model: 'haiku', effort: 'low' }] },
+  ] });
+  const read = async () => (await (await requestApi('claude-refusals')).json()).accounts;
+  const run = () => runClass('coding', { platform: 'cli', cwd: root, prompt: 'Reply with ok' });
+  assert.equal((await requestApi('claude-refusals', undefined, 'invalid')).status, 401);
+  assert.deepEqual(await read(), []);
+
+  const refused = await run();
+  assert.equal(refused.log.attempts[0].claudeRefusalKind, 'unreadable');
+  const [first] = await read();
+  assert.equal(first.runRefusal.kind, 'unreadable');
+  assert.equal(first.runRefusal.skipped, 1);
+  assert.equal(first.runRefusal.diagnostic, refused.log.attempts[0].claudeUsageDiagnostic);
+  assert.doesNotMatch(JSON.stringify(first), /fixture\.invalid/);
+  writeFileSync(setting, 'paid');
+  await run();
+  const [second] = await read();
+  assert.equal(second.runRefusal.kind, 'overage_on');
+  assert.equal(second.runRefusal.firstAt, first.runRefusal.firstAt);
+  assert.equal(second.runRefusal.skipped, 2);
+  assert.match(second.runRefusal.diagnostic, /"is_enabled":true/);
+
+  writeFileSync(setting, '88');
+  const { revision } = await (await requestApi('config')).json();
+  const { accounts } = await (await requestApi('account-check', { account: account.id, revision })).json();
+  assert.equal(accounts[0].usable, true);
+  assert.deepEqual(await read(), [second]);
+
+  assert.equal((await run()).log.attempts[0].outcome, 'ok');
+  const [cleared] = await read();
+  assert.equal(cleared.runRefusal, undefined);
+  assert.ok(cleared.lastAt >= second.lastAt);
+});
+
+test('loopback Accounts and Runs retain safe project setting evidence from the affected attempt', async t => {
+  const account = { id: 'project-fixture', provider: 'claude', home: '~/account',
+    bin: fileURLToPath(new URL('./fake-cli/claude', import.meta.url)) };
+  const { root, requestApi } = await recoveryServer(t, [account]);
+  const work = join(root, 'workspace');
+  const home = join(root, 'home');
+  mkdirSync(join(home, 'account'), { recursive: true });
+  mkdirSync(join(work, '.claude'), { recursive: true });
+  mkdirSync(join(home, '.claude'));
+  saveConfig({ version: 1, accounts: [account], classes: [
+    { name: 'coding', routes: [{ account: account.id, model: 'haiku', effort: 'low' }] },
+  ] });
+  writeFileSync(join(work, '.claude', 'settings.local.json'), '{"mcpServers":{"private-fixture-command":{}}}');
+  writeFileSync(join(home, '.claude', 'settings.json'), '{"hooks":{}}');
+  const run = cwd => runClass('coding', { platform: 'cli', cwd, prompt: 'Reply with ok' });
+  const accountState = async () => (await (await requestApi('claude-refusals')).json()).accounts[0]?.runRefusal;
+  const history = async id => (await (await requestApi('runs')).json()).find(row => row.run === id).attempts[0];
+
+  const project = (await run(work)).log;
+  const projectEvidence = { source: 'project', key: 'mcpServers', path: '.claude/settings.local.json' };
+  assert.deepEqual((await accountState()).settings, projectEvidence);
+  assert.deepEqual((await history(project.run)).claudeSettingsRefusal, projectEvidence);
+  assert.doesNotMatch(JSON.stringify(await history(project.run)), /private-fixture-command/);
+  const homeProject = (await run(home)).log;
+  assert.deepEqual((await history(homeProject.run)).claudeSettingsRefusal,
+    { source: 'project', key: 'hooks', path: '.claude/settings.json' });
+
+  const { revision } = await (await requestApi('config')).json();
+  const { accounts } = await (await requestApi('account-check', { account: account.id, revision })).json();
+  assert.equal(accounts[0].usable, true);
+  assert.equal((await accountState()).settings.key, 'hooks');
+  rmSync(join(work, '.claude', 'settings.local.json'));
+  assert.equal((await run(work)).log.outcome, 'ok');
+  assert.equal(await accountState(), undefined);
+  assert.deepEqual((await history(project.run)).claudeSettingsRefusal, projectEvidence);
+});
 
 test('saved account checks return provider-specific sign-in instructions and keep setup, API-key and error states distinct', async t => {
   const accounts = [

@@ -30,20 +30,26 @@ function normalized(value: unknown) {
   return text(value)?.trim().normalize('NFC').toLowerCase() || undefined;
 }
 
+const usageDiagnosticFields = new Set([
+  'rate_limits_available', 'rate_limits', 'five_hour', 'seven_day', 'model_scoped',
+  'extra_usage', 'spend', 'is_enabled', 'enabled', 'utilization', 'monthly_limit',
+  'used_credits', 'credits_can_pay', 'resets_at',
+  'subtype', 'response', // Preserve the control envelope for unsuccessful requests.
+]);
+
 function usageDiagnostic(payload: Record<string, unknown>): string {
-  // Keep the wire shape and billing flags, but omit free-form provider text and account data.
-  const privateField = /token|credential|secret|password|cookie|authorization|api_?key|email|account|org(?:$|_|id|uuid|name|ani[sz]ation)|session|(?:^|_)id$/i;
   try {
     const diagnostic = JSON.stringify(payload, (key, value: unknown) => {
-      if (privateField.test(key)) return redacted;
+      if (key === 'subtype') return value === 'success' || value === 'error' ? value : redacted;
+      if (key === 'response' && !dictionary(value)) return redacted;
+      if (Array.isArray(value)) return key === 'model_scoped' ? value.filter(dictionary) : redacted;
       if (typeof value === 'string') {
         if (['yes', 'no', 'true', 'false', 'success', 'error'].includes(value)) return value;
         if (key === 'resets_at' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)$/.test(value)) return value;
         return redacted;
       }
       if (!dictionary(value)) return value;
-      return Object.fromEntries(Object.entries(value).map(([field, entry]) =>
-        /^[a-z][a-z0-9_]{0,47}$/i.test(field) && redact(field) === field ? [field, entry] : [redacted, redacted]));
+      return Object.fromEntries(Object.entries(value).filter(([field]) => usageDiagnosticFields.has(field)));
     });
     return diagnostic.length > 4096 ? `${diagnostic.slice(0, 4096)}…` : diagnostic;
   } catch {
@@ -171,7 +177,15 @@ function modelsFrom(response: Record<string, unknown>) {
 }
 
 export function claudeAllowance(response: Record<string, unknown>, model: string) {
-  const usage = object(response.rate_limits);
+  const usage = response.rate_limits;
+  if (!dictionary(usage)) {
+    const failure: Failure = {
+      ...outage('Claude Code returned no subscription usage data'),
+      claudeRefusalKind: 'unreadable',
+      claudeUsageDiagnostic: usageDiagnostic(response),
+    };
+    return { windows: [], failure };
+  }
   const extra = object(usage.extra_usage);
   const spend = object(usage.spend);
   const scopes = [
@@ -465,18 +479,20 @@ export const claude: Adapter = {
     });
   },
   async preflight(account, route, job) {
+    let claudeAccountEmail: string | undefined;
     try {
       const policy = claudeLaunchPolicy(account, job);
       return await policy.use(job?.signal, async launch => {
         const identity = await authenticate(launch, job?.signal);
+        if (!job) claudeAccountEmail = identity.email;
         const response = await controls(launch, identity, true, job?.signal);
         const catalog = modelsFrom(response.models);
         if (route.model) validateModel(catalog.models, route);
         const model = catalog.resolved.get(route.model) ?? route.model;
         const { windows, failure } = claudeAllowance(response.usage!, model);
         return failure
-          ? { ...failure, ok: false, kind: failure.outcome, windows, subscription: true }
-          : { ok: true, model, windows, ...(job && { binding: { policy, identity } }) };
+          ? { ...failure, ok: false, kind: failure.outcome, windows, subscription: true, claudeAccountEmail }
+          : { ok: true, model, windows, claudeAccountEmail, ...(job && { binding: { policy, identity } }) };
       });
     } catch (error) {
       if (error instanceof SignedOut) return {
@@ -486,7 +502,7 @@ export const claude: Adapter = {
       const refusal = error instanceof ProviderError ? error
         : claudeRefusal('could not verify the route. Check the selected CLI and settings.');
       refusal.failure.claudeRefusalKind ??= 'route_policy';
-      return preflightError(refusal);
+      return { ...preflightError(refusal), claudeAccountEmail };
     }
   },
   run,
