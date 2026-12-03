@@ -9,12 +9,12 @@ import type { CapabilityDetection } from './capabilities.js';
 import { findCandidates } from './discover.js';
 import { blockedReason, recordProviderBlock, routeRestriction } from './router.js';
 import { activeCaps, liftPoolCaps, type Cap } from './state.js';
-import type { Class, Account, Group, Preflight, Provider, Route, UsageFailure, Window } from './types.js';
+import type { Class, Account, Failure, Group, Preflight, Provider, Route, UsageFailure, Window } from './types.js';
 
 export { loadConfig, validateConfig, saveConfig } from './config.js';
 export { readRuns } from './state.js';
 export type { Cap, RouteLog, RunLog } from './state.js';
-export type { Account, Class, Config, Group, GroupRoute, Model, Preflight, Provider, Route } from './types.js';
+export type { Account, Class, ClaudeRefusalKind, Config, Group, GroupRoute, Model, Preflight, Provider, Route } from './types.js';
 
 export async function listModels(accountId: string) {
   const config = loadConfig({ settingsDraft: true });
@@ -27,7 +27,7 @@ export async function listModels(accountId: string) {
   return adapters[account.provider].listModels(absoluteAccount(account));
 }
 
-export type AccountStatus = {
+export type AccountStatus = Pick<Failure, 'claudeRefusalKind' | 'claudeUsageDiagnostic'> & {
   usable: boolean;
   subscription: boolean | null;
   overageGuard: string;
@@ -59,6 +59,8 @@ async function check(account: Account, caps?: Cap[], { probeOptIn = false } = {}
       ? 'ok' : failedProbe?.alarm ? 'blocked' : restriction ?? 'unknown',
     failureKind: failedProbe?.kind,
     usageFailure: failedProbe?.usageFailure,
+    claudeRefusalKind: failedProbe?.claudeRefusalKind,
+    claudeUsageDiagnostic: failedProbe?.claudeUsageDiagnostic,
     failedResetAt: failedProbe?.resetAt,
     reason: blocked?.reason ?? failedProbe?.reason ?? pendingOptIn,
     windows: result?.windows ?? [],

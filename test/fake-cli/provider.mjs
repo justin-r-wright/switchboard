@@ -217,6 +217,7 @@ if (provider === 'claude') {
       ? { loggedIn: false, authMethod: 'none', apiProvider: 'firstParty' }
       : { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', storedClaudeAiLogin: true,
         configDirectory: account, email, orgName: organization, orgId: 'fixture-org-id', subscriptionType: 'max',
+        ...(mode === 'auth-identity' && { storedLoginOrganizationUuid: 'fixture-other-org-id' }),
         planTier: versionFile('auth-plan-tier', 'max_5x') });
     if (signedOut) process.exitCode = 1;
   } else {
@@ -325,13 +326,16 @@ if (provider === 'claude') {
           if (!probe && mode === 'policy-withheld') delete response.sources;
         } else {
           response = {
-            rate_limits_available: true,
+            rate_limits_available: mode !== 'usage-unverified',
             rate_limits: {
               ...(usageWindows ?? { five_hour: { utilization: mode === 'policy-cap' ? (probe ? 10 : 100) : 10 } }),
               extra_usage: { is_enabled: mode === 'extra' || (!probe && mode === 'policy-overage'), credits_can_pay: 'no' },
               spend: { enabled: mode === 'spend' },
             },
           };
+          if (mode === 'usage-unverified' || mode === 'policy-overage') {
+            response.details = { status: 'fixture private text', accessToken: ['fixture private credential'], retired: null };
+          }
           if (recovery) {
             appendFileSync(join(account, 'usage-reads'), 'read\n');
             if (recovery === 'unknown') {

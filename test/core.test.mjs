@@ -171,6 +171,55 @@ test('Claude preflight refusals skip the account and fall through the saved rout
   ]);
 });
 
+test('Claude logs a refusal kind and redacted get_usage payload when the overage guard refuses', async t => {
+  for (const [mode, phase, outcome, kind] of [
+    ['usage-unverified', 'preflight', 'skipped', 'unreadable'],
+    ['policy-overage', undefined, 'other', 'overage_on'],
+  ]) {
+    await t.test(mode, async t => {
+      const f = claudePolicyFixture(t, mode);
+      const result = await f.shim();
+      assert.equal(result.code, phase === 'preflight' ? 0 : 1, result.stdout || result.stderr);
+      const stored = await f.command('log', '--last', '1', '--json');
+      const [attempt, backup] = JSON.parse(stored.stdout)[0].attempts;
+      assert.equal(attempt.phase, phase);
+      assert.equal(attempt.outcome, outcome);
+      assert.equal(attempt.claudeRefusalKind, kind);
+      const payload = JSON.parse(attempt.claudeUsageDiagnostic);
+      assert.equal(payload.rate_limits_available, phase !== 'preflight');
+      assert.equal(payload.rate_limits.extra_usage.is_enabled, phase !== 'preflight');
+      assert.deepEqual(payload.details, { status: '[redacted]', accessToken: '[redacted]', retired: null });
+      if (backup) assert.equal(backup.claudeUsageDiagnostic, undefined);
+      const humanLog = await f.command('log', '--last', '1');
+      assert.match(humanLog.stdout, /Claude get_usage: .*"rate_limits_available"/);
+      assert.doesNotMatch(stored.stdout + humanLog.stdout, /fixture private/);
+      assert.doesNotMatch(result.stdout + result.stderr, /rate_limits_available|fixture private/);
+    });
+  }
+});
+
+test('Claude doctor exposes distinct preflight refusals for each account', async t => {
+  const cases = [
+    ['healthy', 'ok', undefined],
+    ['extra', 'extra', 'overage_on'],
+    ['spend', 'spend', 'spend_on'],
+    ['usage', 'usage-unverified', 'unreadable'],
+    ['login', 'first-signed-out', 'signed_out'],
+    ['identity', 'auth-identity', 'identity_mismatch'],
+  ];
+  const f = fixture(t, cases.map(([id, mode]) => account(id, 'claude', mode)), coding(route('healthy')));
+  const result = await f.command('doctor', '--json');
+  assert.equal(result.code, 0, result.stderr);
+  const { accounts } = JSON.parse(result.stdout);
+  assert.deepEqual(accounts.map(({ id, claudeRefusalKind }) => [id, claudeRefusalKind]), cases.map(([id, , kind]) => [id, kind]));
+  assert.equal(accounts[0].usable, true);
+  assert.equal(JSON.parse(accounts[1].claudeUsageDiagnostic).rate_limits.extra_usage.is_enabled, true);
+  assert.equal(JSON.parse(accounts[2].claudeUsageDiagnostic).rate_limits.spend.enabled, true);
+  assert.equal(JSON.parse(accounts[3].claudeUsageDiagnostic).rate_limits_available, false);
+  assert.equal(accounts[4].subscription, false);
+  assert.doesNotMatch(result.stdout, /fixture private|fixture-other-org-id/);
+});
+
 test('changing one Manual group order takes effect on the next run without editing the class', async t => {
   const accounts = [account('a'), account('b')];
   const classes = coding({ group: 'g', model: 'haiku', effort: 'low' });

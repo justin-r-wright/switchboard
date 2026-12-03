@@ -104,6 +104,7 @@ async function main(args: string[]) {
       console.log(`${run.started} ${run.class} (${run.platform}) ${run.outcome}`);
       for (const attempt of run.attempts) {
         console.log(`  ${attempt.provider}/${attempt.account}/${attempt.modelRan ?? attempt.model} ${attempt.effortRan ?? attempt.effort ?? 'default'} — ${attempt.outcome}: ${attempt.reason}${attempt.resetAt ? ` (resets ${attempt.resetAt})` : ''}${attempt.handoff ? ' [hand-off]' : ''}`);
+        if (attempt.claudeUsageDiagnostic) console.log(`    Claude get_usage: ${attempt.claudeUsageDiagnostic}`);
       }
     }
     return;

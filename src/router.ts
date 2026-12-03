@@ -60,6 +60,7 @@ async function preflightRoute(account: Account, route: Route, job: Job): Promise
       kind: 'other',
       reason: missingExecutableReason(account),
       terminalPreflight: true,
+      claudeRefusalKind: account.provider === 'claude' ? 'route_policy' : undefined,
     };
   }
   return adapters[account.provider].preflight(account, route, job);
@@ -139,6 +140,8 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
       await appendRun({ ...log, attempts: log.attempts.map(attempt => ({
         ...attempt,
         reason: hashSessionEchoes(attempt.reason),
+        claudeUsageDiagnostic: attempt.claudeUsageDiagnostic === undefined ? undefined
+          : hashSessionEchoes(sanitize(attempt.claudeUsageDiagnostic, job.prompt)),
         modelRan: attempt.modelRan === undefined ? undefined : hashSessionEchoes(attempt.modelRan),
         effortRan: attempt.effortRan === undefined ? undefined : hashSessionEchoes(attempt.effortRan),
         apiKeySource: attempt.apiKeySource === undefined ? undefined : hashSessionEchoes(attempt.apiKeySource),
@@ -298,6 +301,8 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       Object.assign(attempt, {
         phase: 'preflight', outcome: preflight.kind === 'cap' ? 'cap' : 'skipped',
         reason: sanitize(preflight.reason, job.prompt), resetAt: preflight.resetAt, alarm: preflight.alarm,
+        claudeRefusalKind: preflight.claudeRefusalKind,
+        claudeUsageDiagnostic: preflight.claudeUsageDiagnostic,
       });
       if (preflight.kind === 'cap') await recordCap(account.id, preflight.capScope ?? capScope(account, route), attempt.reason, preflight.resetAt);
       await recordProviderBlock(config, account, { ...preflight, reason: attempt.reason });
@@ -395,6 +400,8 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       outcome: result.outcome, reason: sanitize(job.mcpServers?.length ? redactValue(result.reason) : result.reason, job.prompt),
       modelRan: result.modelRan, effortRan: result.effortRan ?? (route.effort === null ? 'default' : undefined),
       apiKeySource: result.apiKeySource, resetAt: failure?.resetAt, alarm: failure?.alarm,
+      claudeRefusalKind: failure?.claudeRefusalKind,
+      claudeUsageDiagnostic: failure?.claudeUsageDiagnostic,
       sideEffects: actions.length ? 'uncertain' : local ? 'local' : 'none',
       uncertainActions: actions.length ? actions : undefined,
     });
