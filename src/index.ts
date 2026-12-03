@@ -68,7 +68,9 @@ async function check(account: Account, caps?: Cap[], { probeOptIn = false } = {}
   return { blocked: Boolean(blocked || failedProbe?.blockProvider), result, status };
 }
 
-export async function doctor({ accountId, probeOptIn = false }: { accountId?: string; probeOptIn?: boolean } = {}) {
+export async function doctor({ accountId, probeOptIn = false, includeClaudeEmail = false }: {
+  accountId?: string; probeOptIn?: boolean; includeClaudeEmail?: boolean;
+} = {}) {
   const path = configPath();
   const config = loadConfig({ settingsDraft: true });
   if (!config) return { configPath: path, configured: false, accounts: [], warnings: [] };
@@ -84,6 +86,7 @@ export async function doctor({ accountId, probeOptIn = false }: { accountId?: st
     const caps = activeCaps().filter(cap => cap.account === account.id);
     accounts.push({
       id: account.id, provider: account.provider, ...status,
+      claudeAccountEmail: includeClaudeEmail ? result?.claudeAccountEmail : undefined,
       caps,
       accountCap: caps.find(cap => cap.scope === '*'),
       exhaustedWindow: result?.windows?.find(window => !window.appliesTo && window.remainingPercent === 0),

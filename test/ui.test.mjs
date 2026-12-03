@@ -15,6 +15,7 @@ import { analyticsHistory } from '../dist/ui/analytics.js';
 import { hosts as hostDefinitions } from '../dist/hosts.js';
 import { routeStatus, saveConfig, validateConfig } from '../dist/index.js';
 import { claudeAllowance } from '../dist/adapters/claude.js';
+import { runClass } from '../dist/router.js';
 import { appendRun, readRuns, recordCap, statePath } from '../dist/state.js';
 import { openTimeline, publishProviderLog, readTimeline, retention } from '../dist/timeline.js';
 
@@ -655,6 +656,7 @@ function loadUi({ fetch, timers, globals } = {}) {
   }
   FakeNode.prototype = {
     get id() { return this.attrs.id; },
+    set id(value) { this.setAttribute('id', value); },
     get isConnected() {
       for (let node = this; node; node = node.parent) {
         if (node === body || (node.attrs.id && nodes.get(node.attrs.id) === node)) return true;
@@ -788,6 +790,81 @@ function loadUi({ fetch, timers, globals } = {}) {
 
 const nodeText = node => typeof node === 'string' ? node
   : node?.textContent ?? (node?.children ? node.children.map(nodeText).join(' ').replace(/\s+/g, ' ').trim() : '');
+
+test('Runs maps Claude refusal kinds to user-facing messages and preserves older reasons', () => {
+  const { evaluate } = loadUi();
+  const expected = {
+    overage_on: ['Usage credits on', 'Usage credits are on. Turn them off to use this account.'],
+    spend_on: ['Usage credits on', 'Usage credits can still be charged. Turn them off to use this account.'],
+    unreadable: ['Can’t confirm', 'Couldn’t confirm usage credits are off. Nothing to change; rechecks next run.'],
+    signed_out: ['Not signed in', 'Not signed in. Sign in from Terminal to use this account.'],
+    identity_mismatch: ['Sign in again', 'Sign-in doesn’t match this account’s subscription. Sign in again.'],
+    usage_cap: ['Capped', 'This Claude account has reached its usage limit.'],
+    route_policy: ['Blocked', 'Switchboard blocked this Claude route.'],
+  };
+  for (const [kind, [short, long]] of Object.entries(expected)) {
+    const attempt = JSON.stringify({ claudeRefusalKind: kind, reason: 'Check Claude usage settings' });
+    assert.equal(evaluate(`attemptReason(${attempt})`), short);
+    assert.equal(evaluate(`attemptReason(${attempt}, true)`), long);
+  }
+  assert.equal(evaluate('attemptReason({ reason: "old reason" }, true)'), 'old reason');
+  assert.equal(evaluate('attemptReason({ claudeRefusalKind: "future_kind", reason: "raw reason" })'), 'Blocked');
+});
+
+test('Check again keeps a run refusal until the next passing run refreshes the Accounts card', async () => {
+  const id = 'claude-fixture';
+  const revision = 'fixture';
+  const runRefusal = {
+    kind: 'unreadable', skipped: 2, firstAt: 1000, lastAt: 2000, diagnostic: '{"latest_run":true}',
+  };
+  let checks = [{ id, lastAt: 2000, runRefusal }];
+  let doctor = { id, usable: false, checkedAt: 4000, startedAt: 3000, windows: [],
+    claudeRefusalKind: 'unreadable', claudeUsageDiagnostic: '{"doctor_only":true}', reason: 'Check Claude usage settings' };
+  const { evaluate, byId } = loadUi({
+    timers: { setTimeout: () => 0 },
+    fetch: async endpoint => {
+      const payloads = {
+        '/api/claude-refusals': { revision, accounts: checks },
+        '/api/account-check': { revision, accounts: [doctor] },
+        '/api/route-status': { routes: [], capabilities: [] },
+      };
+      assert.ok(payloads[endpoint], endpoint);
+      return { ok: true, json: async () => payloads[endpoint] };
+    },
+  });
+  evaluate(`
+    saved = { version: 1, accounts: [{ id: '${id}', provider: 'claude', home: 'fixture' }], classes: [] };
+    draft = structuredClone(saved);
+    revision = '${revision}';
+    session = 'fixture-session';
+    pane = 'accounts';
+  `);
+  const card = () => nodeText(byId('account-card-' + id));
+  await evaluate('readClaudeRunChecks()');
+  assert.match(card(), /You don’t need to change anything/);
+  assert.equal(byId('account-refusal-count').hidden, true);
+
+  await evaluate('checkAccounts(draft.accounts[0])');
+  assert.match(card(), /last checked/);
+  assert.match(card(), /"latest_run": true/);
+  assert.doesNotMatch(card(), /doctor_only|Check Claude usage settings/);
+  assert.match(byId('announcer').textContent, /Couldn’t confirm usage credits are off. Nothing to change./);
+
+  checks = [{ id, lastAt: 5000, runRefusal: { ...runRefusal, kind: 'overage_on', lastAt: 5000 } }];
+  await evaluate('readClaudeRunChecks()');
+  doctor = { id, usable: true, checkedAt: 7000, startedAt: 6000, windows: [], overageGuard: 'ok' };
+  await evaluate('checkAccounts(draft.accounts[0])');
+  assert.match(card(), /Usage credits are on/);
+  assert.match(card(), /✓ Check passed .* · next run confirms/);
+  assert.equal(byId('account-refusal-count').textContent, 1);
+  assert.equal(byId('announcer').textContent, id + ' · Check passed. The next run confirms.');
+
+  checks = [{ id, lastAt: 8000 }];
+  await evaluate('readClaudeRunChecks()');
+  assert.match(card(), /✓ Usage credits off/);
+  assert.doesNotMatch(card(), /Usage credits are on|next run confirms/);
+  assert.equal(byId('account-refusal-count').hidden, true);
+});
 
 test('provider usage recovery', async t => {
   const root = isolate(t);
@@ -2344,6 +2421,49 @@ async function recoveryServer(t, accounts) {
   const { revision } = await (await requestApi('config')).json();
   return { root, requestApi, revision };
 }
+
+test('loopback Claude refusal state tracks run preflights independently from doctor', async t => {
+  const account = { id: 'billing', provider: 'claude', home: '~/usage-demo',
+    bin: fileURLToPath(new URL('./fake-cli/claude', import.meta.url)) };
+  const { root, requestApi } = await recoveryServer(t, [account]);
+  const home = join(root, 'home', 'usage-demo');
+  mkdirSync(home, { recursive: true });
+  const setting = join(home, 'usage-recovery');
+  writeFileSync(setting, 'unverified');
+  saveConfig({ version: 1, accounts: [account], classes: [
+    { name: 'coding', routes: [{ account: account.id, model: 'haiku', effort: 'low' }] },
+  ] });
+  const read = async () => (await (await requestApi('claude-refusals')).json()).accounts;
+  const run = () => runClass('coding', { platform: 'cli', cwd: root, prompt: 'Reply with ok' });
+  assert.equal((await requestApi('claude-refusals', undefined, 'invalid')).status, 401);
+  assert.deepEqual(await read(), []);
+
+  const refused = await run();
+  assert.equal(refused.log.attempts[0].claudeRefusalKind, 'unreadable');
+  const [first] = await read();
+  assert.equal(first.runRefusal.kind, 'unreadable');
+  assert.equal(first.runRefusal.skipped, 1);
+  assert.equal(first.runRefusal.diagnostic, refused.log.attempts[0].claudeUsageDiagnostic);
+  assert.doesNotMatch(JSON.stringify(first), /fixture\.invalid/);
+  writeFileSync(setting, 'paid');
+  await run();
+  const [second] = await read();
+  assert.equal(second.runRefusal.kind, 'overage_on');
+  assert.equal(second.runRefusal.firstAt, first.runRefusal.firstAt);
+  assert.equal(second.runRefusal.skipped, 2);
+  assert.match(second.runRefusal.diagnostic, /"is_enabled":true/);
+
+  writeFileSync(setting, '88');
+  const { revision } = await (await requestApi('config')).json();
+  const { accounts } = await (await requestApi('account-check', { account: account.id, revision })).json();
+  assert.equal(accounts[0].usable, true);
+  assert.deepEqual(await read(), [second]);
+
+  assert.equal((await run()).log.attempts[0].outcome, 'ok');
+  const [cleared] = await read();
+  assert.equal(cleared.runRefusal, undefined);
+  assert.ok(cleared.lastAt >= second.lastAt);
+});
 
 test('saved account checks return provider-specific sign-in instructions and keep setup, API-key and error states distinct', async t => {
   const accounts = [

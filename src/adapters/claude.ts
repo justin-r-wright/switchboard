@@ -465,18 +465,20 @@ export const claude: Adapter = {
     });
   },
   async preflight(account, route, job) {
+    let claudeAccountEmail: string | undefined;
     try {
       const policy = claudeLaunchPolicy(account, job);
       return await policy.use(job?.signal, async launch => {
         const identity = await authenticate(launch, job?.signal);
+        if (!job) claudeAccountEmail = identity.email;
         const response = await controls(launch, identity, true, job?.signal);
         const catalog = modelsFrom(response.models);
         if (route.model) validateModel(catalog.models, route);
         const model = catalog.resolved.get(route.model) ?? route.model;
         const { windows, failure } = claudeAllowance(response.usage!, model);
         return failure
-          ? { ...failure, ok: false, kind: failure.outcome, windows, subscription: true }
-          : { ok: true, model, windows, ...(job && { binding: { policy, identity } }) };
+          ? { ...failure, ok: false, kind: failure.outcome, windows, subscription: true, claudeAccountEmail }
+          : { ok: true, model, windows, claudeAccountEmail, ...(job && { binding: { policy, identity } }) };
       });
     } catch (error) {
       if (error instanceof SignedOut) return {
@@ -486,7 +488,7 @@ export const claude: Adapter = {
       const refusal = error instanceof ProviderError ? error
         : claudeRefusal('could not verify the route. Check the selected CLI and settings.');
       refusal.failure.claudeRefusalKind ??= 'route_policy';
-      return preflightError(refusal);
+      return { ...preflightError(refusal), claudeAccountEmail };
     }
   },
   run,
