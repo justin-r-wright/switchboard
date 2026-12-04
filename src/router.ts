@@ -8,7 +8,7 @@ import { optIn, resumeId } from './adapters/shared.js';
 import { detectCapabilities, effectiveCapabilities, type CapabilityDetection } from './capabilities.js';
 import { platformInstructions, prependContextPointer } from './context.js';
 import { resolveExecutable } from './executables.js';
-import { gatewayBuild } from './gateway.js';
+import { gatewayBuild, outdatedGatewayBuild } from './gateway.js';
 import { changed, handoff, insideWorktree, snapshot, unverified } from './handoff.js';
 import { mcpRedactor, redact } from './redact.js';
 import { reviewAction, sideEffect } from './sidefx.js';
@@ -95,7 +95,8 @@ function sanitize(message: string, prompt: string): string {
 }
 
 function routeLine(attempt: RouteLog): string {
-  return `${attempt.provider}/${attempt.account}/${attempt.model} — ${attempt.reason} — resets ${attempt.resetAt ?? 'unknown'}`;
+  const reset = attempt.outcome === 'cap' || attempt.quotaSkipped ? ` — resets ${attempt.resetAt ?? 'unknown'}` : '';
+  return `${attempt.provider}/${attempt.account}/${attempt.model} — ${attempt.reason}${reset}`;
 }
 
 function mcpUnsupported(account: Account, job: Job) {
@@ -107,7 +108,7 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
   const run = job.runId ?? `r_${randomUUID()}`;
   const log: RunLog = {
     run, class: className, platform: job.platform, started: new Date().toISOString(), ended: '',
-    outcome: 'failed', origin: job.origin, build: gatewayBuild, attempts: [],
+    outcome: 'failed', origin: job.origin, build: gatewayBuild, outdatedBy: outdatedGatewayBuild(), attempts: [],
   };
   const checkpoint = startCheckpoint(log, job.cwd);
   const sessions = trackSessions();
@@ -128,6 +129,7 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
     message = result.message;
     return { log, ...result };
   } finally {
+    log.outdatedBy ??= outdatedGatewayBuild();
     log.ended = new Date().toISOString();
     if (log.attempts.some(attempt => attempt.provider === 'agy')) {
       try { publishProviderLog(run, job.prompt, sessions); } catch { /* diagnostic logs never affect the run */ }
@@ -288,7 +290,10 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     }
     if (restriction && !(probe?.ok === false && !account.bin)) {
       attempt.reason = restriction.reason;
-      attempt.resetAt = restriction.cap?.resetAt;
+      if (restriction.state === 'capped') {
+        attempt.quotaSkipped = true;
+        attempt.resetAt = restriction.cap.resetAt;
+      }
       finish();
       continue;
     }
@@ -297,7 +302,8 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     const preflight = probe ?? await preflightRoute(account, route, job);
     timeline.record(preflight.ok
       ? { type: 'preflight', attempt: index, ok: true, model: preflight.model ?? route.model }
-      : { type: 'preflight', attempt: index, ok: false, outcome: preflight.kind, reason: preflight.reason, resetAt: preflight.resetAt });
+      : { type: 'preflight', attempt: index, ok: false, outcome: preflight.kind, reason: preflight.reason,
+          resetAt: preflight.kind === 'cap' ? preflight.resetAt : undefined });
     if (account.provider === 'claude' && !job.signal?.aborted && (preflight.ok || preflight.claudeRefusalKind)) {
       const refusal = !preflight.ok && preflight.claudeRefusalKind ? {
         kind: preflight.claudeRefusalKind,
@@ -315,7 +321,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     if (!preflight.ok) {
       Object.assign(attempt, {
         phase: 'preflight', outcome: preflight.kind === 'cap' ? 'cap' : 'skipped',
-        reason: sanitize(preflight.reason, job.prompt), resetAt: preflight.resetAt, alarm: preflight.alarm,
+        reason: sanitize(preflight.reason, job.prompt), resetAt: preflight.kind === 'cap' ? preflight.resetAt : undefined, alarm: preflight.alarm,
         claudeRefusalKind: preflight.claudeRefusalKind,
         claudeSettingsRefusal: preflight.claudeSettingsRefusal,
         claudeUsageDiagnostic: preflight.claudeUsageDiagnostic,
@@ -331,6 +337,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     const blockedModel = activeCaps().find(cap => cap.account === account.id && cap.scope === capScope(account, resolved));
     if (blockedModel) {
       attempt.reason = blockedModel.reason;
+      attempt.quotaSkipped = true;
       attempt.resetAt = blockedModel.resetAt;
       finish();
       continue;
@@ -416,7 +423,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     Object.assign(attempt, {
       outcome: result.outcome, reason: sanitize(job.mcpServers?.length ? redactValue(result.reason) : result.reason, job.prompt),
       modelRan: result.modelRan, effortRan: result.effortRan ?? (route.effort === null ? 'default' : undefined),
-      apiKeySource: result.apiKeySource, resetAt: failure?.resetAt, alarm: failure?.alarm,
+      apiKeySource: result.apiKeySource, resetAt: failure?.outcome === 'cap' ? failure.resetAt : undefined, alarm: failure?.alarm,
       claudeRefusalKind: failure?.claudeRefusalKind,
       claudeSettingsRefusal: failure?.claudeSettingsRefusal,
       claudeUsageDiagnostic: failure?.claudeUsageDiagnostic,

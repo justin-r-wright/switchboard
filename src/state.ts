@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { isAbsolute, join, resolve } from 'node:path';
-import { releaseIdPattern } from './gateway.js';
+import { gatewayActivations, isRetainedGatewayBuild, releaseIdPattern } from './gateway.js';
 import { atomicJson, privateDirectory, readPrivate, withLock } from './storage.js';
 import {
   closeSync, constants, fchmodSync, fstatSync, linkSync, lstatSync, openSync, readdirSync, readSync, rmSync, writeFileSync,
@@ -16,6 +16,7 @@ export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiK
     model: string;
     effort: Route['effort'];
     outcome: Attempt['outcome'] | 'skipped';
+    quotaSkipped?: true;
     resetAt?: string;
     phase?: 'preflight';
     handoff?: boolean;
@@ -34,6 +35,7 @@ export type RunLog = {
   ended: string;
   outcome: 'ok' | 'failed' | 'review';
   build?: string;
+  outdatedBy?: string;
   cwd?: string;
   origin?: Origin;
   review?: { reason: 'uncertain_side_effects'; recovery: 'inspect_and_resume' };
@@ -118,6 +120,21 @@ function readCheckpoint(dir: string, id: string): RunCheckpoint | undefined {
       (entry.build !== undefined && (typeof entry.build !== 'string' || !releaseIdPattern.test(entry.build))) ||
       !['cli', 'acp', 'multica'].includes(entry.platform)) throw new Error('Invalid run checkpoint');
   return entry;
+}
+
+export function acpRunCheckpoints(): RunCheckpoint[] {
+  try {
+    const dir = checkpointDirectory();
+    if (!dir) return [];
+    return readdirSync(dir).flatMap(file => {
+      const id = file.slice(0, -5);
+      if (!file.endsWith('.json') || !runIdPattern.test(id)) return [];
+      try {
+        const run = readCheckpoint(dir, id);
+        return run?.platform === 'acp' && run.build ? [run] : [];
+      } catch { return []; }
+    });
+  } catch { return []; }
 }
 
 function unresolved({ run, build, platform, cwd, pid }: RunCheckpoint): Recovery {
@@ -383,7 +400,22 @@ export function readRuns(limit = 50, { readOnly = false } = {}): RunLog[] {
       continue;
     }
   }
-  return entries.sort((a, b) => b.started - a.started).slice(0, limit).map(({ run }) => run);
+  const selected = entries.sort((a, b) => b.started - a.started).slice(0, limit);
+  const activations = gatewayActivations();
+  if (!activations.length) return selected.map(({ run }) => run);
+  const retained = new Map<string, boolean>();
+  // Legacy workers wrote their pinned build but could not see activation changes.
+  // Use the recorded times to preserve their log and mark only proven mismatches.
+  return selected.map(({ run, started }) => {
+    if (run.outdatedBy || typeof run.build !== 'string' || !Number.isFinite(started)) return run;
+    if (!retained.has(run.build)) retained.set(run.build, isRetainedGatewayBuild(run.build));
+    if (!retained.get(run.build)) return run;
+    const activeAtStart = activations.findLast(activation => activation.at <= started);
+    const ended = typeof run.ended === 'string' ? Date.parse(run.ended) : NaN;
+    const outdatedBy = activeAtStart && activeAtStart.build !== run.build ? activeAtStart.build
+      : activations.find(activation => activation.at > started && activation.at <= ended && activation.build !== run.build)?.build;
+    return outdatedBy ? { ...run, outdatedBy } : run;
+  });
 }
 
 export function readSession(id: string): Session | undefined {

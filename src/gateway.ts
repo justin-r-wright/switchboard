@@ -1,5 +1,6 @@
-import { accessSync, constants, lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { basename, dirname } from 'node:path';
+import { accessSync, constants, lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { atomicJson, readPrivate } from './storage.js';
 
 export type GatewayBin = 'switchboard' | 'switchboard-claude';
 export const releaseIdPattern = /^[a-f0-9]{64}$/;
@@ -39,6 +40,66 @@ export const gatewayBuild = basename(releases) === 'releases' && releaseIdPatter
   ? basename(release)
   : undefined;
 export const gatewayPrefix = gatewayBuild ? dirname(releases) : undefined;
+
+export function isRetainedGatewayBuild(build: string): boolean {
+  if (!gatewayPrefix || !releaseIdPattern.test(build)) return false;
+  try {
+    return lstatSync(join(releases, build), { throwIfNoEntry: false })?.isDirectory() === true;
+  } catch { return false; }
+}
+
+type Activation = { build: string; at: number };
+
+export function gatewayActivation(prefix = gatewayPrefix): Activation | undefined {
+  if (!prefix) return;
+  const pointer = join(prefix, 'current');
+  try {
+    const info = lstatSync(pointer);
+    if (!info.isSymbolicLink() || info.uid !== process.getuid?.()) return;
+    const target = readlinkSync(pointer);
+    const build = basename(target);
+    if (target !== `releases/${build}` || !releaseIdPattern.test(build) ||
+        realpathSync(pointer) !== join(prefix, target) || lstatSync(pointer).ino !== info.ino) return;
+    return { build, at: info.mtimeMs };
+  } catch { /* Selection can change during inspection. */ }
+}
+
+const activationFile = 'activation-history.json';
+
+function earlierActivations(prefix: string, at: number): Activation[] {
+  try {
+    const history = JSON.parse(readPrivate(join(prefix, activationFile), { readOnly: true }) ?? '[]') as Activation[];
+    return history.filter(entry => entry && typeof entry.build === 'string' && releaseIdPattern.test(entry.build) &&
+      Number.isFinite(entry.at) && entry.at < at).sort((a, b) => a.at - b.at);
+  } catch {
+    return [];
+  }
+}
+
+export function gatewayActivations(current = gatewayActivation()): Activation[] {
+  return gatewayPrefix && current ? [...earlierActivations(gatewayPrefix, current.at), current] : [];
+}
+
+// Save the selection that is about to be replaced. If publication fails,
+// readers still use the symlink as the source of truth for the current build.
+export function archiveGatewayActivation(prefix: string): void {
+  const current = gatewayActivation(prefix);
+  if (current) atomicJson(join(prefix, activationFile), [...earlierActivations(prefix, current.at), current]);
+}
+
+export function currentGatewayBuild(): string | undefined {
+  if (!gatewayPrefix) return;
+  try {
+    const release = realpathSync(join(gatewayPrefix, 'current'));
+    const id = basename(release);
+    if (dirname(release) === releases && releaseIdPattern.test(id)) return id;
+  } catch { /* Outside a valid managed activation there is no build to compare. */ }
+}
+
+export function outdatedGatewayBuild(): string | undefined {
+  const current = currentGatewayBuild();
+  return current === gatewayBuild ? undefined : current;
+}
 
 // These files are installed once. Keep them able to launch every retained release.
 function launcherBody(name: GatewayBin): string {

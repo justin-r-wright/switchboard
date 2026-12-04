@@ -158,7 +158,7 @@ for (const entry of diagnostics) {
     if (entry.outcome === 'accepted') {
       assert.equal(result.result.stopReason, 'end_turn');
     } else {
-      assertDiagnostic(JSON.stringify(result.error), entry);
+      assertDiagnostic(result.error.message, entry);
       assertSavedDiagnostic(last.attempts[0], readTimeline(last.run), entry);
     }
     const closed = await acp.close();
@@ -384,9 +384,11 @@ for (const [method, name] of [
     if (method === 'thread/resume') assert.equal((await sendPrompt(acp, session)).result.stopReason, 'end_turn');
     const response = await sendPrompt(acp, session);
     assert.equal(response.error?.code, -32000, JSON.stringify(response));
-    assert.match(response.error.message, /host tools unsupported/);
     const expected = `Codex ${method} failed (JSON-RPC -32603): Host MCP server "${name}" — Auth required. Reconnect this server in the ACP host and retry.`;
-    assert.ok(response.error.message.includes(expected), response.error.message);
+    assert.deepEqual(response.error.message.split('\n'), [
+      'agy/a1/gemini-test — host tools unsupported by this provider',
+      `codex/x1/gpt-6.2-sol — ${expected}`,
+    ]);
     const run = readRuns(1)[0];
     const timeline = readTimeline(run.run);
     assert.deepEqual(run.attempts.map(({ outcome }) => outcome), ['skipped', 'other']);
