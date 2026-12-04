@@ -140,6 +140,43 @@ const sendPrompt = (acp, sessionId, prompt = 'Run the fixture tool') => acp.requ
   sessionId, prompt: [{ type: 'text', text: prompt }],
 });
 
+for (const mode of ['turn-unknown-error', 'turn-no-error']) {
+  test(`ACP persists Codex ${mode} with exact execution metadata`, async t => {
+    const model = 'gpt-6.2-sol';
+    const effort = 'fixture-xhigh';
+    const prompt = 'Private prompt to omit';
+    const env = setupEnv(t, [account('codex', 'codex', mode)],
+      [{ name: 'coding', routes: [{ account: 'codex', model, effort: 'xhigh' }] }]);
+    const acp = spawnAcp(env, 'coding', { FIXTURE_TOKEN: 'synthetic-env-value' });
+    const created = await acp.request('session/new', { cwd: env.cwd, mcpServers: [{
+      ...hostMcp[1], headers: [
+        { name: 'X-Custom', value: 'synthetic-host-value' }, { name: 'X-Model', value: model }, { name: 'X-Effort', value: effort },
+      ],
+    }] });
+    await sendPrompt(acp, created.result.sessionId, prompt);
+    const run = readRuns(1)[0];
+    const timeline = readTimeline(run.run);
+    const end = timeline.find(event => event.type === 'attempt_end');
+    for (const attempt of [run.attempts[0], end]) {
+      assert.equal(attempt.outcome, 'other');
+      if (mode === 'turn-no-error') {
+        assert.equal(attempt.reason, 'Codex turn failed without an error');
+      } else {
+        const prefix = 'Codex turn failed: ';
+        assert.ok(attempt.reason.startsWith(prefix));
+        const excerpt = attempt.reason.slice(prefix.length);
+        assert.match(excerpt, /^Unexpected response ✦ Authorization: \[redacted\] Details: \[redacted\] \[redacted\] \[prompt omitted\]/);
+        assert.doesNotMatch(excerpt, /synthetic-(?:turn-token|host-value|env-value)|Private prompt|end of long detail|[\r\n]/);
+        assert.ok(excerpt.length <= 512);
+        assert.ok(excerpt.endsWith('…'));
+      }
+      assert.equal(attempt.modelRan, model);
+      assert.equal(attempt.effortRan, effort);
+    }
+    assert.equal(timeline.find(event => event.type === 'attempt_start').model, model);
+  });
+}
+
 for (const entry of diagnostics) {
   test(`ACP Codex diagnostics keep file values private: ${entry.name}`, async t => {
     const env = setupEnv(t, [account('codex', 'codex', entry.mode)],

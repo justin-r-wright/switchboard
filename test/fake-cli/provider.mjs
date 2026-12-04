@@ -662,7 +662,8 @@ if (provider === 'claude') {
         }
         model = request.params.model;
         resumed = request.params.threadId;
-        respond(request, { thread: { id: threadId }, model, modelProvider: 'openai', reasoningEffort: 'xhigh' });
+        respond(request, { thread: { id: threadId }, model, modelProvider: 'openai',
+          reasoningEffort: mode === 'turn-unknown-error' || mode === 'turn-no-error' ? 'fixture-xhigh' : 'xhigh' });
         if (resumed && mode === 'usage') notify('thread/tokenUsage/updated', { turnId: 't0',
           tokenUsage: { total: { inputTokens: 80, outputTokens: 20, cachedInputTokens: 33 } } });
         break;
@@ -705,6 +706,11 @@ if (provider === 'claude') {
         } else if (mode === 'turn-error') {
           const error = { codexErrorInfo: 'other', message: 'failed reading store\nfatal: auth token=fixture-secret-value-999 rejected' };
           notify('turn/completed', { turn: { id: 't1', status: 'failed', error } });
+        } else if (mode === 'turn-unknown-error') {
+          const message = `Unexpected response ✦\nAuthorization: Bearer synthetic-turn-token\nDetails: synthetic-host-value synthetic-env-value ${request.params.input[0].text} ${'extra '.repeat(300)}end of long detail`;
+          notify('turn/completed', { turn: { id: 't1', status: 'failed', error: { message, codexErrorInfo: 'other' } } });
+        } else if (mode === 'turn-no-error') {
+          notify('turn/completed', { turn: { id: 't1', status: 'failed' } });
         } else if (mode === 'usage-private') {
           const child = 'codex.child+fixture';
           const item = { type: 'commandExecution', id: 'read-metadata', command: 'ls' };

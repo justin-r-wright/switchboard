@@ -145,8 +145,6 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
         reason: hashSessionEchoes(attempt.reason),
         claudeUsageDiagnostic: attempt.claudeUsageDiagnostic === undefined ? undefined
           : hashSessionEchoes(sanitize(attempt.claudeUsageDiagnostic, job.prompt)),
-        modelRan: attempt.modelRan === undefined ? undefined : hashSessionEchoes(attempt.modelRan),
-        effortRan: attempt.effortRan === undefined ? undefined : hashSessionEchoes(attempt.effortRan),
         apiKeySource: attempt.apiKeySource === undefined ? undefined : hashSessionEchoes(attempt.apiKeySource),
         handoffText: attempt.handoffText === undefined ? undefined : hashSessionEchoes(attempt.handoffText),
         uncertainActions: attempt.uncertainActions?.map(hashSessionEchoes),

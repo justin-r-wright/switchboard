@@ -1,6 +1,7 @@
 // Limit classification and Retry-After parsing adapted from rodolfonobrega/agentbridge
 // @4cbffb1, src/core/errors.ts (MIT). Provider-specific signals take precedence.
 import { object } from '../config.js';
+import { redact, redactEnvSecrets } from '../redact.js';
 import type { Failure } from '../types.js';
 import { isThreadSetupError, messageCause } from './codex-causes.js';
 import { date, failed, text } from './shared.js';
@@ -69,8 +70,22 @@ function classifyCodexFailure(error: Record<string, unknown>, message: string): 
   if (message.includes('Selected model is at capacity')) return outage('Selected model is at capacity');
 }
 
-export function codexFailure(error: Record<string, unknown>,
-  context?: { method?: string; observedCause?: string; hostMcpNames?: ReadonlySet<string> }): Failure {
+const codexMessageLimit = 512;
+
+function codexMessageExcerpt(message: string, redactMessage?: (value: string) => string) {
+  if (!message) return;
+  const safe = (redactMessage ? redactMessage(message) : redact(redactEnvSecrets(message)))
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim();
+  return safe.length > codexMessageLimit ? safe.slice(0, codexMessageLimit - 1) + '…' : text(safe);
+}
+
+export function codexFailure(error: Record<string, unknown> | undefined,
+  context?: { method?: string; observedCause?: string; hostMcpNames?: ReadonlySet<string>;
+    redactMessage?: (value: string) => string }): Failure {
+  if (!error) {
+    const reason = 'Codex turn failed without an error';
+    return failed(context?.observedCause ? `${reason}: ${context.observedCause}` : reason);
+  }
   const message = text(error.message) ?? '';
   const method = context?.method;
   const code = typeof error.code === 'number' && Number.isSafeInteger(error.code) ? error.code : undefined;
@@ -83,7 +98,8 @@ export function codexFailure(error: Record<string, unknown>,
   const where = code === undefined ? subject : `${subject} (${method ? 'JSON-RPC' : 'code'} ${code})`;
   const detail = messageCause(message, method, code, errorInfo, context?.hostMcpNames)
     ?? messageCause(text(error.additionalDetails) ?? '', method, code, errorInfo, context?.hostMcpNames)
-    ?? (!message && !classification ? context?.observedCause : undefined);
+    ?? (!classification && (!message || !method) ? context?.observedCause : undefined)
+    ?? (!method && !classification ? codexMessageExcerpt(message, context?.redactMessage) : undefined);
   if (classification && !method && !detail) return classification;
   const label = classification ? `${where} (${classification.reason})` : where;
   const reason = detail ? `${label}: ${detail}` : label;
