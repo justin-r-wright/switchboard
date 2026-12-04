@@ -140,7 +140,7 @@ const sendPrompt = (acp, sessionId, prompt = 'Run the fixture tool') => acp.requ
   sessionId, prompt: [{ type: 'text', text: prompt }],
 });
 
-for (const mode of ['turn-unknown-error', 'turn-no-error']) {
+for (const mode of ['turn-unknown-error', 'turn-unknown-error-with-stderr', 'turn-no-error']) {
   test(`ACP persists Codex ${mode} with exact execution metadata`, async t => {
     const model = 'gpt-6.2-sol';
     const effort = 'fixture-xhigh';

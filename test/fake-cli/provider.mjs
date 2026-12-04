@@ -585,6 +585,7 @@ if (provider === 'claude') {
   }
   const capped = mode === 'codex-from-store';
   const signedOut = mode.endsWith('signed-out') || (capped && !existsSync(join(account, 'auth.json')));
+  const unknownTurnError = mode === 'turn-unknown-error' || mode === 'turn-unknown-error-with-stderr';
   let model, resumed;
   const threadId = 'codex-thread';
   const respond = (request, result) => send({ id: request.id, result });
@@ -605,6 +606,9 @@ if (provider === 'claude') {
     switch (request.method) {
       case 'initialize':
         if (mode === 'mcp-capture') appendFileSync('codex-argv.jsonl', JSON.stringify(process.argv) + '\n');
+        if (mode === 'turn-unknown-error-with-stderr') {
+          await new Promise(resolve => process.stderr.write('fatal: cannot parse auth.json: synthetic diagnostic\n', resolve));
+        }
         if (mode === 'initialize-error') {
           send({ id: request.id, error: { code: -32603, message: 'keychain unavailable (OSStatus -25308)' } });
           break;
@@ -663,7 +667,7 @@ if (provider === 'claude') {
         model = request.params.model;
         resumed = request.params.threadId;
         respond(request, { thread: { id: threadId }, model, modelProvider: 'openai',
-          reasoningEffort: mode === 'turn-unknown-error' || mode === 'turn-no-error' ? 'fixture-xhigh' : 'xhigh' });
+          reasoningEffort: unknownTurnError || mode === 'turn-no-error' ? 'fixture-xhigh' : 'xhigh' });
         if (resumed && mode === 'usage') notify('thread/tokenUsage/updated', { turnId: 't0',
           tokenUsage: { total: { inputTokens: 80, outputTokens: 20, cachedInputTokens: 33 } } });
         break;
@@ -706,7 +710,7 @@ if (provider === 'claude') {
         } else if (mode === 'turn-error') {
           const error = { codexErrorInfo: 'other', message: 'failed reading store\nfatal: auth token=fixture-secret-value-999 rejected' };
           notify('turn/completed', { turn: { id: 't1', status: 'failed', error } });
-        } else if (mode === 'turn-unknown-error') {
+        } else if (unknownTurnError) {
           const message = `Unexpected response ✦\nAuthorization: Bearer synthetic-turn-token\nDetails: synthetic-host-value synthetic-env-value ${request.params.input[0].text} ${'extra '.repeat(300)}end of long detail`;
           notify('turn/completed', { turn: { id: 't1', status: 'failed', error: { message, codexErrorInfo: 'other' } } });
         } else if (mode === 'turn-no-error') {

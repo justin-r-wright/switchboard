@@ -98,8 +98,8 @@ export function codexFailure(error: Record<string, unknown> | undefined,
   const where = code === undefined ? subject : `${subject} (${method ? 'JSON-RPC' : 'code'} ${code})`;
   const detail = messageCause(message, method, code, errorInfo, context?.hostMcpNames)
     ?? messageCause(text(error.additionalDetails) ?? '', method, code, errorInfo, context?.hostMcpNames)
-    ?? (!classification && (!message || !method) ? context?.observedCause : undefined)
-    ?? (!method && !classification ? codexMessageExcerpt(message, context?.redactMessage) : undefined);
+    ?? (!method && !classification ? codexMessageExcerpt(message, context?.redactMessage) : undefined)
+    ?? (!classification && (!message || !method) ? context?.observedCause : undefined);
   if (classification && !method && !detail) return classification;
   const label = classification ? `${where} (${classification.reason})` : where;
   const reason = detail ? `${label}: ${detail}` : label;
