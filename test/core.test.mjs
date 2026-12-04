@@ -732,7 +732,7 @@ test('a wrapped Codex rg event followed by a cap stops before fallback', async t
   assert.equal(existsSync(join(f.cwd, 'started')), false);
 });
 
-test('all unavailable routes report reason and reset without launching opted-out providers', async t => {
+test('unavailable routes report reasons and show reset times only for quota failures', async t => {
   const f = fixture(t, [account('capped', 'claude', 'cap'), account('down', 'claude', 'outage'),
     account('go', 'opencode-go'), account('agy', 'agy')],
   coding(route('capped'), route('down'), route('go', 'opencode-go/deepseek-v4.1-flash'), route('agy', 'gemini-test')), { git: true });
@@ -741,13 +741,28 @@ test('all unavailable routes report reason and reset without launching opted-out
   assert.equal(result.code, 1);
   assert.deepEqual(result.stderr.trim().split('\n'), [
     `claude/capped/haiku — Claude usage window rejected — resets ${reset}`,
-    'claude/down/haiku — overloaded — resets unknown',
-    'opencode-go/go/opencode-go/deepseek-v4.1-flash — overage attestation missing — resets unknown',
-    'agy/agy/gemini-test — agy risk not accepted — resets unknown',
+    'claude/down/haiku — overloaded',
+    'opencode-go/go/opencode-go/deepseek-v4.1-flash — overage attestation missing',
+    'agy/agy/gemini-test — agy risk not accepted',
   ]);
   assert.equal(existsSync(join(f.cwd, 'go-turn')), false);
   assert.equal(existsSync(join(f.cwd, 'agy-turn')), false);
   assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: f.cwd, encoding: 'utf8' }), before);
+});
+
+test('a stored cap with an unknown reset still reports quota, while a blocked account does not', async t => {
+  const f = fixture(t, [account('capped'), account('blocked')], coding(route('capped'), route('blocked')));
+  await recordCap('capped', '*', 'Quota full');
+  await recordCap('blocked', 'blocked', 'Access suspended');
+  const result = await f.run();
+  assert.equal(result.code, 1);
+  assert.deepEqual(result.stderr.trim().split('\n'), [
+    'claude/capped/haiku — Quota full — resets unknown',
+    'claude/blocked/haiku — Access suspended',
+  ]);
+  const report = await f.command('doctor');
+  assert.match(report.stdout, /Quota full; resets unknown/);
+  assert.match(report.stdout, /blocked: Access suspended$/m);
 });
 
 test('billing preflights fail closed and a capability-matched fallback runs', async t => {
@@ -3529,7 +3544,7 @@ input.on('line', line => {
       const run = f.log();
       assert.equal(cliResult.code, 1);
       assert.equal(cliResult.stdout, '');
-      assert.ok(cliResult.stderr.includes(' — ' + expected + ' — resets unknown'), cliResult.stderr);
+      assert.ok(cliResult.stderr.trim().endsWith(' — ' + expected), cliResult.stderr);
       assert.equal(run.attempts[0].reason, expected);
       assert.equal(run.attempts[0].phase, 'preflight');
       assert.equal(run.attempts[0].outcome, 'skipped');
@@ -3630,7 +3645,8 @@ for (const entry of diagnostics) {
     const shimLog = f.log();
     assert.equal(shimResult.code, successful ? 0 : 1, shimResult.stdout);
     if (!successful) {
-      assertDiagnostic(shimResult.stdout, entry);
+      const result = shimResult.stdout.trim().split('\n').map(JSON.parse).find(frame => frame.type === 'result');
+      assertDiagnostic(result.result, entry);
       assertSavedDiagnostic(shimLog.attempts[0], readTimeline(shimLog.run), entry);
     }
     assertPrivateDiagnostic({

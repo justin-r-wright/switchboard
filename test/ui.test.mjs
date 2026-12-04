@@ -3157,7 +3157,7 @@ function hasClass(node, name) {
   return Boolean(node?.classList?.contains(name) || String(node?.className ?? '').split(/\s+/).includes(name));
 }
 
-function connectUiHarness(t, { hostsResponse, narrow = false, clipboardReject = false } = {}) {
+function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, clipboardReject = false } = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.parse('2026-11-30T20:00:00Z') });
   const copied = [];
   const selectedNodes = [];
@@ -3193,7 +3193,7 @@ function connectUiHarness(t, { hostsResponse, narrow = false, clipboardReject = 
       }
       const payloads = {
         '/api/config': { revision: 'r1', config: { accounts: [], classes: [{ name: 'coding', routes: [] }] } },
-        '/api/doctor': { revision: 'r1', accounts: [] },
+        '/api/doctor': { revision: 'r1', accounts: [], hostBuildWarnings: doctorWarnings },
         '/api/runs': [],
         '/api/templates': [],
         '/api/cli-versions': { tools: [], checkedAt: '2026-11-30T20:00:00.000Z' },
@@ -3309,6 +3309,31 @@ test('Connect apps renders ordered hosts, substitutes tokens, escapes quotes, an
   ui.byId('host-select-multica').dispatch('click');
   const undoCopyBtn = findNodes(panel, node => node.tag === 'button' && node.getAttribute('aria-label') === 'Copy undo step 1 command')[0];
   assert.ok(undoCopyBtn);
+});
+
+test('settings shows doctor build warnings and clears them when app status refreshes', async t => {
+  const warning = 'OpenBot (PID 123) is running outdated Switchboard build 12345678. Current build is 87654321.';
+  let hostBuildWarnings = [warning];
+  const ui = connectUiHarness(t, {
+    doctorWarnings: [warning],
+    hostsResponse: () => ({
+      hostBuildWarnings, binaries: { switchboard: { path: '/opt/bin/switchboard', onPath: true } },
+      classes: ['coding'], hosts: hostDefinitions.map(host => ({ ...host, status: { state: 'not-detected' } })),
+    }),
+  });
+  await ui.evaluate('connect()');
+  const region = ui.byId('host-build-warnings');
+  assert.equal(region.children.length, 1);
+  assert.equal(region.children[0].getAttribute('role'), 'status');
+  assert.ok(hasClass(region.children[0], 'banner') && hasClass(region.children[0], 'warn'));
+  assert.equal(nodeText(region), warning);
+
+  ui.byId('connect-button').dispatch('click');
+  await ui.flush();
+  hostBuildWarnings = [];
+  ui.byId('refresh-hosts').dispatch('click');
+  await ui.flush();
+  assert.equal(region.children.length, 0);
 });
 
 test('Connect apps shows host tool failures and removes the warning after recovery', async t => {

@@ -3,6 +3,8 @@ import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { createInterface } from 'node:readline';
 import { loadConfig, object } from './config.js';
+import { outdatedGatewayBuild } from './gateway.js';
+import { registerAcpHost } from './host-builds.js';
 import { parseMcpServers, type McpServer } from './mcp.js';
 import { createStreamRedactor, redact } from './redact.js';
 import { runClass, runSignal } from './router.js';
@@ -130,6 +132,7 @@ export async function serveAcp(fixedClass?: string): Promise<void> {
   let hostName: string | undefined;
   const sessions = new Map<string, AcpSession>();
   const inFlight = new Set<Promise<void>>();
+  const hostRegistration = registerAcpHost();
 
   function send(message: Record<string, unknown>): void {
     if (!process.stdout.destroyed && process.stdout.writable) {
@@ -348,6 +351,7 @@ export async function serveAcp(fixedClass?: string): Promise<void> {
     if (method === 'initialize') {
       const clientInfo = object(params.clientInfo);
       hostName = cleanHostName(clientInfo.title) ?? cleanHostName(clientInfo.name);
+      hostRegistration?.setHost(hostName);
       sendResult(id, {
         protocolVersion: 1,
         agentCapabilities: {
@@ -367,6 +371,12 @@ export async function serveAcp(fixedClass?: string): Promise<void> {
     }
 
     if (method === 'session/new') {
+      // The host may close the transport to reconnect. Wait until every prompt
+      // on this connection has finished before asking it to do that.
+      if (!inFlight.size && outdatedGatewayBuild()) {
+        sendError(id, -32000, 'This ACP connection is running an outdated Switchboard build. Let existing work finish, then reconnect the host before starting a new session.');
+        return;
+      }
       if (!isExistingDirectory(params.cwd)) {
         sendError(id, -32602, 'Invalid cwd: expected an existing absolute directory path');
         return;
@@ -495,12 +505,16 @@ export async function serveAcp(fixedClass?: string): Promise<void> {
   const onAbort = () => input.close();
   processSignal.addEventListener('abort', onAbort, { once: true });
 
-  await new Promise<void>(resolve => {
-    input.on('line', handleLine);
-    input.once('close', () => {
-      processSignal.removeEventListener('abort', onAbort);
-      for (const session of sessions.values()) session.running?.abort();
-      void Promise.allSettled([...inFlight]).then(() => resolve());
+  try {
+    await new Promise<void>(resolve => {
+      input.on('line', handleLine);
+      input.once('close', () => {
+        processSignal.removeEventListener('abort', onAbort);
+        for (const session of sessions.values()) session.running?.abort();
+        void Promise.allSettled([...inFlight]).then(() => resolve());
+      });
     });
-  });
+  } finally {
+    hostRegistration?.close();
+  }
 }

@@ -916,7 +916,7 @@ details.undo[open] summary{margin-bottom:var(--s3)}
   <button class="tab" role="tab" id="tab-analytics" aria-controls="panel" aria-selected="false" data-tab="analytics" tabindex="-1">Analytics</button>
   <button class="tab" role="tab" id="tab-review" aria-controls="panel" aria-selected="false" aria-label="Needs review" data-tab="review" tabindex="-1"><span class="long">Needs review</span><span class="short">Review</span> <span class="badge" id="review-count" hidden></span></button>
 </nav>
-<main><div id="connection"></div><div id="cli-updates"></div><section id="panel" role="tabpanel" aria-labelledby="tab-classes" tabindex="0"></section></main>
+<main><div id="connection"></div><div id="host-build-warnings" class="stack"></div><div id="cli-updates"></div><section id="panel" role="tabpanel" aria-labelledby="tab-classes" tabindex="0"></section></main>
 <footer id="savebar" class="savebar" hidden></footer>
 <div id="toast" class="toast" role="status" hidden></div>
 <div id="announcer" class="sr-only" role="status"></div>
@@ -1258,6 +1258,10 @@ function showConnection(show) {
   )] : []));
 }
 
+function showHostBuildWarnings(warnings = []) {
+  byId('host-build-warnings').replaceChildren(...warnings.map(warning => banner(warning, 'warn')));
+}
+
 function expire() {
   expired = true;
   clearTimeout(claudeRunCheckTimer);
@@ -1269,6 +1273,7 @@ function expire() {
     waiter?.('expired');
   }
   byId('cli-updates').replaceChildren();
+  showHostBuildWarnings();
   if (dialog.open && byId('cli-run-summary')) dialog.close();
   sessionStorage.removeItem('switchboard-session');
   document.body.classList.add('expired');
@@ -1376,6 +1381,7 @@ async function checkAccounts(account, manual = Boolean(account)) {
     if (generation !== doctorGeneration || result.revision !== revision) return;
     const accounts = result.accounts.map(row => ({ ...row, manual }));
     doctorReport = { ...result, accounts: id ? [...(doctorReport?.accounts ?? []).filter(row => row.id !== id), ...accounts] : accounts };
+    showHostBuildWarnings(result.hostBuildWarnings);
   } catch (error) {
     if (generation !== doctorGeneration) return;
     if (id) {
@@ -5564,6 +5570,7 @@ async function loadHosts(manual = false) {
     const result = await api('hosts');
     if (generation !== hostsGeneration || expired) return;
     hostsData = result;
+    showHostBuildWarnings(result.hostBuildWarnings);
     const classes = result.classes ?? [];
     if (!classes.length) connectClass = undefined;
     else if (!classes.includes(connectClass)) connectClass = classes.includes('coding') ? 'coding' : classes[0];
