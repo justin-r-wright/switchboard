@@ -8,6 +8,31 @@ export const gatewayEntries: Record<GatewayBin, string> = {
   'switchboard-claude': 'dist/shim/claude.js',
 };
 
+// Hosts exec these entries with their own PATH. Pick node like src/executables.ts does:
+// absolute PATH entries only, never inside the current checkout.
+export const nodePrologue = `#!/bin/sh
+':' /*
+# Start node from an absolute PATH entry outside the current checkout.
+set -f
+inside() { [ "$2" = / ] || case $1/ in "$2"/*) true ;; *) false ;; esac; }
+here=$(pwd -P) || exit 126
+top=$here
+while [ "$top" != / ] && [ ! -e "$top/.git" ]; do top=$(cd -P -- "$top/.." && pwd -P) || exit 126; done
+case $HOME in /*) home=$(cd -P -- "$HOME" 2>/dev/null && pwd -P) || home=/ ;; *) home=/ ;; esac
+IFS=:
+for dir in $PATH; do
+  case $dir in /*) ;; *) continue ;; esac
+  dir=$(cd -P -- "$dir" 2>/dev/null && pwd -P) || continue
+  for root in "$here" "$top"; do
+    inside "$home" "$root" || ! inside "$dir" "$root" || continue 2
+  done
+  if [ -f "$dir/node" ] && [ -x "$dir/node" ]; then exec "$dir/node" -- "$0" "$@"; fi
+done
+echo 'Switchboard: no node found in an absolute PATH entry outside this checkout' >&2
+exit 127
+*/
+`;
+
 const release = dirname(import.meta.dirname);
 const releases = dirname(release);
 export const gatewayBuild = basename(releases) === 'releases' && releaseIdPattern.test(basename(release))
@@ -16,9 +41,8 @@ export const gatewayBuild = basename(releases) === 'releases' && releaseIdPatter
 export const gatewayPrefix = gatewayBuild ? dirname(releases) : undefined;
 
 // These files are installed once. Keep them able to launch every retained release.
-export function launcherSource(name: GatewayBin): string {
-  return `#!/usr/bin/env node
-void (async () => {
+function launcherBody(name: GatewayBin): string {
+  return `void (async () => {
   const { realpathSync } = await import('node:fs');
   const { basename, dirname, join } = await import('node:path');
   const { pathToFileURL } = await import('node:url');
@@ -36,11 +60,18 @@ void (async () => {
 `;
 }
 
-export function isGatewayLauncher(path: string, name: GatewayBin): boolean {
+export function launcherSource(name: GatewayBin): string {
+  return nodePrologue + launcherBody(name);
+}
+
+export function legacyLauncherSource(name: GatewayBin): string {
+  return '#!/usr/bin/env node\n' + launcherBody(name);
+}
+
+function matchesLauncher(path: string, name: GatewayBin, expected: string): boolean {
   try {
     const real = realpathSync(path);
     const info = lstatSync(real);
-    const expected = launcherSource(name);
     if (basename(real) !== name || basename(dirname(real)) !== 'bin' || !info.isFile() ||
         info.uid !== process.getuid?.() || (info.mode & 0o022) !== 0 || info.size !== Buffer.byteLength(expected)) {
       return false;
@@ -50,4 +81,12 @@ export function isGatewayLauncher(path: string, name: GatewayBin): boolean {
   } catch {
     return false;
   }
+}
+
+export function isGatewayLauncher(path: string, name: GatewayBin): boolean {
+  return matchesLauncher(path, name, launcherSource(name));
+}
+
+export function isLegacyGatewayLauncher(path: string, name: GatewayBin): boolean {
+  return matchesLauncher(path, name, legacyLauncherSource(name));
 }

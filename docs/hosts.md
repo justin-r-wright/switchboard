@@ -145,7 +145,7 @@ OpenBot supports user-defined custom ACP agents over stdio and lists every adver
 2. Open **Settings → Providers**, scroll down to the **Custom agents** section, click **Delete** for `<display name>`, and confirm **Remove**.
 <!-- /generated:host openbot -->
 
-If a Switchboard turn reports **Auth required** for a host MCP server, open that app in **Marketplace → Apps**, reconnect its account, then retry the turn. Switchboard marks every MCP server that OpenBot forwards to Codex as required. Codex stops before processing the prompt if one fails to initialize.
+Host MCP servers forwarded to Codex are optional by default. If one fails to start, the turn continues and Switchboard shows a `Switchboard: continuing without <name> (<cause>)` notice in the reply. `switchboard doctor` lists the server until a later run starts it. To reconnect an OpenBot app, open **Marketplace → Apps**, reconnect the account, then start a new turn. To make a class stop when a server fails, list it in `requiredHostTools`.
 
 ---
 

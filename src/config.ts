@@ -122,6 +122,15 @@ function parseConfig(value: unknown, settingsDraft = false): Config {
     unique(name, classNames, `${field}.name`);
     optionalStrings(routeClass.requires, `${field}.requires`);
     optionalStrings(routeClass.safeCommands, `${field}.safeCommands`);
+    optionalStrings(routeClass.requiredHostTools, `${field}.requiredHostTools`);
+    if (Array.isArray(routeClass.requiredHostTools)) {
+      for (const [index, tool] of routeClass.requiredHostTools.entries()) {
+        if (tool !== '*' && !/^[a-z\d_-]+$/i.test(tool)) {
+          throw new ConfigError(`${field}.requiredHostTools[${index}]`,
+            'expected an MCP server name (letters, digits, _ or -) or "*"');
+        }
+      }
+    }
     const routes = array(routeClass.routes, `${field}.routes`);
     if (!routes.length) throw new ConfigError(`${field}.routes`, 'at least one route is required');
     for (const [routeIndex, entry] of routes.entries()) {

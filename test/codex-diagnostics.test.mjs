@@ -1,7 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { collectCodexCause, messageCause } from '../dist/adapters/codex-causes.js';
+import { readFileSync } from 'node:fs';
+import { collectCodexCause, hostToolCause, messageCause } from '../dist/adapters/codex-causes.js';
 import { codexFailure } from '../dist/adapters/errors.js';
+
+test('hostToolCause maps Codex startup status to fixed phrases', () => {
+  const notifications = JSON.parse(readFileSync(new URL('./fixtures/codex-0.173.0-mcp-startup-status.json', import.meta.url)));
+  const failed = notifications.find(params => params.status === 'failed');
+  const transport = 'handshaking with MCP server failed: Send message error Transport [rmcp::Worker] error: ';
+  assert.equal(hostToolCause(failed.error, failed.failureReason), 'sign-in required');
+  assert.equal(hostToolCause(null, 'reauthenticationRequired'), 'sign-in required');
+  assert.equal(hostToolCause(`host: ${transport}Auth required, when send initialize request`, null), 'sign-in required');
+  assert.equal(hostToolCause('host: timed out handshaking with MCP server after 10s', null), 'timed out while starting');
+  assert.equal(hostToolCause('handshaking with MCP server failed: connection closed: EOF', null), 'connection closed');
+  assert.equal(hostToolCause(`${transport}unexpected server response: HTTP 403: Bearer abc123 https://example.test/mcp?token=private`, null), 'HTTP 403');
+  assert.equal(hostToolCause(`${transport}Client error: HTTP request failed: invalid response`, null), 'request failed');
+  assert.equal(hostToolCause('host: No such file or directory (os error 2)', null), 'command not found');
+  assert.equal(hostToolCause(null, null), 'failed to start');
+  assert.equal(hostToolCause('unexpected error with Bearer abc123 and https://example.test/mcp?token=private', null), 'failed to start');
+});
 
 test('collectCodexCause captures auth.json parse header identically across 128 varied bodies', () => {
   const tokens = [

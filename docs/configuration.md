@@ -32,6 +32,8 @@ Edit `config.json` by hand. Here's a one-route example. Set `home` to the Claude
 
 The next run reads the current file. `templates/` contains nine examples with placeholder accounts. Copy the routes you want and map each account to your own sign-in location. `null` uses the model's default thinking level. A class may set `requires`, such as `["browser"]`, to match the capabilities you list in each account's `provides`. `bin` can point to a custom executable. Switchboard looks up `bin` and the default CLI names, and Git, only in absolute `PATH` entries outside the job's checkout. Empty and relative entries are ignored. If no trusted executable is found, the run stops with a setup error and does not fall back.
 
+A class can set `requiredHostTools` to a list of host MCP server names, such as `["posthog", "linear-app"]`, or `["*"]` to require every forwarded server. The list is empty by default and applies only to Codex routes. If a listed server fails to start, the run stops before processing the prompt and the error names the server. Switchboard ignores names the host did not forward.
+
 ## Accounts and billing
 
 | Provider | Account `home` | Eligibility |
