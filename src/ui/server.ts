@@ -5,6 +5,7 @@ import { analyticsHistory } from './analytics.js';
 import { detectCapabilities } from '../capabilities.js';
 import { cliVersions, type LatestLookup } from '../cli-versions.js';
 import { absoluteAccount, autoOrder, ConfigError, configPath, memberReset, object } from '../config.js';
+import { staleHostWarnings } from '../host-builds.js';
 import { findBinary, hosts, hostStatuses } from '../hosts.js';
 import {
   discoverAccounts, doctor, listModels, listTemplates, loadConfig, readRuns, routeStatus, saveConfig, validateConfig,
@@ -440,7 +441,7 @@ export function createUiServer({ latest }: { latest?: LatestLookup } = {}) {
         const checked = report
           ? { ...report.result, accounts: report.result.accounts.filter(result =>
             accounts.some(account => account.id === result.id && report?.connections.has(connection(account)))) }
-          : { configPath: configPath(), configured: false, accounts: [], warnings: [], hostTools: [] };
+          : { configPath: configPath(), configured: false, accounts: [], warnings: [], hostBuildWarnings: [], hostTools: [] };
         const detection = includeCapabilities
           ? new Map(accounts.map(account => [account, detectCapabilities(account)])) : undefined;
         const routes = selected ? routeStatus(selected, checked, accounts, detection, groups) : [];
@@ -471,6 +472,7 @@ export function createUiServer({ latest }: { latest?: LatestLookup } = {}) {
       case 'GET /api/hosts': {
         const statuses = hostStatuses();
         return json(response, 200, {
+          hostBuildWarnings: staleHostWarnings(),
           binaries: {
             switchboard: findBinary('switchboard'),
             switchboardClaude: findBinary('switchboard-claude'),

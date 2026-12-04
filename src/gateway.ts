@@ -1,5 +1,5 @@
 import { accessSync, constants, lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 export type GatewayBin = 'switchboard' | 'switchboard-claude';
 export const releaseIdPattern = /^[a-f0-9]{64}$/;
@@ -39,6 +39,20 @@ export const gatewayBuild = basename(releases) === 'releases' && releaseIdPatter
   ? basename(release)
   : undefined;
 export const gatewayPrefix = gatewayBuild ? dirname(releases) : undefined;
+
+export function currentGatewayBuild(): string | undefined {
+  if (!gatewayPrefix) return;
+  try {
+    const release = realpathSync(join(gatewayPrefix, 'current'));
+    const id = basename(release);
+    if (dirname(release) === releases && releaseIdPattern.test(id)) return id;
+  } catch { /* Outside a valid managed activation there is no build to compare. */ }
+}
+
+export function outdatedGatewayBuild(): string | undefined {
+  const current = currentGatewayBuild();
+  return current === gatewayBuild ? undefined : current;
+}
 
 // These files are installed once. Keep them able to launch every retained release.
 function launcherBody(name: GatewayBin): string {

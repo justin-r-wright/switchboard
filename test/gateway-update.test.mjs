@@ -263,7 +263,7 @@ test('activation upgrades launchers written by the previous release once', async
   assert.equal(readFileSync(f.cli, 'utf8'), foreignLauncher);
 });
 
-test('activation pins resident ACP workers, preserves queued work and history, and switches new launches', async t => {
+test('activation reports stale ACP workers, drains existing sessions and switches new connections', async t => {
   const f = await fixture(t);
   const a = f.activate(candidate(f.root, 'a'));
   const resolved = realpathSync(f.cli);
@@ -274,8 +274,12 @@ test('activation pins resident ACP workers, preserves queued work and history, a
 
   const dynamic = f.acp(undefined, resolved, 'OpenBot fixture');
   const fixed = f.acp('coding', resolved);
+  const idle = f.acp(undefined, resolved, 'Idle fixture');
   assert.equal((await dynamic.initialize()).result.agentInfo.version, 'fixture-a');
   assert.equal((await fixed.initialize()).result.agentInfo.version, 'fixture-a');
+  await idle.initialize();
+  const warnings = () => JSON.parse(f.output('doctor', '--json')).warnings;
+  assert.deepEqual(warnings(), []);
   const dynSession = (await dynamic.session('dynamic-original')).result;
   const fixedSession = (await fixed.session('fixed-original')).result;
   assert.equal(dynSession.models.currentModelId, 'coding');
@@ -294,6 +298,40 @@ test('activation pins resident ACP workers, preserves queued work and history, a
   const b = f.activate(candidate(f.root, 'b'));
   assert.notEqual(b, a);
   assert.deepEqual([lstatSync(f.cli).ino, lstatSync(f.shim).ino], launcherInodes);
+  const stale = warnings();
+  assert.equal(stale.length, 3);
+  for (const name of ['OpenBot fixture', 'Orca fixture', 'Idle fixture']) {
+    const warning = stale.find(text => text.startsWith(name));
+    assert.ok(warning, `missing warning for ${name}`);
+    assert.ok(warning.includes(a.slice(0, 8)) && warning.includes(b.slice(0, 8)), warning);
+  }
+  assert.ok(f.output('doctor').includes(`Warning: ${stale[0]}`));
+  const settings = f.start(process.execPath, ['--input-type=module', '-e', `
+    import { pathToFileURL } from 'node:url';
+    const { createUiServer } = await import(pathToFileURL(process.argv[1]).href);
+    const { server, launchToken } = createUiServer();
+    server.listen(0, '127.0.0.1', () => console.log(JSON.stringify({ port: server.address().port, launchToken })));
+  `, join(f.prefix, 'current', 'dist', 'ui', 'server.js')]);
+  const { port, launchToken } = await settings.frame(frame => frame.port, 'loopback settings');
+  const origin = `http://127.0.0.1:${port}`;
+  const sessionResponse = await fetch(`${origin}/api/session`, {
+    method: 'POST', headers: { Authorization: `Bearer ${launchToken}` },
+  });
+  assert.equal(sessionResponse.status, 200);
+  const { token } = await sessionResponse.json();
+  for (const endpoint of ['doctor', 'hosts']) {
+    const response = await fetch(`${origin}/api/${endpoint}`, { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).hostBuildWarnings, stale);
+  }
+  settings.child.kill('SIGTERM');
+  await settings.closed;
+  idle.child.kill('SIGKILL');
+  await idle.closed;
+  assert.equal(warnings().length, 2);
+
+  // A host asking for another session while a prompt runs must not receive a reconnect error.
+  assert.ok((await dynamic.session('concurrent')).result.sessionId);
   const fresh = f.acp(undefined, resolved, 'OpenBot fixture');
   const initialize = await fresh.initialize();
   assert.equal(initialize.result.agentInfo.version, 'fixture-b');
@@ -302,8 +340,11 @@ test('activation pins resident ACP workers, preserves queued work and history, a
   assert.match((await fresh.prompt(dynSession.sessionId, 'old-session')).error.message, /Unknown session/);
   const freshSession = (await fresh.session('new-connection')).result;
   assert.equal((await fresh.prompt(freshSession.sessionId, 'fresh')).result.stopReason, 'end_turn');
+  assert.equal(warnings().length, 2);
   await fresh.finish();
-  assert.equal(f.logs().find(run => run.origin?.agentName === 'OpenBot fixture' && run.build === b).outcome, 'ok');
+  const freshRun = f.logs().find(run => run.origin?.agentName === 'OpenBot fixture' && run.build === b);
+  assert.equal(freshRun.outcome, 'ok');
+  assert.equal(freshRun.outdatedBy, undefined);
   assert.equal(f.recover(live.run).state, 'live');
   assert.equal(f.starts().filter(({ turn }) => turn === 'queued').length, 0);
   assert.equal(f.starts().filter(({ turn }) => turn === 'old-session').length, 0);
@@ -311,14 +352,19 @@ test('activation pins resident ACP workers, preserves queued work and history, a
   f.release('acp-held');
   const heldResult = await held;
   assert.equal(heldResult.result.stopReason, 'end_turn');
+  assert.match((await dynamic.session('after-drain')).error.message, /outdated.*reconnect/i);
   assert.deepEqual((await dynamic.finish()).filter(frame => frame.id === heldResult.id), [heldResult]);
   assert.equal(f.recover(live.run).build, a);
   assert.equal(f.recover(live.run).state, 'terminal');
+  assert.equal(f.logs().find(run => run.run === live.run).outdatedBy, b);
+  assert.equal(warnings().length, 1);
+  assert.match((await fixed.session('fixed-new-session')).error.message, /outdated.*reconnect/i);
   assert.equal((await fixed.prompt(fixedSession.sessionId, queue.shift())).result.stopReason, 'end_turn');
-  const fixedNew = (await fixed.session('fixed-new-session')).result;
-  assert.equal((await fixed.prompt(fixedNew.sessionId, 'fixed-new')).result.stopReason, 'end_turn');
+  assert.equal(f.logs()[0].outdatedBy, b);
+  assert.ok(f.output('log', '--last', '1').includes(`Outdated Switchboard build ${a.slice(0, 8)}`));
   await fixed.finish();
-  assert.deepEqual(f.logs().filter(run => run.origin?.agentName === 'Orca fixture').map(run => run.build), [a, a]);
+  assert.deepEqual(warnings(), []);
+  assert.deepEqual(f.logs().filter(run => run.origin?.agentName === 'Orca fixture').map(run => run.build), [a]);
   assert.equal(queue.length, 0);
 
   const nextMultica = await f.shimTurn('resumed', chatHistory[0].session_id);
@@ -332,7 +378,7 @@ test('activation pins resident ACP workers, preserves queued work and history, a
   assert.deepEqual(chatHistory.map(result => result.result), ['done-completed']);
   const starts = f.starts();
   assert.deepEqual(starts.map(start => start.turn), ['completed', 'before', 'acp-held', 'fresh', 'queued',
-    'fixed-new', 'resumed', 'one-shot']);
+    'resumed', 'one-shot']);
   assert.equal(starts.find(({ turn }) => turn === 'resumed').resumed, 'fixture-session-completed');
   assert.equal(starts.find(({ turn }) => turn === 'acp-held').resumed, 'fixture-session-before');
   assert.deepEqual(f.receipts, [
@@ -340,7 +386,6 @@ test('activation pins resident ACP workers, preserves queued work and history, a
     { connection: 'new-connection', turn: 'fresh' },
     { connection: 'dynamic-original', turn: 'acp-held' },
     { connection: 'fixed-original', turn: 'queued' },
-    { connection: 'fixed-new-session', turn: 'fixed-new' },
   ]);
 });
 

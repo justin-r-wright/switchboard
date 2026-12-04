@@ -51,7 +51,7 @@ export function prepareDiagnostic(home, entry) {
 export function assertDiagnostic(output, entry, method = entry.method) {
   if (entry.expectedDetail) {
     const reason = `Codex ${method} failed (JSON-RPC -32600): ${entry.expectedDetail}`;
-    assert.ok(output === reason || output.includes(` — ${reason} — resets unknown`), 'the entire route reason must match');
+    assert.ok(output === reason || output.split('\n').some(line => line.endsWith(` — ${reason}`)), 'the entire route reason must match');
     return;
   }
   if (entry.mode === 'turn-read-timeout') {

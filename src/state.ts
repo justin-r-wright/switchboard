@@ -16,6 +16,7 @@ export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiK
     model: string;
     effort: Route['effort'];
     outcome: Attempt['outcome'] | 'skipped';
+    quotaSkipped?: true;
     resetAt?: string;
     phase?: 'preflight';
     handoff?: boolean;
@@ -34,6 +35,7 @@ export type RunLog = {
   ended: string;
   outcome: 'ok' | 'failed' | 'review';
   build?: string;
+  outdatedBy?: string;
   cwd?: string;
   origin?: Origin;
   review?: { reason: 'uncertain_side_effects'; recovery: 'inspect_and_resume' };
