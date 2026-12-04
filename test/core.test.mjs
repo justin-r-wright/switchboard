@@ -3438,12 +3438,20 @@ test('Claude route policy releases its held child on cancellation and the probe 
     assertClaudePolicyRefusal(f, await result, /handshake was cancelled/);
     assert.deepEqual(readdirSync(f.attemptsDir), []);
   });
+  // A handshake timeout is an outage on a busy host: it fails over and is never a policy refusal.
   await t.test('timeout', { timeout: 20000 }, async t => {
     const f = claudePolicyFixture(t, 'policy-timeout');
     const started = Date.now();
-    assertClaudePolicyRefusal(f, await f.shim(), /timed out during initialize/);
+    const result = await f.shim();
+    assert.equal(result.code, 0, result.stderr || result.stdout);
+    const [primary, backup] = f.log().attempts;
+    assert.equal(primary.account, 'primary');
+    assert.equal(primary.outcome, 'outage');
+    assert.match(primary.reason, /timed out during initialize/);
+    assert.equal(primary.claudeRefusalKind, undefined);
+    assert.equal(backup.account, 'backup');
+    assert.equal(backup.outcome, 'ok');
     assert.ok(Date.now() - started < 18000);
-    assert.deepEqual(readdirSync(f.attemptsDir), []);
   });
 });
 

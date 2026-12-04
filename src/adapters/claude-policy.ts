@@ -100,8 +100,19 @@ export function formatInspectCause(error: unknown, fallback?: { op?: string; pat
   return subject ? `${subject}: ${detail}` : detail;
 }
 
+// A busy host can time out the CLI or fail the passwd lookup. Those are outages to retry, not route policy.
+export function claudeOutage(reason: string) {
+  return new ProviderError({ outcome: 'outage', reason: `Claude preflight: ${reason}` });
+}
+
+// ponytail: the process user never changes, so one successful passwd lookup serves every run.
+let cachedUser: { username: string; homedir: string } | undefined;
+const currentUser = () => cachedUser ??= userInfo();
+
 function cannotInspect(error: unknown, fallback?: { op?: string; path?: string }) {
-  return claudeRefusal(`cannot inspect Claude settings safely (${formatInspectCause(error, fallback)}). Check workspace and account file permissions.`);
+  const cause = formatInspectCause(error, fallback);
+  if (cause.includes('uv_os_get_passwd')) return claudeOutage(`could not look up the current user (${cause}). Retry shortly.`);
+  return claudeRefusal(`cannot inspect Claude settings safely (${cause}). Check workspace and account file permissions.`);
 }
 
 function invalidSettings(source: string) {
@@ -158,7 +169,7 @@ function readSettings(path: string, root: string, source: string, optional = fal
         file = realpathSync(path);
         initial = lstatSync(file, { bigint: true });
         if (!within(realpathSync(userHome), file) || !initial.isFile() ||
-            initial.uid !== BigInt(userInfo().uid) || (initial.mode & 0o022n)) throw new Error();
+            initial.uid !== BigInt(process.getuid!()) || (initial.mode & 0o022n)) throw new Error();
       } catch (error) {
         const code = (error as NodeJS.ErrnoException)?.code;
         if (code === 'ERR_SYSTEM_ERROR' || code === 'EACCES' || code === 'EPERM') {
@@ -435,7 +446,7 @@ function checkManaged(home: string) {
   if (process.platform === 'darwin') {
     const base = '/Library/Managed Preferences';
     const plist = 'com.anthropic.claudecode.plist';
-    candidates.push(join(base, plist), join(base, userInfo().username, plist));
+    candidates.push(join(base, plist), join(base, currentUser().username, plist));
   } else if (process.platform !== 'linux' || process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP) {
     throw claudeRefusal('managed settings cannot be verified on this platform.');
   }
@@ -462,7 +473,7 @@ function localSettings(account: Account, cwd: string, workspace: boolean, userHo
       const sharedHomeCandidate = root === hostHome && root !== cwd && source === 'project' && user &&
         sameIdentity(user.info, candidate.info);
       if (sharedHomeCandidate &&
-          candidate.info.uid === BigInt(userInfo().uid) && !(candidate.info.mode & 0o022n) &&
+          candidate.info.uid === BigInt(process.getuid!()) && !(candidate.info.mode & 0o022n) &&
           user.signature === candidate.signature) {
         sharedHomeSignature = candidate.signature;
         continue;
@@ -538,8 +549,8 @@ export function claudeLaunchPolicy(account: Account, job?: Job) {
     const inherited = environment(selected);
     env = {
       ...lockedEnv,
-      HOME: inherited.HOME ?? userInfo().homedir,
-      USER: inherited.USER ?? userInfo().username,
+      HOME: inherited.HOME ?? currentUser().homedir,
+      USER: inherited.USER ?? currentUser().username,
       PATH: childPath(inherited.PATH, cwd),
       CLAUDE_CONFIG_DIR: home,
       CLAUDE_SECURESTORAGE_CONFIG_DIR: home,

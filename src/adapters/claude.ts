@@ -3,11 +3,11 @@
 import { randomUUID } from 'node:crypto';
 import { object } from '../config.js';
 import { redact, redacted } from '../redact.js';
-import type { Account, Adapter, Attempt, Failure, Job, Model, NormEvent, Route, TokenCounts, Window } from '../types.js';
+import type { Account, Adapter, Attempt, Failure, Job, Model, NormEvent, Preflight, Route, TokenCounts, Window } from '../types.js';
 import { counts, requestId, totalCounts } from '../usage.js';
 import { cap, claudeFailure, outage } from './errors.js';
 import { collect, launch, probeMs, processFailure, ProviderError, type Process } from './process.js';
-import { claudeLaunchPolicy, claudeRefusal, dictionary, verifyClaudeSettings, verifyClaudeVersion,
+import { claudeLaunchPolicy, claudeOutage, claudeRefusal, dictionary, verifyClaudeSettings, verifyClaudeVersion,
   type ClaudeLaunch, type ClaudeLaunchPolicy } from './claude-policy.js';
 import { date, failed, json, latestReset, preflightError, records, resumeId, strings, text, validateModel } from './shared.js';
 
@@ -135,8 +135,7 @@ async function handshake(child: Process, lines: AsyncIterator<string>, policy: C
     return { models, usage: allowance };
   } catch (error) {
     if (signal?.aborted) throw claudeRefusal('the control handshake was cancelled.');
-    if (timedOut) throw claudeRefusal(`the CLI timed out during ${step}. Check the selected CLI and sign-in.`,
-      step === 'get_usage' ? 'unreadable' : 'route_policy');
+    if (timedOut) throw claudeOutage(`the CLI timed out during ${step}. Retry shortly; the host may be overloaded.`);
     throw error;
   } finally {
     clearTimeout(timeout);
@@ -479,31 +478,41 @@ export const claude: Adapter = {
     });
   },
   async preflight(account, route, job) {
-    let claudeAccountEmail: string | undefined;
-    try {
-      const policy = claudeLaunchPolicy(account, job);
-      return await policy.use(job?.signal, async launch => {
-        const identity = await authenticate(launch, job?.signal);
-        if (!job) claudeAccountEmail = identity.email;
-        const response = await controls(launch, identity, true, job?.signal);
-        const catalog = modelsFrom(response.models);
-        if (route.model) validateModel(catalog.models, route);
-        const model = catalog.resolved.get(route.model) ?? route.model;
-        const { windows, failure } = claudeAllowance(response.usage!, model);
-        return failure
-          ? { ...failure, ok: false, kind: failure.outcome, windows, subscription: true, claudeAccountEmail }
-          : { ok: true, model, windows, claudeAccountEmail, ...(job && { binding: { policy, identity } }) };
-      });
-    } catch (error) {
-      if (error instanceof SignedOut) return {
-        ok: false, kind: 'other', subscription: false, claudeRefusalKind: 'signed_out',
-        reason: job ? error.failure.reason : 'Claude is not signed in on a first-party subscription',
-      };
-      const refusal = error instanceof ProviderError ? error
-        : claudeRefusal('could not verify the route. Check the selected CLI and settings.');
-      refusal.failure.claudeRefusalKind ??= 'route_policy';
-      return { ...preflightError(refusal), claudeAccountEmail };
-    }
+    const first = await check(account, route, job);
+    if (first.ok || first.kind !== 'outage' || job?.signal?.aborted) return first;
+    // One retry after a pause: a loaded host recovers in seconds, and a second outage fails over to the next route.
+    await new Promise(resolve => setTimeout(resolve, retryMs));
+    return job?.signal?.aborted ? first : check(account, route, job);
   },
   run,
 };
+
+const retryMs = 3_000;
+
+async function check(account: Account, route: Route, job?: Job): Promise<Preflight> {
+  let claudeAccountEmail: string | undefined;
+  try {
+    const policy = claudeLaunchPolicy(account, job);
+    return await policy.use(job?.signal, async launch => {
+      const identity = await authenticate(launch, job?.signal);
+      if (!job) claudeAccountEmail = identity.email;
+      const response = await controls(launch, identity, true, job?.signal);
+      const catalog = modelsFrom(response.models);
+      if (route.model) validateModel(catalog.models, route);
+      const model = catalog.resolved.get(route.model) ?? route.model;
+      const { windows, failure } = claudeAllowance(response.usage!, model);
+      return failure
+        ? { ...failure, ok: false, kind: failure.outcome, windows, subscription: true, claudeAccountEmail }
+        : { ok: true, model, windows, claudeAccountEmail, ...(job && { binding: { policy, identity } }) };
+    });
+  } catch (error) {
+    if (error instanceof SignedOut) return {
+      ok: false, kind: 'other', subscription: false, claudeRefusalKind: 'signed_out',
+      reason: job ? error.failure.reason : 'Claude is not signed in on a first-party subscription',
+    };
+    const refusal = error instanceof ProviderError ? error
+      : claudeRefusal('could not verify the route. Check the selected CLI and settings.');
+    if (refusal.failure.outcome !== 'outage') refusal.failure.claudeRefusalKind ??= 'route_policy';
+    return { ...preflightError(refusal), claudeAccountEmail };
+  }
+}
