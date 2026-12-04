@@ -319,8 +319,8 @@ for (const mode of ['mcp-startup', 'mcp-startup-late']) {
 }
 
 for (const name of ['host', '*']) {
-  test(`acp: requiring host tools with "${name}" preserves the startup failure and stops routing`, async t => {
-    const env = setupEnv(t, [account('x1', 'codex', 'mcp-startup'), account('backup', 'codex')], [{
+  test(`acp: requiring host tools with "${name}" prevents starting a turn on either Codex route`, async t => {
+    const env = setupEnv(t, ['x1', 'backup'].map(id => account(id, 'codex', 'mcp-startup')), [{
       name: 'coding', requiredHostTools: [name], routes: ['x1', 'backup']
         .map(account => ({ account, model: 'gpt-6.2-sol', effort: 'xhigh' })),
     }]);
@@ -331,11 +331,14 @@ for (const name of ['host', '*']) {
     assert.match(response.error.message, /Host MCP server "host"/);
     assert.ok(!messageChunks(acp).some(text => text.includes('continuing without')));
     const run = readRuns(1)[0];
-    assert.deepEqual(run.attempts.map(attempt => attempt.outcome), ['other']);
+    assert.deepEqual(run.attempts.map(attempt => [attempt.account, attempt.outcome, attempt.sideEffects]), [
+      ['x1', 'outage', 'none'],
+      ['backup', 'outage', 'none'],
+    ]);
     assert.deepEqual(run.attempts[0].hostTools, {
       forwarded: ['local', 'host'], unavailable: [{ ...hostToolFailure, required: true }],
     });
-    assert.equal(readTimeline(run.run).filter(event => event.type === 'host_tool_unavailable').length, 1);
+    assert.equal(readTimeline(run.run).filter(event => event.type === 'host_tool_unavailable').length, 2);
     assert.ok(!existsSync(join(env.cwd, 'codex-turn')));
   });
 }
@@ -360,15 +363,13 @@ for (const [method, name] of [
     const env = setupEnv(t, [
       { id: 'a1', provider: 'agy', home: 'ok', bin: '/nonexistent/unexpected-agy', riskAccepted: true },
       account('x1', 'codex', 'diagnostic-replay'),
-      account('backup', 'codex'),
     ], [{ name: 'coding', requiredHostTools: ['*'], routes: [
       { account: 'a1', model: 'gemini-test', effort: null },
       { account: 'x1', model: 'gpt-6.2-sol', effort: 'xhigh' },
-      { account: 'backup', model: 'gpt-6.2-sol', effort: 'xhigh' },
     ] }]);
     const { error, recordedName } = mcpAuthFailures[method];
     const secret = 'opaque-fixture-header-value';
-    // The long-name cases also verify that opaque upstream text cannot cause failover.
+    // The long-name cases also verify that opaque upstream text cannot change the outage reason.
     const message = name === recordedName ? error.message
       : error.message.replace(`${recordedName}: `, `${name}: `) + `; Selected model is at capacity: ${secret}`;
     prepareDiagnostic(join(env.root, 'config', 'switchboard', 'diagnostic-replay'), {
@@ -391,7 +392,7 @@ for (const [method, name] of [
     ]);
     const run = readRuns(1)[0];
     const timeline = readTimeline(run.run);
-    assert.deepEqual(run.attempts.map(({ outcome }) => outcome), ['skipped', 'other']);
+    assert.deepEqual(run.attempts.map(({ outcome }) => outcome), ['skipped', 'outage']);
     assert.equal(run.attempts[1].reason, expected);
     const failure = { name, cause: 'sign-in required', required: true };
     assert.deepEqual(run.attempts[1].hostTools, { forwarded: ['local', name], unavailable: [failure] });
@@ -408,15 +409,19 @@ for (const [method, name] of [
   });
 }
 
+function prepareGoAuth(env, mode) {
+  const auth = join(env.root, 'config', 'switchboard', mode, 'data', 'opencode');
+  mkdirSync(auth, { recursive: true });
+  writeFileSync(join(auth, 'auth.json'),
+    JSON.stringify({ 'opencode-go': { type: 'api', key: 'oc_sk_fixture_test_key_00000001' } }), { mode: 0o600 });
+}
+
 for (const major of [1, 2]) {
   test(`acp: OpenCode Go v${major} receives MCP config with its subscription restriction`, async t => {
     const mode = major === 1 ? 'go-mcp-capture' : 'go-v2-mcp-capture';
     const env = setupEnv(t, [{ ...account('g1', 'opencode-go', mode), overageOffConfirmed: true }],
       [{ name: 'coding', routes: [{ account: 'g1', model: 'opencode-go/deepseek-v4.1-flash', effort: 'max' }] }]);
-    const auth = join(env.root, 'config', 'switchboard', mode, 'data', 'opencode');
-    mkdirSync(auth, { recursive: true });
-    writeFileSync(join(auth, 'auth.json'),
-      JSON.stringify({ 'opencode-go': { type: 'api', key: 'oc_sk_fixture_test_key_00000001' } }), { mode: 0o600 });
+    prepareGoAuth(env, mode);
     const acp = spawnAcp(env, 'coding', {}, ['--import', goUsageStub]);
     const created = await acp.request('session/new', { cwd: env.cwd, mcpServers: hostMcp });
     const turn = await sendPrompt(acp, created.result.sessionId, 'start here');
@@ -434,6 +439,55 @@ for (const major of [1, 2]) {
     }
   });
 }
+
+function spawnResearchAcp(t, mode) {
+  const env = setupEnv(t, [
+    { ...account('go', 'opencode-go', mode), overageOffConfirmed: true },
+    account('codex', 'codex'),
+  ], [{ name: 'research', routes: [
+    { account: 'go', model: 'opencode-go/deepseek-v4.1-flash', effort: 'max' },
+    { account: 'codex', model: 'gpt-6.2-sol', effort: 'xhigh' },
+  ] }]);
+  prepareGoAuth(env, mode);
+  return { env, acp: spawnAcp(env, 'research', {}, ['--import', goUsageStub]) };
+}
+
+test('acp: research falls back from OpenCode Go to Codex when a host MCP server fails to start', async t => {
+  const { env, acp } = spawnResearchAcp(t, 'go-v2-mcp-failed');
+  const session = await acp.request('session/new', { cwd: env.cwd, mcpServers: [hostMcp[0], { ...hostMcp[1], name: 'sentry' }] });
+  const response = await sendPrompt(acp, session.result.sessionId, 'start here');
+  assert.equal(response.result?.stopReason, 'end_turn', JSON.stringify(response.error));
+  assert.ok(messageChunks(acp).includes('ok'));
+
+  const run = readRuns(1)[0];
+  const reason = 'OpenCode Go could not connect host MCP server "sentry" (failed)';
+  assert.equal(run.outcome, 'ok');
+  assert.deepEqual(run.attempts.map(attempt => [attempt.provider, attempt.outcome, attempt.reason, attempt.sideEffects]), [
+    ['opencode-go', 'outage', reason, 'none'],
+    ['codex', 'ok', 'completed', 'none'],
+  ]);
+  const timeline = readTimeline(run.run);
+  const failover = timeline.find(event => event.type === 'failover');
+  assert.deepEqual([failover.from, failover.to, failover.reason], ['go', 'codex', reason]);
+  assert.doesNotMatch(JSON.stringify({ run, timeline }), /fixture-private-startup-error/);
+});
+
+test('acp: research stops for review when OpenCode Go disconnects after a host MCP tool runs', async t => {
+  const { env, acp } = spawnResearchAcp(t, 'go-v2-mcp-disconnect');
+  const session = await acp.request('session/new', { cwd: env.cwd, mcpServers: [{ ...hostMcp[1], name: 'sentry' }] });
+  const response = await sendPrompt(acp, session.result.sessionId, 'start here');
+  assert.match(response.error?.message ?? '', /stopped this run for review/);
+
+  const run = readRuns(1)[0];
+  assert.equal(run.outcome, 'review');
+  assert.deepEqual(run.attempts.map(attempt => [attempt.provider, attempt.outcome, attempt.sideEffects]), [
+    ['opencode-go', 'outage', 'uncertain'],
+  ]);
+  const timeline = readTimeline(run.run);
+  assert.ok(timeline.some(event => event.type === 'tool' && event.name === 'mcp__sentry__write_note'));
+  assert.ok(timeline.some(event => event.type === 'tool_end' && event.status === 'ok'));
+  assert.ok(!existsSync(join(env.cwd, 'codex-turn')));
+});
 
 test('acp: rejects invalid MCP and redacts arbitrary header and env values from run records', async t => {
   const env = setupEnv(t, [account('c1', 'claude', 'mcp-echo')],
