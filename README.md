@@ -31,6 +31,13 @@ Switchboard lets developers route coding agent runs across their existing AI sub
 
 **Requirements:** Node.js 22 or newer, and the official CLI for each subscription provider you want to use, signed in through those CLIs.
 
+### Supported platforms
+
+- **macOS** is supported.
+- **Linux** is expected to work. CI runs the test suite on Ubuntu. A real Linux install and run are still unverified. The OpenBot setup status check is macOS-only, so it shows “Can't check” on Linux.
+- **Windows** is currently unsupported. The installer and normal commands rely on Unix user IDs to verify file ownership, including config and state files. Node.js on Windows has no Unix user ID.
+- If Switchboard detects **Windows Subsystem for Linux (WSL)**, it refuses Claude routes because it can't verify Claude's managed settings there. Codex, OpenCode Go, and Antigravity routes use the same checks as on Linux and are unverified on WSL.
+
 ### Install from source
 
 ```sh
@@ -77,7 +84,7 @@ switchboard ui
 
 | Provider | Account `home` | Requirements and billing guard |
 | --- | --- | --- |
-| `claude` | `CLAUDE_CONFIG_DIR` directory | Claude Code **2.1.333** or newer stable **2.1** patch on macOS or Linux; unmanaged Claude Pro/Max sign-in, Extra Usage and spend disabled, direct Anthropic HTTPS. |
+| `claude` | `CLAUDE_CONFIG_DIR` directory | Claude Code **2.1.333** or newer stable **2.1** patch on macOS or Linux outside WSL; unmanaged Claude Pro/Max sign-in, Extra Usage and spend disabled, direct Anthropic HTTPS. |
 | `codex` | `CODEX_HOME` directory | ChatGPT sign-in with ordinary usage available (Standard service tier). Keep **Automatic reload** off in ChatGPT Settings → Usage. |
 | `opencode-go` | Isolated root with `data`, `config`, `cache`, `state` | OpenCode Go credential and `opencode-go/<model>` route. Turn Extra Usage off, verify a $0 balance, and set `overageOffConfirmed: true`. |
 | `agy` | Account `HOME` directory | Consumer subscription sign-in, `useG1Credits` disabled, zero AI credits, and `riskAccepted: true` (opt-in; blocked globally on ToS suspension). |
