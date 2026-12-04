@@ -61,7 +61,7 @@ Start the local settings page (`127.0.0.1:24719` by default, or `--port N`):
 switchboard ui
 ```
 
-1. Open the one-time link printed by `switchboard ui`. Keep that terminal open.
+1. Open the link printed by `switchboard ui` to let this browser in. After that, visit `http://127.0.0.1:24719` directly. Run `switchboard ui` again for the link, or `switchboard ui --stop` to stop settings. If you started it with `--port N`, use the same port for these commands.
 2. On the **Accounts** tab, click **Find accounts**, then **Add N accounts** (for example, **Add 1 account**).
 3. On the **Classes** tab, click **Use** on the `coding` template, then click **Save** to save the account and class.
 4. If a route shows **Model not offered**, click the route, select a model from the list, then click **Done** and **Save**.

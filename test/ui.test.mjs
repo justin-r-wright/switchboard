@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { connectUi, uiHeaders } from './ui-access.mjs';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { request } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { createServer, request } from 'node:http';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import vm from 'node:vm';
 import { createUiServer, defaultUiPort, startUi } from '../dist/ui/server.js';
 import { analyticsHistory } from '../dist/ui/analytics.js';
@@ -56,9 +58,9 @@ function isolate(t) {
   return root;
 }
 
-test('the UI launch link is single-use and each protected request needs a session token', async t => {
+test('settings require a browser cookie and a loopback Origin for mutations', async t => {
   isolate(t);
-  const { server, launchToken } = createUiServer();
+  const { server, connectKey } = createUiServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -68,6 +70,8 @@ test('the UI launch link is single-use and each protected request needs a sessio
 
   const denied = await fetch(origin);
   assert.equal(denied.status, 401);
+  assert.match(denied.headers.get('Content-Type'), /^text\/plain/);
+  assert.match(await denied.text(), /Run switchboard ui/);
   assert.equal(denied.headers.has('Access-Control-Allow-Origin'), false);
   const wrongHost = await new Promise((resolve, reject) => {
     const req = request(origin, { headers: { Host: `example.invalid:${port}` } }, response => {
@@ -80,26 +84,53 @@ test('the UI launch link is single-use and each protected request needs a sessio
   assert.equal(wrongHost.statusCode, 403);
   assert.equal(wrongHost.headers['access-control-allow-origin'], undefined);
 
-  const page = await fetch(`${origin}/?token=${launchToken}`);
+  const connect = await fetch(`${origin}/connect`);
+  const connectCode = (await connect.text()).match(/<script>([\s\S]*?)<\/script>/)[1];
+  assert.doesNotMatch(connectCode, new RegExp(connectKey));
+  assert.ok(connect.headers.get('Content-Security-Policy').includes(
+    `script-src 'sha256-${createHash('sha256').update(connectCode).digest('base64')}'`,
+  ));
+  assert.equal((await connectUi(origin, connectKey, { Origin: 'http://foreign.invalid' })).status, 403);
+  assert.equal((await connectUi(origin, 'wrong')).status, 401);
+  const redeemed = await connectUi(origin, connectKey);
+  assert.equal(redeemed.status, 200);
+  const cookie = redeemed.headers.get('Set-Cookie');
+  assert.match(cookie, /; HttpOnly; SameSite=Strict;/);
+  assert.doesNotMatch(cookie, new RegExp(connectKey));
+  const access = await uiHeaders(origin, connectKey);
+  assert.equal(access.Cookie, cookie.split(';')[0]);
+  const page = await fetch(origin, { headers: access });
   assert.equal(page.status, 200);
   const html = await page.text();
-  assert.doesNotMatch(html, new RegExp(launchToken));
+  assert.doesNotMatch(html, new RegExp(connectKey));
   const csp = page.headers.get('Content-Security-Policy');
   assert.match(csp, /frame-ancestors 'none'/);
   for (const tag of ['script', 'style']) {
     const markup = html.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))[1];
     assert.ok(csp.includes(`${tag}-src 'sha256-${createHash('sha256').update(markup).digest('base64')}'`));
   }
-  const redeem = () => fetch(origin + '/api/session', { method: 'POST', headers: { Authorization: 'Bearer ' + launchToken } });
-  const redeemed = await redeem();
-  assert.equal(redeemed.status, 200);
-  const { token } = await redeemed.json();
-  assert.notEqual(token, launchToken);
-  assert.equal((await redeem()).status, 401);
-  assert.equal((await fetch(origin + '/api/config')).status, 401);
-  assert.equal((await fetch(origin + '/api/config?token=' + token)).status, 401);
+  assert.equal((await fetch(origin + '/api/config', { headers: { Origin: origin } })).status, 401);
+  assert.equal((await fetch(origin + '/api/config', { headers: { Origin: origin, Cookie: access.Cookie } })).status, 401);
+  assert.equal((await fetch(origin + '/api/config', { headers: { ...access, Cookie: '' } })).status, 401);
+  assert.equal((await fetch(origin + '/api/config', { headers: { Authorization: 'Bearer ' + connectKey } })).status, 401);
+  assert.equal((await fetch(origin + '/api/config?token=' + connectKey)).status, 401);
+
+  for (const [method, path] of [
+    ['POST', 'account-check'], ['POST', 'account-sign-in'], ['POST', 'discover'],
+    ['POST', 'route-status'], ['POST', 'usage'], ['POST', 'cli-versions'],
+    ['POST', 'cli-update'], ['POST', 'cli-dismiss'], ['POST', 'ui-stop'],
+    ['PUT', 'config'], ['DELETE', 'config'],
+  ]) {
+    const send = headers => fetch(origin + '/api/' + path, { method, headers });
+    assert.equal((await send({ ...access, Origin: 'http://foreign.invalid' })).status, 403, path);
+    assert.equal((await send({ Cookie: access.Cookie })).status, 403, path);
+    assert.equal((await send({ Origin: origin })).status, 401, path);
+  }
+  assert.equal((await fetch(origin + '/api/usage', {
+    method: 'POST', headers: { ...access, Origin: `http://localhost:${port}` },
+  })).status, 200);
   const requestApi = (route, options = {}) => fetch(origin + '/api/' + route, {
-    ...options, headers: { Authorization: 'Bearer ' + token, ...options.headers },
+    ...options, headers: { ...access, ...options.headers },
   });
   const config = await requestApi('config');
   assert.equal(config.status, 200);
@@ -141,20 +172,18 @@ test('the UI launch link is single-use and each protected request needs a sessio
 
 test('oversized drafts reliably return 413 for both Content-Length and chunked uploads', async t => {
   isolate(t);
-  const { server, launchToken } = createUiServer();
+  const { server, connectKey } = createUiServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
   const port = server.address().port;
   const origin = `http://127.0.0.1:${port}`;
-  const { token } = await (await fetch(origin + '/api/session', {
-    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken },
-  })).json();
+  const access = await uiHeaders(origin, connectKey);
   const oversized = ' '.repeat(1024 * 1024 + 1);
   for (let i = 0; i < 20; i++) {
     const response = await fetch(origin + '/api/config', {
       method: 'PUT',
-      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      headers: { ...access, 'Content-Type': 'application/json' },
       body: oversized,
     });
     assert.equal(response.status, 413);
@@ -164,7 +193,7 @@ test('oversized drafts reliably return 413 for both Content-Length and chunked u
     const req = request(origin + '/api/config', {
       method: 'PUT',
       headers: {
-        Authorization: 'Bearer ' + token,
+        ...access,
         'Content-Type': 'application/json',
         'Transfer-Encoding': 'chunked',
       },
@@ -185,7 +214,7 @@ test('oversized drafts reliably return 413 for both Content-Length and chunked u
   });
   assert.equal(chunked.status, 413);
   assert.deepEqual(chunked.body, { error: 'Draft is too large' });
-  const followUp = await fetch(origin + '/api/config', { headers: { Authorization: 'Bearer ' + token } });
+  const followUp = await fetch(origin + '/api/config', { headers: access });
   assert.equal(followUp.status, 200);
 });
 
@@ -197,21 +226,18 @@ test('discovery is authenticated, validates draft accounts, and only probes scan
     mkdirSync(directory, { recursive: true });
     writeFileSync(join(directory, '.claude.json'), '');
   }
-  const { server, launchToken } = createUiServer();
+  const { server, connectKey } = createUiServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const redeemed = await fetch(origin + '/api/session', {
-    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken },
-  });
-  const { token } = await redeemed.json();
-  const discover = (accounts, authorization = token, contentType = 'application/json') => fetch(origin + '/api/discover', {
-    method: 'POST', headers: { 'Content-Type': contentType, Authorization: 'Bearer ' + authorization },
+  const access = await uiHeaders(origin, connectKey);
+  const discover = (accounts, cookie = access.Cookie, contentType = 'application/json') => fetch(origin + '/api/discover', {
+    method: 'POST', headers: { ...access, 'Content-Type': contentType, Cookie: cookie },
     body: JSON.stringify({ accounts }),
   });
   assert.equal((await discover([], '')).status, 401);
-  assert.equal((await discover([], token, 'text/plain')).status, 415);
+  assert.equal((await discover([], access.Cookie, 'text/plain')).status, 415);
   for (const shape of [null, {}, [null], [{ id: 'wrong', provider: 'unknown', home: '~' }],
     [{ id: 'wrong', provider: 'codex', home: '~', provides: [1] }]]) {
     const invalid = await discover(shape);
@@ -268,18 +294,15 @@ test('settings reads capabilities from each provider without probing a CLI or ch
   const cls = { name: 'pilot', requires: ['browser', 'gpu'], routes: [
     { account: 'codex', model: 'gpt-6.2-sol', effort: null },
   ] };
-  const { server, launchToken } = createUiServer();
+  const { server, connectKey } = createUiServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const session = await fetch(origin + '/api/session', {
-    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken },
-  });
-  const { token } = await session.json();
+  const access = await uiHeaders(origin, connectKey);
   const check = async (selected, draftAccounts = accounts) => {
     const response = await fetch(origin + '/api/route-status', {
-      method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      method: 'POST', headers: { ...access, 'Content-Type': 'application/json' },
       body: JSON.stringify({ accounts: draftAccounts, selected, includeCapabilities: true }),
     });
     assert.equal(response.status, 200);
@@ -345,19 +368,17 @@ test('route status shares router guards and ignores usage windows for other mode
 });
 
 async function startUiApi(t) {
-  const { server, launchToken } = createUiServer();
+  const { server, connectKey } = createUiServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
-  const origin = 'http://127.0.0.1:' + server.address().port + '/api/';
-  const { token } = await (await fetch(origin + 'session', {
-    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken, Connection: 'close' },
-  })).json();
-  return (path, method = 'GET', authenticated = true, data) => fetch(origin + path, {
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const access = await uiHeaders(origin, connectKey);
+  return (path, method = 'GET', authenticated = true, data) => fetch(origin + '/api/' + path, {
     method,
     headers: {
       Connection: 'close', // Each request closes its socket when the response completes.
-      ...(authenticated ? { Authorization: 'Bearer ' + token } : {}),
+      ...(authenticated ? access : { Origin: access.Origin }),
       ...(data === undefined ? {} : { 'Content-Type': 'application/json' }),
     },
     body: data === undefined ? undefined : JSON.stringify(data),
@@ -780,7 +801,7 @@ function loadUi({ fetch, timers, globals } = {}) {
     window: { addEventListener() {}, scrollY: 0, scrollTo() {}, ...globals?.window },
     location: { href: 'http://127.0.0.1/', pathname: '/' },
     history: { replaceState() {} },
-    sessionStorage: { getItem: () => fetch ? 'fake-session' : null, setItem() {}, removeItem() {} },
+    localStorage: { getItem: () => null },
     ...globals?.extra,
   };
   vm.createContext(context);
@@ -888,7 +909,6 @@ test('Accounts renders the generic blocked message for an unrecognized Claude ru
     saved = { version: 1, accounts: [{ id: '${id}', provider: 'claude', home: 'fixture' }], classes: [] };
     draft = structuredClone(saved);
     revision = 'fixture';
-    session = 'fixture-session';
     pane = 'accounts';
   `);
 
@@ -923,7 +943,6 @@ test('Check again keeps a run refusal until the next passing run refreshes the A
     saved = { version: 1, accounts: [{ id: '${id}', provider: 'claude', home: 'fixture' }], classes: [] };
     draft = structuredClone(saved);
     revision = '${revision}';
-    session = 'fixture-session';
     pane = 'accounts';
   `);
   const card = () => nodeText(byId('account-card-' + id));
@@ -2321,16 +2340,13 @@ test('Analytics cap window clips time but counts full tokens for the attempts it
 });
 
 async function historyApi(t) {
-  const { server, launchToken } = createUiServer();
+  const { server, connectKey } = createUiServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}/api`;
-  const redeemed = await fetch(base + '/session', {
-    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken },
-  });
-  const { token } = await redeemed.json();
-  const api = path => fetch(base + path, { headers: { Authorization: 'Bearer ' + token } });
+  const access = await uiHeaders(base, connectKey);
+  const api = path => fetch(base + path, { headers: access });
   return { base, api };
 }
 
@@ -2646,18 +2662,15 @@ async function recoveryServer(t, accounts) {
   const root = isolate(t);
   process.env.XDG_CONFIG_HOME = join(root, 'home', '.config');
   saveConfig({ version: 1, accounts, classes: [] });
-  const { server, launchToken } = createUiServer();
+  const { server, connectKey } = createUiServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
   const url = 'http://127.0.0.1:' + server.address().port + '/api/';
-  const redeemed = await fetch(url + 'session', {
-    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken },
-  });
-  const { token } = await redeemed.json();
-  const requestApi = (endpoint, body, authorization = token) => fetch(url + endpoint, {
+  const access = await uiHeaders(url, connectKey);
+  const requestApi = (endpoint, body, cookie = access.Cookie) => fetch(url + endpoint, {
     method: body ? 'POST' : 'GET',
-    headers: { Authorization: 'Bearer ' + authorization, 'Content-Type': 'application/json' },
+    headers: { ...access, Cookie: cookie, 'Content-Type': 'application/json' },
     body: body && JSON.stringify(body),
   });
   const { revision } = await (await requestApi('config')).json();
@@ -3013,110 +3026,102 @@ async function launchUiCli(t, args) {
   return { child, line, stop };
 }
 
-test('switchboard ui --port keeps the requested port across restarts and preserves launch-token and Host checks', async t => {
-  isolate(t);
+const runUiCli = (args, env = process.env) => promisify(execFile)(process.execPath, [
+  fileURLToPath(new URL('../dist/cli.js', import.meta.url)), 'ui', ...args,
+], { env, timeout: 10_000 });
+
+test('switchboard ui reconnects to the same listener and the browser cookie survives stop and restart', async t => {
+  const root = isolate(t);
   const port = await freePort();
-  const pattern = new RegExp(`^http://127\\.0\\.0\\.1:${port}/\\?token=([0-9a-f]{64})$`);
+  const args = ['--port', String(port)];
+  const origin = `http://127.0.0.1:${port}`;
+  const first = await launchUiCli(t, args);
+  const link = new URL(first.line);
+  assert.equal(link.origin, origin);
+  assert.equal(link.pathname, '/connect');
+  assert.equal(link.search, '');
+  assert.match(link.hash, /^#[0-9a-f]{64}$/);
+  const stateFile = join(statePath('ui'), `${port}.json`);
+  assert.equal(statSync(stateFile).mode & 0o777, 0o600);
+  assert.equal(statSync(statePath('ui')).mode & 0o777, 0o700);
 
-  const first = await launchUiCli(t, ['--port', String(port)]);
-  const firstMatch = pattern.exec(first.line);
-  assert.ok(firstMatch, `unexpected launch URL: ${first.line}`);
-  const token1 = firstMatch[1];
+  const { stdout } = await runUiCli(args);
+  assert.equal(stdout.trim(), first.line);
+  const access = await uiHeaders(origin, new URL(stdout.trim()).hash.slice(1));
+  assert.equal((await fetch(origin, { headers: access })).status, 200);
+  assert.equal((await fetch(origin)).status, 401);
 
-  const wrongHost = await new Promise((resolve, reject) => {
-    const req = request(`http://127.0.0.1:${port}`, { headers: { Host: `example.invalid:${port}` } }, response => {
-      response.resume();
-      resolve(response);
-    });
-    req.on('error', reject);
-    req.end();
-  });
-  assert.equal(wrongHost.statusCode, 403);
+  await assert.rejects(runUiCli(['--stop', ...args], {
+    ...process.env, XDG_STATE_HOME: join(root, 'another-state'),
+  }), /No Switchboard settings server/);
+  assert.equal(first.child.exitCode, null);
+  assert.equal((await fetch(origin + '/api/config', { headers: access })).status, 200);
 
-  const localhostResponse = await new Promise((resolve, reject) => {
-    const req = request(`http://127.0.0.1:${port}/?token=${token1}`, { headers: { Host: `localhost:${port}` } }, response => {
-      response.resume();
-      resolve(response);
-    });
-    req.on('error', reject);
-    req.end();
-  });
-  assert.equal(localhostResponse.statusCode, 200);
+  const stopped = once(first.child, 'exit');
+  await runUiCli(['--stop', ...args]);
+  assert.deepEqual(await stopped, [0, null]);
+  assert.equal(await probePortFree(port), true);
 
-  const redeem = await fetch(`http://127.0.0.1:${port}/api/session`, {
-    method: 'POST', headers: { Authorization: `Bearer ${token1}` },
-  });
-  assert.equal(redeem.status, 200);
-  assert.ok((await redeem.json()).token);
-  const secondRedeem = await fetch(`http://127.0.0.1:${port}/api/session`, {
-    method: 'POST', headers: { Authorization: `Bearer ${token1}` },
-  });
-  assert.equal(secondRedeem.status, 401);
-  await first.stop();
-
+  chmodSync(stateFile, 0o644);
+  await assert.rejects(runUiCli(args), /regular 0600 state file/);
+  chmodSync(stateFile, 0o600);
   const second = await launchUiCli(t, [`--port=${port}`]);
-  const secondMatch = pattern.exec(second.line);
-  assert.ok(secondMatch, `unexpected restart launch URL: ${second.line}`);
-  const token2 = secondMatch[1];
-  assert.notEqual(token2, token1);
-  assert.equal((await fetch(second.line)).status, 200);
-  await second.stop();
+  assert.equal(second.line, first.line);
+  assert.equal((await fetch(origin, { headers: access })).status, 200);
+  assert.equal((await fetch(origin + '/api/config', { headers: access })).status, 200);
+  const stoppedAgain = once(second.child, 'exit');
+  await runUiCli([`--port=${port}`, '--stop']);
+  assert.deepEqual(await stoppedAgain, [0, null]);
 });
 
 test('switchboard ui uses the fixed default port across restarts', async t => {
   isolate(t);
   assert.equal(defaultUiPort, 24719);
-  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
   if (await probePortFree(defaultUiPort)) {
-    const pattern = new RegExp(`^http://127\\.0\\.0\\.1:${defaultUiPort}/\\?token=([0-9a-f]{64})$`);
     const first = await launchUiCli(t, []);
-    const firstMatch = pattern.exec(first.line);
-    assert.ok(firstMatch, `unexpected default launch URL: ${first.line}`);
-    await first.stop();
-
+    assert.equal(new URL(first.line).origin, `http://127.0.0.1:${defaultUiPort}`);
+    const stopped = once(first.child, 'exit');
+    await runUiCli(['--stop']);
+    assert.deepEqual(await stopped, [0, null]);
     const second = await launchUiCli(t, []);
-    const secondMatch = pattern.exec(second.line);
-    assert.ok(secondMatch, `unexpected default restart launch URL: ${second.line}`);
-    assert.notEqual(secondMatch[1], firstMatch[1]);
+    assert.equal(second.line, first.line);
     await second.stop();
   } else {
-    const busy = spawnSync(process.execPath, [cli, 'ui'], { encoding: 'utf8', timeout: 10_000 });
-    assert.equal(busy.status, 1);
-    assert.equal(busy.stdout, '');
-    assert.match(busy.stderr, new RegExp(`Port ${defaultUiPort} is already in use`));
-    assert.match(busy.stderr, /--port/);
+    await assert.rejects(runUiCli([]), { message: new RegExp(`Port ${defaultUiPort} is already in use.*--port`) });
   }
 });
 
-test('switchboard ui exits clearly when the port is in use while keeping the first server running', async t => {
+test('switchboard ui refuses to reconnect to or stop an unrelated listener', async t => {
   isolate(t);
   const port = await freePort();
-  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+  const args = ['--port', String(port)];
+  const first = await launchUiCli(t, args);
+  const stopped = once(first.child, 'exit');
+  await runUiCli(['--stop', ...args]);
+  await stopped;
 
-  const first = await launchUiCli(t, ['--port', String(port)]);
-  const token1 = new URL(first.line).searchParams.get('token');
-
-  const second = spawnSync(process.execPath, [cli, 'ui', '--port', String(port)], {
-    encoding: 'utf8', timeout: 10_000,
+  const requests = [];
+  const other = createServer((req, res) => {
+    requests.push([req.url, req.headers.authorization]);
+    res.writeHead(204, { 'Switchboard-Instance': 'a'.repeat(64), 'Switchboard-Proof': 'b'.repeat(64) }).end();
   });
-  assert.equal(second.status, 1);
-  assert.equal(second.stdout, '');
-  assert.match(second.stderr, new RegExp(`Port ${port} is already in use`));
-  assert.match(second.stderr, /Another switchboard ui may already be running/);
-  assert.match(second.stderr, /--port/);
+  other.listen(port, '127.0.0.1');
+  await once(other, 'listening');
+  t.after(() => new Promise(resolve => other.close(resolve)));
 
-  assert.equal(first.child.exitCode, null);
-  assert.equal((await fetch(first.line)).status, 200);
-  const redeem = await fetch(`http://127.0.0.1:${port}/api/session`, {
-    method: 'POST', headers: { Authorization: `Bearer ${token1}` },
-  });
-  assert.equal(redeem.status, 200);
-
-  await assert.rejects(() => startUi({ port }), /Port \d+ is already in use.*--port/);
+  await assert.rejects(runUiCli(args), { message: /Port \d+ is already in use.*--port/ });
+  await assert.rejects(runUiCli(['--stop', ...args]), /No Switchboard settings server/);
+  assert.equal(other.listening, true);
+  assert.equal(requests.length, 2);
+  for (const [path, authorization] of requests) {
+    assert.equal(path, '/api/ui-instance');
+    assert.match(authorization, /^Switchboard [0-9a-f]{64}\.[0-9a-f]{64}$/);
+    assert.ok(!authorization.includes(new URL(first.line).hash.slice(1)));
+  }
+  assert.notEqual(requests[0][1], requests[1][1]);
   for (const badPort of [0, -1, 65536, 3000.5, Number.NaN]) {
     await assert.rejects(() => startUi({ port: badPort }), /Invalid port/);
   }
-  await first.stop();
 });
 
 test('switchboard ui rejects invalid --port values and unexpected arguments', t => {
@@ -3138,7 +3143,7 @@ test('switchboard ui rejects invalid --port values and unexpected arguments', t 
     assert.equal(result.stdout, '');
     assert.match(result.stderr, /Invalid --port value/);
   }
-  for (const args of [['--unknown'], ['24719'], ['--port', '24719', 'extra']]) {
+  for (const args of [['--unknown'], ['--stop', '--stop'], ['24719'], ['--port', '24719', 'extra']]) {
     const result = spawnSync(process.execPath, [cli, 'ui', ...args], { encoding: 'utf8', timeout: 10_000 });
     assert.equal(result.status, 1, `expected exit 1 for ${args.join(' ')}`);
     assert.equal(result.stdout, '');
