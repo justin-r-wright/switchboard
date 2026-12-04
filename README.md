@@ -1,10 +1,10 @@
 <div align="center">
 
-<!-- Banner placeholder: replace with light/dark <picture> from docs/assets/ when ready -->
-
-<h1>Switchboard</h1>
-
-<p>Local subscription router for coding agents.</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/banner-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/banner-light.svg">
+  <img src="./docs/assets/banner-light.svg" alt="Switchboard: local subscription router for coding agents" width="1280">
+</picture>
 
 <p>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
