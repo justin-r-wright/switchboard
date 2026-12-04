@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-labelledby="title">
   <title id="title">Switchboard</title>
   <g fill="none" stroke-width="5.25" stroke-linejoin="round">
-    <path stroke="#1f5fd6" d="M6 11H10L14 7H23.25"/>
-    <path stroke="#9aa4b2" d="M6 21H13L17 25H23.25"/>
+    <path stroke="#1f5fd6" d="M6 9H23.25"/>
+    <path stroke="#7d899a" d="M6 19H12L17 24H23.25"/>
   </g>
-  <rect x="2" y="6.5" width="6.5" height="19" rx="3.25" fill="#17191c"/>
-  <g fill="none" stroke="#17191c" stroke-width="2.75">
-    <circle cx="25.5" cy="7" r="3.5"/>
-    <circle cx="25.5" cy="25" r="3.5"/>
+  <rect x="2.5" y="4.5" width="5.5" height="19" rx="2.75" fill="#465367"/>
+  <g fill="none" stroke-width="2.75">
+    <circle cx="25.5" cy="9" r="3.5" stroke="#1f5fd6"/>
+    <circle cx="25.5" cy="24" r="3.5" stroke="#68768a"/>
   </g>
 </svg>
