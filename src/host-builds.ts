@@ -115,6 +115,7 @@ function acpEntry(args: string, prefix: string): { build?: string } | undefined 
 }
 
 const reconnect = 'Let existing work finish, then reconnect the host for a new session.';
+const restart = 'Let existing work finish, then restart the host to reconnect on the current build.';
 
 export function staleHostWarnings(): string[] {
   const current = gatewayActivation();
@@ -129,7 +130,7 @@ export function staleHostWarnings(): string[] {
     return entry ? [{ pid, started: Date.parse(`${row.started} UTC`), entry }] : [];
   });
   const checkpoints = legacy.length ? acpRunCheckpoints() : [];
-  const possible: number[] = [];
+  const legacyWarnings: string[] = [];
   for (const { pid, started, entry } of legacy) {
     const checkpoint = checkpoints.find(run => run.pid === pid && typeof run.started === 'string' && Date.parse(run.started) >= started &&
       // Checkpoints are shared by all installs. A known build must exist in this install.
@@ -137,15 +138,15 @@ export function staleHostWarnings(): string[] {
     const beforeStart = activations.findLast(activation => activation.at <= started);
     const duringStart = activations.some(activation => activation.at > started && activation.at < started + 1000);
     const build = entry.build ?? checkpoint?.build ?? (duringStart ? undefined : beforeStart?.build);
-    if (build) {
-      hosts.set(pid, { pid, build, host: hostLabel(checkpoint?.host) });
-    } else if (started < current.at && activations.length > 1) {
-      possible.push(pid);
+    if (build && build !== current.build) {
+      legacyWarnings.push(`${hostLabel(checkpoint?.host)} (PID ${pid}) is running outdated Switchboard build ${build.slice(0, 8)}. Current build is ${current.build.slice(0, 8)}. ${restart}`);
+    } else if (!build && started < current.at && activations.length > 1) {
+      legacyWarnings.push(`ACP host (PID ${pid}) may be running an outdated Switchboard build. Current build is ${current.build.slice(0, 8)}. ${restart}`);
     }
   }
   return [
     ...[...hosts.values()].filter(record => record.build !== current.build).map(record =>
       `${record.host} (PID ${record.pid}) is running outdated Switchboard build ${record.build.slice(0, 8)}. Current build is ${current.build.slice(0, 8)}. ${reconnect}`),
-    ...possible.map(pid => `ACP host (PID ${pid}) may be running an outdated Switchboard build. Current build is ${current.build.slice(0, 8)}. ${reconnect}`),
+    ...legacyWarnings,
   ];
 }

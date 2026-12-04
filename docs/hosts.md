@@ -69,7 +69,7 @@ Use the managed install's `bin/switchboard` and `bin/switchboard-claude` for hos
 
 Each launch resolves one release. Verify and activate the new checkout as described in the [README](../README.md#update-or-recover). Releases share the normal configuration and state directories. Keep a previous release on disk while a running process may still read from it.
 
-Switchboard doctor and settings report live ACP connections on older managed builds. The run log marks runs served by an older build. An idle connection with build reporting asks the host to reconnect when it requests a new session. Existing sessions keep their state, and a connection with a prompt in progress continues to accept sessions on its original build. For connections opened before build reporting, follow the warning in doctor or settings after the host's work finishes. These connections still serve requests until the host reconnects. If the original host name or build is unavailable, the warning gives the ACP worker's PID.
+Switchboard doctor and settings report live ACP connections on older managed builds. The run log marks runs served by an older build. An idle connection with build reporting asks the host to reconnect when it requests a new session. Existing sessions keep their state, and a connection with a prompt in progress continues to accept sessions on its original build. For connections opened before build reporting, doctor and settings ask you to let work finish and then restart the host. The restart opens a connection on the current build. If the original host name or build is unavailable, the warning gives the ACP worker's PID.
 
 | Host | What happens during an update | Continuing a conversation |
 | --- | --- | --- |

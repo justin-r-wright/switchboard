@@ -320,8 +320,8 @@ test('first activation with build reporting warns about legacy ACP and marks its
   const warnings = () => JSON.parse(f.output('doctor', '--json')).hostBuildWarnings;
   const staleWarnings = warnings();
   assert.deepEqual([...staleWarnings].sort(), [
-    `ACP host (PID ${idle.child.pid}) is running outdated Switchboard build ${a.slice(0, 8)}. Current build is ${b.slice(0, 8)}. Let existing work finish, then reconnect the host for a new session.`,
-    `Legacy host fixture (PID ${legacy.child.pid}) is running outdated Switchboard build ${a.slice(0, 8)}. Current build is ${b.slice(0, 8)}. Let existing work finish, then reconnect the host for a new session.`,
+    `ACP host (PID ${idle.child.pid}) is running outdated Switchboard build ${a.slice(0, 8)}. Current build is ${b.slice(0, 8)}. Let existing work finish, then restart the host to reconnect on the current build.`,
+    `Legacy host fixture (PID ${legacy.child.pid}) is running outdated Switchboard build ${a.slice(0, 8)}. Current build is ${b.slice(0, 8)}. Let existing work finish, then restart the host to reconnect on the current build.`,
   ]);
   await settingsWarnings(f, staleWarnings);
   await idle.finish();
@@ -331,7 +331,7 @@ test('first activation with build reporting warns about legacy ACP and marks its
   assert.equal(stale.build, a);
   assert.equal(stale.outdatedBy, b);
   assert.equal(before.outdatedBy, undefined);
-  assert.match(warnings().join('\n'), new RegExp(`PID ${legacy.child.pid}.*reconnect`));
+  assert.match(warnings().join('\n'), new RegExp(`PID ${legacy.child.pid}.*restart the host`));
   assert.equal((await legacy.prompt(sessionId, 'after')).result.stopReason, 'end_turn');
   assert.equal(f.logs()[0].outdatedBy, b);
   assert.doesNotMatch(readFileSync(join(f.state, 'runs.jsonl'), 'utf8'), /"outdatedBy"/);
