@@ -19,10 +19,10 @@ const failedTools = { forwarded, unavailable: [failure] };
 
 function run(id, started, host, hostTools) {
   return {
-    run: id, class: 'coding', platform: 'acp', started, ended, origin: { agentName: host },
+    run: id, class: 'coding', platform: 'acp', started, ended: started, origin: { agentName: host },
     outcome: 'ok', attempts: [
       { hostTools, provider: hostTools ? 'codex' : 'claude', account: 'fixture', model: 'test',
-        effort: null, outcome: 'ok', reason: 'completed', started, ended },
+        effort: null, outcome: 'ok', reason: 'completed', started, ended: started },
     ],
   };
 }
@@ -31,6 +31,7 @@ const oldOK = run('r_old', older, 'OpenBot', { forwarded });
 const newOK = run('r_new', newer, 'OpenBot', { forwarded });
 const oldFailure = run('r_old', older, 'OpenBot', failedTools);
 const newFailure = run('r_new', newer, 'OpenBot', failedTools);
+newFailure.attempts[0].ended = ended;
 const status = { ...failure, host: 'OpenBot', required: false, lastFailed: ended, run: 'r_new' };
 
 test('host tool health uses the latest attempt that forwarded a name', () => {
@@ -39,13 +40,13 @@ test('host tool health uses the latest attempt that forwarded a name', () => {
   const claude = run('r_claude', newer, 'OpenBot');
   assert.deepEqual(hostToolHealth([claude, newFailure, oldOK]), [status]);
   assert.deepEqual(hostToolHealth([{
-    ...newOK, attempts: [...newFailure.attempts, ...newOK.attempts],
+    ...newOK, attempts: [...oldFailure.attempts, ...newOK.attempts],
   }, oldFailure]), []);
 });
 
 test('host tool health tracks the same server independently on each host', () => {
   const orca = run('r_orca', older, 'Orca', failedTools);
-  assert.deepEqual(hostToolHealth([newFailure, orca]), [status, { ...status, host: 'Orca', run: 'r_orca' }]);
+  assert.deepEqual(hostToolHealth([newFailure, orca]), [status, { ...status, host: 'Orca', lastFailed: older, run: 'r_orca' }]);
 });
 
 test('doctor and log report unavailable host tools from saved runs', t => {
@@ -66,6 +67,17 @@ test('doctor and log report unavailable host tools from saved runs', t => {
   ));
   assert.deepEqual(JSON.parse(runCli('doctor', '--json')).hostTools, [status]);
   assert.match(runCli('log'), /^  codex\/fixture\/test default .+\n    host tools unavailable: posthog \(sign-in required\)$/m);
+
+  // The recovering turn took longer and started earlier than the failing attempt.
+  const recovered = structuredClone(oldOK);
+  recovered.ended = recovered.attempts[0].ended = '2026-12-02T12:01:00.000Z';
+  const unrelated = run('r_unrelated', '2026-12-02T12:02:00.000Z', 'Orca', failedTools);
+  const incomplete = run('r_incomplete', '2026-12-02T12:03:00.000Z', 'Orca', { forwarded });
+  incomplete.attempts[0].outcome = 'other';
+  writeFileSync(log, [newFailure, recovered, unrelated, incomplete].map(JSON.stringify).join('\n') + '\n');
+  assert.deepEqual(JSON.parse(runCli('doctor', '--json')).hostTools, [{
+    ...status, host: 'Orca', lastFailed: unrelated.ended, run: unrelated.run,
+  }]);
 
   const required = run('r_required', newer, 'OpenBot', { forwarded, unavailable: [{ ...failure, required: true }] });
   writeFileSync(log, JSON.stringify(required) + '\n');
