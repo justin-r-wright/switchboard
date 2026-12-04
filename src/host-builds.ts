@@ -2,9 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { currentGatewayBuild, gatewayBuild, gatewayPrefix, releaseIdPattern } from './gateway.js';
+import { gatewayActivation, gatewayActivations, gatewayBuild, gatewayPrefix, isRetainedGatewayBuild, releaseIdPattern } from './gateway.js';
 import { redact } from './redact.js';
-import { statePath } from './state.js';
+import { acpRunCheckpoints, statePath } from './state.js';
 import { atomicJson, privateDirectory, readPrivate } from './storage.js';
 
 type HostProcess = {
@@ -30,20 +30,27 @@ function privateRegistry(create = false): string | undefined {
   return hostDirectory;
 }
 
-function processStarts(): Map<number, string> | undefined {
+type Process = { started: string; args?: string };
+
+function processes(includeArgs = false): Map<number, Process> | undefined {
   try {
-    const output = execFileSync('/bin/ps', ['-ax', '-o', 'pid=,uid=,lstart='], {
-      encoding: 'utf8', env: { LC_ALL: 'C', TZ: 'UTC0' }, timeout: 1000, maxBuffer: 1024 ** 2,
+    const output = execFileSync('/bin/ps', ['-x', '-ww', '-o', `pid=,uid=,lstart=${includeArgs ? ',args=' : ''}`], {
+      encoding: 'utf8', env: { LC_ALL: 'C', TZ: 'UTC0' }, timeout: 1000, maxBuffer: 4 * 1024 ** 2,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
-    const starts = new Map<number, string>();
+    const rows = new Map<number, Process>();
     for (const line of output.split('\n')) {
-      const match = /^\s*(\d+)\s+(\d+)\s+(\S.*)$/.exec(line);
-      if (match && Number(match[2]) === process.getuid?.()) starts.set(Number(match[1]), match[3].trim());
+      const match = /^\s*(\d+)\s+(\d+)\s+(\w{3} \w{3}\s+\d{1,2} \d{2}:\d{2}:\d{2} \d{4})(?:\s+(.*))?\s*$/.exec(line);
+      if (match && Number(match[2]) === process.getuid?.()) rows.set(Number(match[1]), { started: match[3], args: match[4] });
     }
     // An incomplete or unsupported process listing must not invalidate registrations.
-    if (starts.has(process.pid)) return starts;
+    if (rows.has(process.pid)) return rows;
   } catch { /* Process inspection is advisory. */ }
+}
+
+function hostLabel(name?: string): string {
+  if (typeof name !== 'string') return 'ACP host';
+  return redact(name.replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, 120)) || 'ACP host';
 }
 
 export function registerAcpHost() {
@@ -51,11 +58,11 @@ export function registerAcpHost() {
   if (!build) return;
   let dir: string | undefined;
   try { dir = privateRegistry(true); } catch { /* advisory */ }
-  const started = dir && processStarts()?.get(process.pid);
+  const started = dir && processes()?.get(process.pid)?.started;
   if (!dir || !started) return;
   const path = join(dir, `${process.pid}-${randomUUID()}.json`);
   const setHost = (name?: string) => {
-    const host = name ? redact(name.replace(/\p{Cf}/gu, '').trim()) || 'ACP host' : 'ACP host';
+    const host = hostLabel(name);
     try { atomicJson(path, { pid: process.pid, started, build, host } satisfies HostProcess); } catch { /* advisory */ }
   };
   setHost();
@@ -67,34 +74,78 @@ export function registerAcpHost() {
   };
 }
 
-export function staleHostWarnings(): string[] {
-  const current = currentGatewayBuild();
-  if (!current) return [];
+function reportingHosts(rows: Map<number, Process>): Map<number, Omit<HostProcess, 'started'>> {
+  const hosts = new Map<number, Omit<HostProcess, 'started'>>();
   try {
     const dir = privateRegistry();
-    if (!dir) return [];
-    const entries = readdirSync(dir).sort().filter(file => filePattern.test(file));
-    const starts = entries.length ? processStarts() : undefined;
-    if (!starts) return [];
-    const warnings: string[] = [];
-    for (const file of entries) {
+    if (!dir) return hosts;
+    for (const file of readdirSync(dir).sort()) {
+      const pid = filePattern.exec(file)?.[1];
+      if (!pid) continue;
       const path = join(dir, file);
       try {
         const info = lstatSync(path);
         if (!info.isFile() || (info.mode & 0o077) !== 0 || info.size > 4096) continue;
         const record = JSON.parse(readPrivate(path, { readOnly: true }) ?? 'null') as HostProcess | null;
-        if (!record || record.pid !== Number(filePattern.exec(file)![1]) || typeof record.started !== 'string' ||
+        if (!record || record.pid !== Number(pid) || typeof record.started !== 'string' ||
             typeof record.build !== 'string' || !releaseIdPattern.test(record.build) ||
             typeof record.host !== 'string' || !record.host || /[\p{Cc}\p{Cf}]/u.test(record.host)) continue;
-        if (starts.get(record.pid) !== record.started) {
+        if (rows.get(record.pid)?.started !== record.started) {
           rmSync(path, { force: true });
-        } else if (record.build !== current) {
-          warnings.push(`${record.host} (PID ${record.pid}) is running outdated Switchboard build ${record.build.slice(0, 8)}. Current build is ${current.slice(0, 8)}. Let existing work finish, then reconnect the host for a new session.`);
+        } else {
+          hosts.set(record.pid, record);
         }
       } catch { /* Ignore unreadable or concurrently removed records. */ }
     }
-    return warnings;
-  } catch {
-    return [];
+  } catch { /* A missing registry does not rule out a legacy worker. */ }
+  return hosts;
+}
+
+function acpEntry(args: string, prefix: string): { build?: string } | undefined {
+  // ps flattens argv, so compare the complete entry path (which may contain spaces).
+  const node = args.startsWith(`${process.execPath} `) ? process.execPath
+    : /^(?:\/\S+\/)?node(?:js)?(?= )/.exec(args)?.[0];
+  if (!node) return;
+  const entry = /^(?:-- )?(.+) acp(?: [a-zA-Z0-9_-]+)?$/.exec(args.slice(node.length + 1))?.[1];
+  if (entry === join(prefix, 'bin', 'switchboard')) return {};
+  const root = join(prefix, 'releases') + '/';
+  if (!entry?.startsWith(root)) return;
+  const [build, ...file] = entry.slice(root.length).split('/');
+  if (releaseIdPattern.test(build) && file.join('/') === 'dist/cli.js') return { build };
+}
+
+const reconnect = 'Let existing work finish, then reconnect the host for a new session.';
+
+export function staleHostWarnings(): string[] {
+  const current = gatewayActivation();
+  const prefix = gatewayPrefix;
+  if (!prefix || !current) return [];
+  const rows = processes(true);
+  if (!rows) return [];
+  const hosts = reportingHosts(rows);
+  const activations = gatewayActivations(current);
+  const legacy = [...rows].flatMap(([pid, row]) => {
+    const entry = !hosts.has(pid) && row.args && acpEntry(row.args, prefix);
+    return entry ? [{ pid, started: Date.parse(`${row.started} UTC`), entry }] : [];
+  });
+  const checkpoints = legacy.length ? acpRunCheckpoints() : [];
+  const possible: number[] = [];
+  for (const { pid, started, entry } of legacy) {
+    const checkpoint = checkpoints.find(run => run.pid === pid && typeof run.started === 'string' && Date.parse(run.started) >= started &&
+      // Checkpoints are shared by all installs. A known build must exist in this install.
+      run.build && isRetainedGatewayBuild(run.build));
+    const beforeStart = activations.findLast(activation => activation.at <= started);
+    const duringStart = activations.some(activation => activation.at > started && activation.at < started + 1000);
+    const build = entry.build ?? checkpoint?.build ?? (duringStart ? undefined : beforeStart?.build);
+    if (build) {
+      hosts.set(pid, { pid, build, host: hostLabel(checkpoint?.host) });
+    } else if (started < current.at && activations.length > 1) {
+      possible.push(pid);
+    }
   }
+  return [
+    ...[...hosts.values()].filter(record => record.build !== current.build).map(record =>
+      `${record.host} (PID ${record.pid}) is running outdated Switchboard build ${record.build.slice(0, 8)}. Current build is ${current.build.slice(0, 8)}. ${reconnect}`),
+    ...possible.map(pid => `ACP host (PID ${pid}) may be running an outdated Switchboard build. Current build is ${current.build.slice(0, 8)}. ${reconnect}`),
+  ];
 }

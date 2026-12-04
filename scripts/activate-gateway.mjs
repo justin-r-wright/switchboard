@@ -8,7 +8,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  gatewayEntries, isGatewayLauncher, isLegacyGatewayLauncher, launcherSource, releaseIdPattern,
+  archiveGatewayActivation, gatewayEntries, isGatewayLauncher, isLegacyGatewayLauncher, launcherSource, releaseIdPattern,
 } from '../dist/gateway.js';
 import { withLock } from '../dist/storage.js';
 
@@ -182,6 +182,7 @@ async function activate(from, prefix) {
       installLaunchers(bin, temporary);
       if (selected === target) return;
       const pointer = join(temporary, `current-${randomUUID()}`);
+      archiveGatewayActivation(prefix);
       symlinkSync(target, pointer);
       renameSync(pointer, current);
     });

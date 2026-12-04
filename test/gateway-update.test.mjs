@@ -50,6 +50,22 @@ function candidate(root, label) {
   return checkout;
 }
 
+function legacyCandidate(root) {
+  const checkout = candidate(root, 'legacy');
+  // Model the previous release's behavior while using the same provider fixtures.
+  const acp = join(checkout, 'dist', 'acp.js');
+  const source = readFileSync(acp, 'utf8');
+  assert.ok(source.includes('const hostRegistration = registerAcpHost();'));
+  writeFileSync(acp, source.replace('const hostRegistration = registerAcpHost();', 'const hostRegistration = undefined;')
+    .replace('!inFlight.size && outdatedGatewayBuild()', 'false'));
+  const router = join(checkout, 'dist', 'router.js');
+  const routeSource = readFileSync(router, 'utf8');
+  assert.ok(routeSource.includes('log.outdatedBy ??= outdatedGatewayBuild();'));
+  writeFileSync(router, routeSource.replace('outdatedBy: outdatedGatewayBuild(), ', '')
+    .replace('log.outdatedBy ??= outdatedGatewayBuild();', ''));
+  return checkout;
+}
+
 async function fixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'switchboard-gateway-')));
   const home = join(root, 'home');
@@ -132,8 +148,9 @@ async function fixture(t) {
     return worker;
   }
 
-  function acp(className, path = cli, name = 'Orca fixture') {
-    const worker = start(path, className ? ['acp', className] : ['acp']);
+  function acp(className, command = cli, name = 'Orca fixture') {
+    const [bin, ...args] = Array.isArray(command) ? command : [command];
+    const worker = start(bin, [...args, 'acp', ...(className ? [className] : [])]);
     let nextId = 0;
     function request(method, params) {
       const id = ++nextId;
@@ -186,6 +203,29 @@ async function fixture(t) {
     root, cwd, env, prefix, state, cli, shim, acp, start, activate, activateRaw, shimTurn, receipts, output, recover, logs,
     starts, release,
   };
+}
+
+async function settingsWarnings(f, expected) {
+  const settings = f.start(process.execPath, ['--input-type=module', '-e', `
+    import { pathToFileURL } from 'node:url';
+    const { createUiServer } = await import(pathToFileURL(process.argv[1]).href);
+    const { server, launchToken } = createUiServer();
+    server.listen(0, '127.0.0.1', () => console.log(JSON.stringify({ port: server.address().port, launchToken })));
+  `, join(f.prefix, 'current', 'dist', 'ui', 'server.js')]);
+  const { port, launchToken } = await settings.frame(frame => frame.port, 'loopback settings');
+  const origin = `http://127.0.0.1:${port}`;
+  const sessionResponse = await fetch(`${origin}/api/session`, {
+    method: 'POST', headers: { Authorization: `Bearer ${launchToken}` },
+  });
+  assert.equal(sessionResponse.status, 200);
+  const { token } = await sessionResponse.json();
+  for (const endpoint of ['doctor', 'hosts']) {
+    const response = await fetch(`${origin}/api/${endpoint}`, { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).hostBuildWarnings, expected);
+  }
+  settings.child.kill('SIGTERM');
+  await settings.closed;
 }
 
 test('launchers and package bins start node only from absolute PATH entries outside the checkout', async t => {
@@ -263,6 +303,51 @@ test('activation upgrades launchers written by the previous release once', async
   assert.equal(readFileSync(f.cli, 'utf8'), foreignLauncher);
 });
 
+test('first activation with build reporting warns about legacy ACP and marks its stale runs', async t => {
+  const f = await fixture(t);
+  const a = f.activate(legacyCandidate(f.root));
+  const legacy = f.acp(undefined, f.cli, 'Legacy host fixture');
+  const idle = f.acp('coding', [process.execPath, join(f.prefix, 'releases', a, 'dist', 'cli.js')]);
+  await legacy.initialize();
+  await idle.initialize();
+  const { sessionId } = (await legacy.session('legacy')).result;
+  assert.equal((await legacy.prompt(sessionId, 'before')).result.stopReason, 'end_turn');
+  const held = legacy.prompt(sessionId, 'acp-held');
+  held.catch(() => {});
+  await until(() => f.starts().find(({ turn }) => turn === 'acp-held'), 'legacy prompt to start');
+
+  const b = f.activate(candidate(f.root, 'reporting'));
+  const warnings = () => JSON.parse(f.output('doctor', '--json')).hostBuildWarnings;
+  const staleWarnings = warnings();
+  assert.deepEqual([...staleWarnings].sort(), [
+    `ACP host (PID ${idle.child.pid}) is running outdated Switchboard build ${a.slice(0, 8)}. Current build is ${b.slice(0, 8)}. Let existing work finish, then reconnect the host for a new session.`,
+    `Legacy host fixture (PID ${legacy.child.pid}) is running outdated Switchboard build ${a.slice(0, 8)}. Current build is ${b.slice(0, 8)}. Let existing work finish, then reconnect the host for a new session.`,
+  ]);
+  await settingsWarnings(f, staleWarnings);
+  await idle.finish();
+  f.release('acp-held');
+  assert.equal((await held).result.stopReason, 'end_turn');
+  const [stale, before] = f.logs();
+  assert.equal(stale.build, a);
+  assert.equal(stale.outdatedBy, b);
+  assert.equal(before.outdatedBy, undefined);
+  assert.match(warnings().join('\n'), new RegExp(`PID ${legacy.child.pid}.*reconnect`));
+  assert.equal((await legacy.prompt(sessionId, 'after')).result.stopReason, 'end_turn');
+  assert.equal(f.logs()[0].outdatedBy, b);
+  assert.doesNotMatch(readFileSync(join(f.state, 'runs.jsonl'), 'utf8'), /"outdatedBy"/);
+
+  // The old worker still owns its sessions. The warning prompts the host to
+  // reconnect after its queue drains, through the same installed launcher.
+  await legacy.finish();
+  assert.deepEqual(warnings(), []);
+  const fresh = f.acp();
+  assert.equal((await fresh.initialize()).result.agentInfo.version, 'fixture-reporting');
+  await fresh.finish();
+  const c = f.activate(candidate(f.root, 'next'));
+  assert.notEqual(c, b);
+  assert.equal(f.logs()[0].outdatedBy, b);
+});
+
 test('activation reports stale ACP workers, drains existing sessions and switches new connections', async t => {
   const f = await fixture(t);
   const a = f.activate(candidate(f.root, 'a'));
@@ -306,26 +391,7 @@ test('activation reports stale ACP workers, drains existing sessions and switche
     assert.ok(warning.includes(a.slice(0, 8)) && warning.includes(b.slice(0, 8)), warning);
   }
   assert.ok(f.output('doctor').includes(`Warning: ${stale[0]}`));
-  const settings = f.start(process.execPath, ['--input-type=module', '-e', `
-    import { pathToFileURL } from 'node:url';
-    const { createUiServer } = await import(pathToFileURL(process.argv[1]).href);
-    const { server, launchToken } = createUiServer();
-    server.listen(0, '127.0.0.1', () => console.log(JSON.stringify({ port: server.address().port, launchToken })));
-  `, join(f.prefix, 'current', 'dist', 'ui', 'server.js')]);
-  const { port, launchToken } = await settings.frame(frame => frame.port, 'loopback settings');
-  const origin = `http://127.0.0.1:${port}`;
-  const sessionResponse = await fetch(`${origin}/api/session`, {
-    method: 'POST', headers: { Authorization: `Bearer ${launchToken}` },
-  });
-  assert.equal(sessionResponse.status, 200);
-  const { token } = await sessionResponse.json();
-  for (const endpoint of ['doctor', 'hosts']) {
-    const response = await fetch(`${origin}/api/${endpoint}`, { headers: { Authorization: `Bearer ${token}` } });
-    assert.equal(response.status, 200);
-    assert.deepEqual((await response.json()).hostBuildWarnings, stale);
-  }
-  settings.child.kill('SIGTERM');
-  await settings.closed;
+  await settingsWarnings(f, stale);
   idle.child.kill('SIGKILL');
   await idle.closed;
   assert.equal(warnings().length, 2);
