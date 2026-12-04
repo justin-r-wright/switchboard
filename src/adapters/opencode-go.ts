@@ -314,10 +314,12 @@ async function runV2(account: Account, route: Route, job: Job, emit: (event: Nor
     for (;;) {
       const configured = records(object(await (await request('/mcp')).json()).data);
       const statuses = new Map(configured.map(server => [server.name, object(server.status).status]));
-      const expected = job.mcpServers.map(host => statuses.get(host.name));
-      if (expected.every(status => status === 'connected')) break;
-      if (expected.some(status => status !== 'pending' && status !== 'connected')) {
-        throw new ProviderError(failed('OpenCode Go could not connect the host MCP servers'));
+      const expected = job.mcpServers.map(({ name }) => ({ name, status: statuses.get(name) }));
+      if (expected.every(({ status }) => status === 'connected')) break;
+      const unavailable = expected.find(({ status }) => status !== 'pending' && status !== 'connected');
+      if (unavailable) {
+        const status = unavailable.status === 'failed' ? 'failed' : 'unavailable';
+        throw new ProviderError(outage(`OpenCode Go could not connect host MCP server "${unavailable.name}" (${status})`));
       }
       if (Date.now() >= deadline) throw new ProviderError(outage('OpenCode Go host MCP setup timed out'));
       await delay(100, undefined, { signal: process.signal });
