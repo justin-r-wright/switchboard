@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import {
   cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync,
@@ -12,6 +13,7 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { launcherSource, legacyLauncherSource, nodePrologue } from '../dist/gateway.js';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const installer = join(repo, 'scripts', 'activate-gateway.mjs');
@@ -181,10 +183,85 @@ async function fixture(t) {
   const starts = () => jsonLines(join(cwd, 'gateway-starts.jsonl'));
   const release = turn => writeFileSync(join(cwd, `release-${turn}`), '');
   return {
-    root, cwd, prefix, state, cli, shim, acp, start, activate, activateRaw, shimTurn, receipts, output, recover, logs,
+    root, cwd, env, prefix, state, cli, shim, acp, start, activate, activateRaw, shimTurn, receipts, output, recover, logs,
     starts, release,
   };
 }
+
+test('launchers and package bins start node only from absolute PATH entries outside the checkout', async t => {
+  const f = await fixture(t);
+  f.activate(candidate(f.root, 'a'));
+  const cliEntry = join(repo, 'dist', 'cli.js');
+  const shimEntry = join(repo, 'dist', 'shim', 'claude.js');
+  for (const entry of [f.cli, f.shim, cliEntry, shimEntry]) {
+    assert.ok(readFileSync(entry, 'utf8').startsWith(nodePrologue), entry);
+  }
+
+  const marker = join(f.root, 'repo-node-ran');
+  const markerScript = `#!/bin/sh\n: > '${marker.replaceAll("'", "'\\''")}'\n`;
+  const bin = join(f.cwd, 'bin');
+  const sub = join(f.cwd, 'sub');
+  mkdirSync(bin);
+  mkdirSync(sub);
+  for (const dir of [f.cwd, bin]) writeFileSync(join(dir, 'node'), markerScript, { mode: 0o755 });
+
+  const nodeDir = dirname(process.execPath);
+  const runners = [[f.cli], ['/bin/sh', f.cli], ['/bin/sh', cliEntry]];
+  if (existsSync('/bin/dash')) runners.push(['/bin/dash', f.cli]);
+
+  for (const [command, ...args] of runners) {
+    function run(path, cwd = f.cwd) {
+      const result = spawnSync(command, [...args, '--help'], {
+        cwd, env: { ...f.env, PATH: path }, encoding: 'utf8', timeout: limit,
+      });
+      assert.ifError(result.error);
+      assert.equal(existsSync(marker), false, `${command} ${args.join(' ')} with PATH=${path} from ${cwd}`);
+      return result;
+    }
+
+    run(':/usr/bin:/bin');
+    run('.:/usr/bin:/bin');
+    for (const [path, cwd] of [
+      [`:${nodeDir}:/usr/bin:/bin`], [`.:${nodeDir}`], [`${bin}:${nodeDir}`], [`${bin}:${nodeDir}`, sub],
+      [`${nodeDir}:/usr/bin:/bin`],
+    ]) {
+      const result = run(path, cwd);
+      assert.equal(result.status, 0, result.stderr);
+      assert.ok(result.stdout.startsWith('Usage:'), result.stdout);
+    }
+  }
+});
+
+test('activation upgrades launchers written by the previous release once', async t => {
+  const f = await fixture(t);
+  const launchers = [
+    ['switchboard', f.cli, '2f654067e1beb67ae7919f54a40a626edb6b8551c87e56d74f01fa8fb553e290'],
+    ['switchboard-claude', f.shim, '8930a1d9a38d5d45c6a8b6df1a7bf21dc4e1e1498b781ac06a1b6273508ba293'],
+  ];
+  mkdirSync(f.prefix, { mode: 0o700 });
+  mkdirSync(join(f.prefix, 'bin'), { mode: 0o700 });
+  for (const [name, path, hash] of launchers) {
+    const legacy = legacyLauncherSource(name);
+    assert.equal(createHash('sha256').update(legacy).digest('hex'), hash);
+    writeFileSync(path, legacy, { mode: 0o700 });
+  }
+
+  f.activate(candidate(f.root, 'a'));
+  for (const [name, path] of launchers) assert.equal(readFileSync(path, 'utf8'), launcherSource(name));
+  assert.equal(f.output('run', 'coding', '--', 'after-migration').trim(), 'done-after-migration');
+
+  const inode = lstatSync(f.cli).ino;
+  f.activate(candidate(f.root, 'b'));
+  assert.equal(lstatSync(f.cli).ino, inode);
+
+  const foreignLauncher = '#!/bin/sh\necho other\n';
+  rmSync(f.cli);
+  writeFileSync(f.cli, foreignLauncher, { mode: 0o700 });
+  const result = f.activateRaw(candidate(f.root, 'c'));
+  assert.equal(result.status, 1, result.error?.message ?? result.stderr);
+  assert.match(result.stderr, /Refusing to replace an existing launcher/);
+  assert.equal(readFileSync(f.cli, 'utf8'), foreignLauncher);
+});
 
 test('activation pins resident ACP workers, preserves queued work and history, and switches new launches', async t => {
   const f = await fixture(t);

@@ -311,6 +311,7 @@ async function main() {
       claudeArgs, claudeInput: message, resume: previous, signal,
     }, {
       event(event, attempt) {
+        if (event.type === 'host_tool_unavailable') return;
         if (event.type === 'claude') {
           if (event.raw.type === 'system') {
             init(event.raw);

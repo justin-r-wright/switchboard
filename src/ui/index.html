@@ -134,6 +134,20 @@ body:has(#savebar:not([hidden])) .toast{bottom:72px}
 .account-recovery{grid-column:1/-1;display:grid;gap:var(--s3);padding-top:var(--s4);border-top:1px solid var(--line)}
 .account-recovery .reason{font-weight:500}
 .account-recovery .reuse{justify-self:start;max-width:100%;height:auto;min-height:32px;padding-block:var(--s1)}
+.refusal-head{display:grid;grid-template-columns:20px minmax(0,1fr);gap:var(--s2);align-items:start}
+.refusal-head .mk{width:16px;height:16px;margin-top:2px}
+.account-recovery h3.refusal-title{margin:0;font-size:var(--fs-3);font-weight:600}
+.refusal-indent,.refusal-steps{padding-inline-start:28px}
+.refusal-steps{list-style:none;margin:0;display:grid;gap:var(--s2);counter-reset:refusal-step}
+.refusal-steps li{counter-increment:refusal-step;display:flex;flex-wrap:wrap;gap:var(--s2) var(--s3);align-items:center;font-size:var(--fs-2)}
+.refusal-steps li::before{content:counter(refusal-step);flex:none;display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;border:1.5px solid var(--control-line);font-size:var(--fs-1);font-weight:600}
+.refusal-toggle{white-space:nowrap}
+.refusal-toggle i{display:inline-block;vertical-align:-2px;width:24px;height:14px;border-radius:var(--r-pill);border:1.5px solid var(--muted);position:relative;margin-inline-start:var(--s1)}
+.refusal-toggle i::after{content:"";position:absolute;left:2px;top:2px;width:7px;height:7px;border-radius:50%;background:var(--muted)}
+.refusal-details{min-width:0}
+.refusal-details summary{cursor:pointer;font-size:var(--fs-1);font-weight:500;color:var(--muted)}
+.refusal-details pre{margin:var(--s2) 0 0;max-height:200px;overflow:auto;padding:var(--s2);background:var(--surface-2);border-radius:var(--r1);font:400 var(--fs-1)/1.5 var(--font-mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.refusal-link{margin-inline-start:var(--s2);font-size:var(--fs-1);white-space:nowrap}
 .sign-in-command,.sign-in-paths{border-radius:var(--r1);background:var(--surface-2)}
 .sign-in-command{border:1px solid var(--line)}
 .sign-in-command .between{gap:var(--s2);padding:var(--s2) var(--s3);border-bottom:1px solid var(--line)}
@@ -165,7 +179,7 @@ body:has(#savebar:not([hidden])) .toast{bottom:72px}
 
 /* Runs */
 .runs{overflow:hidden}
-.rr{display:grid;grid-template-columns:24px 84px minmax(110px,150px) 110px 88px minmax(180px,1fr) 150px 56px;gap:var(--s3);align-items:center;padding:var(--s2) var(--s4);border-top:1px solid var(--line);font-size:var(--fs-2)}
+.rr{display:grid;grid-template-columns:24px 84px minmax(110px,150px) 110px 184px minmax(180px,1fr) 150px 56px;gap:var(--s3);align-items:center;padding:var(--s2) var(--s4);border-top:1px solid var(--line);font-size:var(--fs-2)}
 .rr.h{border-top:0;font-size:var(--fs-1);color:var(--muted);font-weight:500;background:var(--surface-2)}
 .path{display:flex;align-items:center;gap:3px}
 .path .ar{color:var(--muted);font-size:10px}
@@ -179,6 +193,8 @@ body:has(#savebar:not([hidden])) .toast{bottom:72px}
 .ar2{display:grid;grid-template-columns:22px 150px minmax(170px,1fr) 64px 96px minmax(160px,1.2fr) 90px;gap:var(--s3);align-items:center;padding:6px var(--s3);font-size:var(--fs-1);border-top:1px solid var(--line)}
 .ar2.h{border-top:0;color:var(--muted);font-weight:500;background:var(--surface-2)}
 .ar2.skip{color:var(--muted)}
+.policy-reason{font-size:var(--fs-2);overflow-wrap:anywhere}
+.policy-reason code{font-family:var(--font-mono)}
 
 /* Run history filters and timeline */
 
@@ -328,7 +344,11 @@ details summary{cursor:pointer;font-size:var(--fs-2);font-weight:500;color:var(-
   details summary{line-height:44px}
   .ac,.ac.account-recovering{grid-template-columns:minmax(0,1fr);padding:var(--s3);gap:var(--s3)}
   .ac .account-actions{justify-content:flex-start}
+  .account-usage .insight-link{min-height:44px}
   .account-recovery .reuse{width:100%;min-height:44px;justify-content:center;text-align:center}
+  .refusal-indent,.refusal-steps{padding-inline-start:0}
+  .refusal-steps li>span{flex:1 1 0;min-width:0}
+  .refusal-steps li .btn{flex-basis:calc(100% - 32px);margin-inline-start:32px;height:44px;justify-content:center}
   .rr.h{display:none}
   .rr{grid-template-columns:44px 1fr auto;grid-template-areas:"c k o" "c a a" "c r r" "c p w";row-gap:6px}
   .rr>:nth-child(1){grid-area:c;align-self:start} .rr>:nth-child(2){grid-area:w;justify-self:end;font-size:var(--fs-1);color:var(--muted)}
@@ -340,6 +360,8 @@ details summary{cursor:pointer;font-size:var(--fs-2);font-weight:500;color:var(-
   .ar2{grid-template-columns:22px 1fr auto;grid-template-areas:"i a o" "i m l" "i why r";row-gap:2px}
   .ar2>:nth-child(1){grid-area:i;align-self:start} .ar2>:nth-child(2){grid-area:a} .ar2>:nth-child(3){grid-area:m} .ar2>:nth-child(4){grid-area:l;justify-self:end}
   .ar2>:nth-child(5){grid-area:o;justify-self:end} .ar2>:nth-child(6){grid-area:why} .ar2>:nth-child(7){grid-area:r;justify-self:end}
+  .ar2.policy-attempt>:nth-child(6){grid-column:2/-1}
+  .ar2.policy-attempt>:nth-child(7){grid-row:4}
   .seg{grid-template-columns:1fr 1fr}
   .savebar{padding:var(--s3) var(--s4)}
   .lbl-long{display:none}
@@ -423,18 +445,22 @@ button.back{display:none}
 .bar:indeterminate::-webkit-progress-bar{background:transparent}
 @keyframes scan{to{background-position:170% 0}}
 @media (max-width:1199px){
-  .rr{grid-template-columns:24px minmax(54px,.7fr) minmax(70px,.9fr) minmax(60px,.85fr) 88px minmax(110px,1.5fr) minmax(75px,1fr) 40px}
+  .rr{grid-template-columns:24px minmax(54px,.7fr) minmax(70px,.9fr) minmax(60px,.85fr) 184px minmax(110px,1.5fr) minmax(75px,1fr) 40px}
   .ar2{grid-template-columns:22px minmax(54px,.8fr) minmax(70px,1fr) 48px minmax(58px,.6fr) minmax(80px,1fr) minmax(42px,.5fr)}
+}
+@media (max-width:949px){
+  .run-completed{height:auto;min-height:22px;padding-block:2px;white-space:normal;overflow-wrap:break-word;text-wrap:balance}
 }
 @media (min-width:641px) and (max-width:949px){
   .classes{grid-template-columns:145px minmax(0,1fr);gap:var(--s3)}
   .editor{padding:var(--s3)}
   .ac{grid-template-columns:180px 1fr}
-  .rr{grid-template-columns:24px minmax(0,.85fr) minmax(0,1fr) minmax(0,.8fr) 74px minmax(0,1.4fr) minmax(0,1fr) 40px;gap:var(--s2)}
+  .rr{grid-template-columns:24px minmax(0,.85fr) minmax(0,1fr) minmax(0,.8fr) 116px minmax(0,1.4fr) minmax(0,1fr) 40px;gap:var(--s2)}
 }
 @media (max-width:640px){
   button.back{display:inline-flex;align-self:flex-start}
   .rr{grid-template-columns:44px minmax(0,1fr) auto;gap:6px var(--s2)}
+  .st-row .refusal-link{display:block;margin-inline-start:0}
   .ar2{grid-template-columns:22px minmax(0,1fr) auto;gap:var(--s1)}
   .tab{min-width:0;gap:3px}
   .tabs{overflow:visible}
@@ -669,6 +695,10 @@ button[aria-pressed=true],button.btn[aria-pressed=true]{background:var(--accent-
 .gmem .who{display:flex;gap:var(--s2);flex-wrap:wrap;align-items:center;min-width:0}
 .gmem .who b{font-weight:600}
 .gmem .meter{min-width:0}
+.gmem .meter .l{gap:var(--s2)}
+.gmem .meter .l .trunc{white-space:normal;overflow-wrap:anywhere}
+.gmem .meter .l .num{white-space:nowrap}
+.group-window-details{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s2);margin-top:var(--s1);font-size:var(--fs-1)}
 .group-empty-bar{display:block;height:5px;width:100%;border-radius:var(--r-pill);background:var(--line)}
 .summary.g{grid-template-areas:"n t s st" ". . m m";row-gap:var(--s1)}
 .summary.g .pos{grid-area:n}.summary.g .provider{grid-area:t}.summary.g .say{grid-area:s}.summary.g .st{grid-area:st}
@@ -728,6 +758,7 @@ button[aria-pressed=true],button.btn[aria-pressed=true]{background:var(--accent-
 .dial .cap{stroke:var(--risk);stroke-dasharray:2 1.5}
 .dial.stale :is(.arc,.cap){opacity:.45}
 .dial:is(.stale,.failed)::after{content:"";position:absolute;top:1px;right:1px;width:var(--s2);height:var(--s2);border-radius:50%;background:var(--warn);box-shadow:0 0 0 2px var(--surface)}
+.dial.scoped-cap::before{content:"";position:absolute;bottom:1px;left:1px;width:var(--s2);height:var(--s2);border-radius:50%;background:var(--risk);box-shadow:0 0 0 2px var(--surface)}
 .dial .more{font-size:var(--fs-1);font-weight:600;color:var(--muted);padding-right:6px}
 .usage-pop{position:absolute;z-index:3;top:calc(100% + var(--s2));right:0;width:min(420px,calc(100vw - 2 * var(--s4)));max-height:calc(100vh - 52px - var(--s4));display:flex;flex-direction:column;padding:var(--s3);box-shadow:var(--shadow-1);opacity:0;visibility:hidden;transform:translateY(calc(-1 * var(--s1)));transition:opacity var(--dur) var(--ease),transform var(--dur) var(--ease),visibility var(--dur)}
 .usage-pop.open{opacity:1;visibility:visible;transform:none}
@@ -798,6 +829,24 @@ button[aria-pressed=true],button.btn[aria-pressed=true]{background:var(--accent-
 .host-status .src{font-size:var(--fs-1);color:var(--muted);overflow-wrap:anywhere}
 .host-section h3{font-size:var(--fs-2);display:flex;gap:var(--s2);align-items:baseline;margin-bottom:var(--s3)}
 .host-section h3 .muted{font-weight:400}
+.badge.warn{background:color-mix(in srgb,var(--warn) 14%,var(--surface));color:var(--warn)}
+.host-tools h3{align-items:center}
+.htools{border:1px solid var(--line);border-radius:var(--r1);overflow:hidden}
+.htools ul{list-style:none;margin:0;padding:0}
+.htool{display:grid;grid-template-columns:22px minmax(0,1fr) auto;grid-template-areas:"mk name when" ". why link";column-gap:var(--s2);row-gap:2px;align-items:start;padding:var(--s2) var(--s3)}
+.htool+.htool,.htools .fix{border-top:1px solid var(--line)}
+.htool .mk{grid-area:mk;margin-top:4px}
+.htool .nm{grid-area:name;min-height:22px;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);min-width:0}
+.htool .nm b{font:600 var(--fs-2) var(--font-mono);overflow-wrap:anywhere;min-width:0}
+.htool time{grid-area:when;justify-self:end;font-size:var(--fs-1);color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap;line-height:22px}
+.htool .why{grid-area:why;align-self:center;font-size:var(--fs-1);color:var(--muted);overflow-wrap:anywhere;min-width:0}
+.htool .why .cause{color:var(--fg);font-weight:500}
+.htool .lnk{grid-area:link;justify-self:end;align-self:center;font-size:var(--fs-1);white-space:nowrap}
+.htool.req{background:color-mix(in srgb,var(--risk) 8%,var(--surface))}
+.htool.req .why .stop{color:var(--risk);font-weight:500}
+.htools .fix{padding:var(--s2) var(--s3);background:var(--surface-2);font-size:var(--fs-2);overflow-wrap:anywhere}
+.htl b{color:var(--fg);font:600 var(--fs-1) var(--font-mono)}
+.htl .risk-text{color:var(--risk);font-weight:600}
 .hsteps{list-style:none;margin:0;padding:0;display:grid;gap:var(--s4)}
 .hstep{display:grid;grid-template-columns:20px minmax(0,1fr);gap:var(--s3);align-items:start}
 .hstep>div{display:grid;gap:var(--s2);min-width:0}
@@ -827,6 +876,7 @@ details.undo[open] summary{margin-bottom:var(--s3)}
   .connect-head .insight-tools{width:100%}
   .connect-head .insight-tools select{flex:1}
   .connect-page .cl{min-height:52px}
+  .htool{padding-block:var(--s1) 0}
   .val{padding:10px var(--s3)}
   .hfields{grid-template-columns:minmax(0,1fr) auto;row-gap:var(--s1)}
   .hfields dt{grid-column:1/-1;margin-top:var(--s2)}
@@ -861,7 +911,7 @@ details.undo[open] summary{margin-bottom:var(--s3)}
 </header>
 <nav class="tabs" role="tablist" aria-label="Settings">
   <button class="tab" role="tab" id="tab-classes" aria-controls="panel" aria-selected="true" data-tab="classes">Classes <span class="count" id="class-count"></span></button>
-  <button class="tab" role="tab" id="tab-accounts" aria-controls="panel" aria-selected="false" data-tab="accounts" tabindex="-1">Accounts <span class="count" id="account-count"></span></button>
+  <button class="tab" role="tab" id="tab-accounts" aria-controls="panel" aria-selected="false" data-tab="accounts" tabindex="-1">Accounts <span class="count" id="account-count"></span> <span class="badge" id="account-refusal-count" aria-hidden="true" hidden></span></button>
   <button class="tab" role="tab" id="tab-runs" aria-controls="panel" aria-selected="false" data-tab="runs" tabindex="-1">Runs</button>
   <button class="tab" role="tab" id="tab-analytics" aria-controls="panel" aria-selected="false" data-tab="analytics" tabindex="-1">Analytics</button>
   <button class="tab" role="tab" id="tab-review" aria-controls="panel" aria-selected="false" aria-label="Needs review" data-tab="review" tabindex="-1"><span class="long">Needs review</span><span class="short">Review</span> <span class="badge" id="review-count" hidden></span></button>
@@ -921,11 +971,13 @@ let openRoute, changingAccount = false;
 let runs = [], runError;
 const expandedRuns = new Set();
 const runDetails = new Map();
-const runFilters = { class: '', agent: '', result: 'all', failover: false };
+const defaultRunFilters = { class: '', agent: '', result: 'all', failover: false };
+const runFilters = { ...defaultRunFilters };
 let doctorReport, doctorError, checking = false, doctorGeneration = 0;
 let capabilityReports = new Map(), refreshEditingCapabilities;
 let checkingAccount;
-const checkErrors = new Set();
+const checkErrors = new Map();
+let claudeRunChecks = new Map(), claudeRunCheckTimer, claudeRunCheckPending = false;
 const signInFeedback = new Map();
 let discovery;
 let statusGeneration = 0, statuses = [], groupRouteStatuses = new Map();
@@ -1208,6 +1260,7 @@ function showConnection(show) {
 
 function expire() {
   expired = true;
+  clearTimeout(claudeRunCheckTimer);
   clearTimeout(cliPollTimer);
   cliPendingUpdates.clear();
   if (cliBatch) {
@@ -1267,7 +1320,10 @@ function acceptConfig(snapshot, keep = selected?.name) {
   catalog.clear();
   if (draft.classes.length) setup = undefined;
   renderUsageDial();
-  if (accountsChanged) void readCliVersions();
+  if (accountsChanged) {
+    claudeRunChecks.clear();
+    void readCliVersions();
+  }
 }
 
 async function readConfig() {
@@ -1279,6 +1335,7 @@ async function readConfig() {
       loading = false;
       acceptConfig(snapshot);
       render();
+      void readClaudeRunChecks();
       if (doctorReport || doctorError) {
         doctorReport = undefined;
         void checkAccounts();
@@ -1297,7 +1354,7 @@ async function readConfig() {
   } finally { loading = false; }
 }
 
-async function checkAccounts(account) {
+async function checkAccounts(account, manual = Boolean(account)) {
   if (account && (checking || !savedCardAccount(account))) return;
   const id = account?.id;
   const generation = ++doctorGeneration;
@@ -1317,12 +1374,13 @@ async function checkAccounts(account) {
   try {
     const result = id ? await api('account-check', { method: 'POST', data: { account: id, revision } }) : await api('doctor');
     if (generation !== doctorGeneration || result.revision !== revision) return;
-    doctorReport = id ? { ...result, accounts: [...(doctorReport?.accounts ?? []).filter(row => row.id !== id), ...result.accounts] } : result;
+    const accounts = result.accounts.map(row => ({ ...row, manual }));
+    doctorReport = { ...result, accounts: id ? [...(doctorReport?.accounts ?? []).filter(row => row.id !== id), ...accounts] : accounts };
   } catch (error) {
     if (generation !== doctorGeneration) return;
     if (id) {
-      checkErrors.add(id);
-      if (doctorReport) doctorReport.accounts = doctorReport.accounts.filter(row => row.id !== id);
+      checkErrors.set(id, Date.now());
+      if (doctorReport && account.provider !== 'claude') doctorReport.accounts = doctorReport.accounts.filter(row => row.id !== id);
     } else {
       doctorReport = undefined;
       doctorError = error.message;
@@ -1332,16 +1390,40 @@ async function checkAccounts(account) {
       checking = false;
       checkingAccount = undefined;
       if (pane === 'accounts') render();
-      if (id) {
-        const status = byId(`account-status-${id}`)?.textContent;
-        if (status) announce(`${id} · ${status}`);
-      }
+      if (id) announce(`${id} · ${accountCheckAnnouncement(account)}`);
+      else if (manual) announce(doctorError ? 'Couldn’t check accounts. Try Check again.' :
+        draft.accounts.filter(savedCardAccount).map(item => `${item.id} · ${accountCheckAnnouncement(item)}`).join(' '));
       updateAges();
       void checkRoutes();
       if (pane === 'classes' && selectedGroup && !openMenu) render();
     }
   }
 }
+
+async function readClaudeRunChecks() {
+  clearTimeout(claudeRunCheckTimer);
+  if (!session || expired || document.hidden || claudeRunCheckPending ||
+      !saved?.accounts.some(account => account.provider === 'claude')) return;
+  claudeRunCheckPending = true;
+  let delay = 5000;
+  try {
+    const result = await api('claude-refusals');
+    if (result.revision !== revision) return;
+    if (pane === 'accounts' && openMenu) return;
+    const accountStates = () => JSON.stringify(draft.accounts.filter(account => account.provider === 'claude').map(account => claudeCardState(account)));
+    const next = new Map(result.accounts.map(row => [row.id, row]));
+    const before = accountStates();
+    claudeRunChecks = next;
+    if (pane === 'accounts' && !usageView && !connectView && before !== accountStates()) render();
+    else updateTabs();
+  } catch {
+    delay = 30_000;
+  } finally {
+    claudeRunCheckPending = false;
+    if (!expired && !document.hidden) claudeRunCheckTimer = setTimeout(readClaudeRunChecks, delay);
+  }
+}
+document.addEventListener('visibilitychange', () => void readClaudeRunChecks());
 
 async function checkRoutes() {
   const generation = ++statusGeneration;
@@ -1419,6 +1501,14 @@ function updateTabs() {
   if (expired) return;
   byId('class-count').textContent = draft?.classes.length || '';
   byId('account-count').textContent = draft?.accounts.length || '';
+  const refusals = draft?.accounts.filter(account => account.provider === 'claude' &&
+    claudeCardState(account).copy?.actionable).length ?? 0;
+  const refusalBadge = byId('account-refusal-count');
+  refusalBadge.textContent = refusals || '';
+  refusalBadge.hidden = !refusals;
+  const total = draft?.accounts.length ?? 0;
+  byId('tab-accounts').setAttribute('aria-label', refusals
+    ? `Accounts, ${total} total, ${refusals} ${refusals === 1 ? 'needs' : 'need'} attention` : total ? `Accounts ${total}` : 'Accounts');
   const count = runs.filter(run => run.outcome === 'review').length;
   const badge = byId('review-count');
   badge.textContent = count || '';
@@ -1426,7 +1516,7 @@ function updateTabs() {
   byId('tab-review').setAttribute('aria-label', count ? `Needs review, ${count}` : 'Needs review');
 }
 
-function activate(tab) {
+function activate(tab, { refreshHistory = true } = {}) {
   usageView = undefined;
   connectView = undefined;
   pane = tab.dataset.tab;
@@ -1436,8 +1526,9 @@ function activate(tab) {
   }
   panel.setAttribute('aria-labelledby', tab.id);
   render();
+  if (pane === 'accounts') void readClaudeRunChecks();
   if (pane === 'classes' || pane === 'accounts') void checkRoutes();
-  if (pane === 'runs' || pane === 'review') void readHistory();
+  if (refreshHistory && (pane === 'runs' || pane === 'review')) void readHistory();
   if (pane === 'analytics' && !analyticsDetail) void loadAnalytics();
 }
 
@@ -1485,7 +1576,8 @@ function render(focusId) {
   else panel.replaceChildren(reviewPage());
   renderSaveBar();
   for (const [id, top] of lists) if (byId(id)) byId(id).scrollTop = top;
-  const field = restore && byId(restore);
+  const field = restore && (byId(restore) ??
+    (restore.startsWith('account-reason-') && byId(restore.replace('account-reason-', 'account-card-'))));
   if (field) {
     field.focus({ preventScroll: !focusId });
     if (!focusId && selection && field.matches('input:is([type=text],[type=search])')) field.setSelectionRange(...selection);
@@ -1869,10 +1961,31 @@ function memberReading(id) {
   return usageReading(account);
 }
 
-function lowestWindow(reading) {
-  return reading?.windows.reduce((lowest, window) =>
-    Number.isFinite(window.remainingPercent) && window.remainingPercent < (lowest?.remainingPercent ?? Infinity)
-      ? window : lowest, undefined);
+function exhaustedAllModels(windows) {
+  return windows.find(window => !window.appliesTo && usagePercent(window.remainingPercent) === 0);
+}
+
+function usageSummary(reading) {
+  const windows = reading?.windows.filter(window => Number.isFinite(window.remainingPercent)) ?? [];
+  const allModels = windows.filter(window => !window.appliesTo);
+  const scoped = windows.filter(window => window.appliesTo);
+  const lowestScoped = scoped.reduce((lowest, window) =>
+    window.remainingPercent < (lowest?.remainingPercent ?? Infinity) ? window : lowest, undefined);
+  const main = allModels.find(window => window.name === 'five_hour') ??
+    allModels.find(window => window.name === 'seven_day' || window.name === 'weekly') ??
+    allModels[0] ?? lowestScoped;
+  const scopedCaps = scoped.filter(window => window.remainingPercent <= 0);
+  const scopedDetails = scopedCaps.length ? scopedCaps : [lowestScoped].filter(Boolean);
+  return {
+    main, otherAllModels: allModels.filter(window => window !== main),
+    scopedDetails: scopedDetails.filter(window => window !== main), scopedCaps,
+    exhausted: exhaustedAllModels(allModels),
+  };
+}
+
+function usageWindowLabel(window) {
+  const { family, pool, model } = window.appliesTo ?? {};
+  return (family && family[0].toUpperCase() + family.slice(1)) || pool || model || windowName(window.name);
 }
 
 function latestMemberReset(reading) {
@@ -1898,7 +2011,7 @@ function groupReason(group, auto) {
     tone = '';
     const reading = memberReading(order[0]);
     const resetAt = latestMemberReset(reading);
-    const remainingPercent = lowestWindow(reading)?.remainingPercent;
+    const remainingPercent = usagePercent(usageSummary(reading).main?.remainingPercent);
     content = [
       el('span', { class: 'pu' }, el('span', {}, el('b', { class: 'break' }, order[0]), ' first'),
         separator(), el('span', {}, autoReason[reason])),
@@ -1949,7 +2062,7 @@ function groupEditor(group) {
   const pick = ['soonest_reset', 'only_one_with_quota'].includes(auto?.reason) ? order[0] : undefined;
   const ready = order.find(id => {
     const reading = memberReading(id);
-    return reading && !reading.capped && !reading.unavailable;
+    return reading && !reading.capped && !reading.unavailable && !exhaustedAllModels(reading.windows);
   });
   const name = input(groupNameEdits.get(group) ?? group.name, {
     id: 'group-name', class: 'big', autocomplete: 'off', 'aria-label': 'Group name',
@@ -2013,17 +2126,38 @@ function groupEditor(group) {
       })));
 }
 
+function groupMemberMeter({ main, otherAllModels, scopedDetails }, account, reset, capped) {
+  const scoped = main?.appliesTo;
+  const name = scoped ? usageWindowLabel(main) + (main.remainingPercent <= 0 ? ' · Capped' : '') : main?.name;
+  const node = meter(main ? { ...main, name } : { name: 'Usage', resetAt: reset }, true, account, {
+    capped: !main, muted: capped && main?.remainingPercent > 0,
+  });
+  for (const details of [otherAllModels, scopedDetails]) {
+    if (!details.length) continue;
+    node.append(el('div', { class: 'group-window-details' }, details.map(window => {
+      const capped = window.remainingPercent <= 0;
+      return el('span', { class: capped ? 'tone risk break' : 'muted break',
+        title: window.resetAt ? `Resets ${nowLabel(window.resetAt, true)}` : undefined },
+        usageWindowLabel(window), ' ', el('span', { class: 'num' }, `${Math.round(usagePercent(window.remainingPercent))}%`),
+        capped && ' · Capped');
+    })));
+  }
+  return node;
+}
+
 function groupMember(group, order, index, ready, pick) {
   const id = order[index];
   const prefix = `member-${index}`;
   const account = accountById(id);
   const reading = memberReading(id);
-  const lowest = lowestWindow(reading);
-  const reset = lowest?.resetAt ?? latestMemberReset(reading);
-  const status = reading?.capped ? chip(capLabel(reset), 'warn', nowLabel(reset, true)) :
+  const summary = usageSummary(reading);
+  const { main, exhausted } = summary;
+  const capped = reading?.capped || Boolean(exhausted);
+  const reset = exhausted ? exhausted.resetAt : latestMemberReset(reading);
+  const status = capped ? chip(capLabel(reset), 'warn', nowLabel(reset, true)) :
     reading?.unavailable ? chip('Unavailable', 'risk') : null;
   const usage = !account || !savedAccount(account) ? el('div', { class: 'meter muted meta' }, 'Save to read usage') :
-    lowest || reading?.capped ? meter(lowest ?? { name: 'Usage', resetAt: reset }, true, id, reading?.capped) :
+    main || capped ? groupMemberMeter(summary, id, reset, capped) :
       el('div', { class: 'meter muted meta' }, 'Usage unknown', usagePending
         ? el('progress', { class: 'bar', 'aria-label': `Loading usage for ${id}` })
         : el('span', { class: 'group-empty-bar', 'aria-hidden': 'true' }));
@@ -3010,10 +3144,10 @@ function usagePercent(value) {
   return Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : undefined;
 }
 
-function meter(window, showLeft = false, account, capped = false, cached = false) {
+function meter(window, showLeft = false, account, { capped = false, cached = false, muted = false } = {}) {
   const percent = capped ? 0 : usagePercent(window.remainingPercent);
   const label = windowName(window.name);
-  const tone = cached ? 'cached' : percent === 0 ? 'risk' : percent <= 20 ? 'warn' : '';
+  const tone = cached || muted ? 'cached' : percent === 0 ? 'risk' : percent <= 20 ? 'warn' : '';
   return el('div', { class: 'meter' },
     el('div', { class: 'l' }, trunc(label), el('span', { class: 'num' },
       percent === undefined ? 'Unknown' : `${Math.round(percent)}%${showLeft === true ? ' left' : ''}`)),
@@ -3270,7 +3404,7 @@ function accountsPage() {
     el('div', { class: 'between section-head' }, el('h2', {}, 'Accounts'),
       draft.accounts.length > 0 && el('div', { class: 'row wrap' }, el('span', { class: 'muted meta status-date' }, recentLabel()),
         button(['↻', el('span', { class: 'lbl-long' }, 'Check again')], () => {
-          if (!checking) void checkAccounts();
+          if (!checking) void checkAccounts(undefined, true);
         }, { id: 'check-accounts', 'aria-label': 'Check accounts again', 'aria-disabled': String(checking) }),
         findButton(['Find', el('span', { class: 'lbl-long' }, 'accounts')], { id: 'find-accounts', 'aria-label': 'Find accounts' }),
         button(['+ Add', el('span', { class: 'lbl-long' }, 'account')], event => accountDialog(null, event.currentTarget),
@@ -3310,8 +3444,8 @@ function accountCapabilityTags(account) {
   }));
 }
 
-function signInCommand(account, signIn, { alternate = false, headingId } = {}) {
-  const command = el('pre', {}, signIn.command);
+function signInSteps(account, signIn, { alternate = false, headingId, next = signIn.next } = {}) {
+  const command = el(signIn.profileLauncher ? 'code' : 'pre', {}, signIn.command);
   const copyLabel = `Copy sign-in command for ${account.id}`;
   const copyCommand = button('Copy', async () => {
     try {
@@ -3331,11 +3465,21 @@ function signInCommand(account, signIn, { alternate = false, headingId } = {}) {
       toast('Select and copy the command manually.');
     }
   }, { id: `account-copy-${account.id}`, 'aria-label': copyLabel });
-  return el('div', { class: 'sign-in-command' },
-    el('div', { class: 'between' },
-      el(headingId ? 'h4' : 'h3', { class: 'row', id: headingId, tabindex: headingId ? -1 : undefined },
-        el('span', { class: 'muted mono', 'aria-hidden': 'true' }, '›_'),
-        alternate ? 'Or sign in from Terminal' : 'Sign in from Terminal'), copyCommand), command);
+  const heading = { id: headingId, tabindex: headingId ? -1 : undefined };
+  if (signIn.profileLauncher) {
+    return el('ol', { class: 'refusal-steps', role: 'list' },
+      el('li', {}, el('span', { ...heading, class: 'break' }, 'Open Terminal and run ', command, '.'), copyCommand),
+      el('li', {}, el('span', { class: 'break' }, 'Enter ', el('code', {}, '/login'),
+        ' and choose that subscription, then click ', el('b', {}, 'Check again'), '.')));
+  }
+  return [
+    el('div', { class: 'sign-in-command' },
+      el('div', { class: 'between' },
+        el(headingId ? 'h4' : 'h3', { ...heading, class: 'row' },
+          el('span', { class: 'muted mono', 'aria-hidden': 'true' }, '›_'),
+          alternate ? 'Or sign in from Terminal' : 'Sign in from Terminal'), copyCommand), command),
+    el('p', { class: 'muted small break' }, next),
+  ];
 }
 
 function accountRecovery(account, signIn, reuse) {
@@ -3346,8 +3490,7 @@ function accountRecovery(account, signIn, reuse) {
       id: `account-reuse-${account.id}`, class: 'btn pri reuse',
       'aria-label': `Use the sign-in from your default OpenCode for ${account.id}`,
     }),
-    signInCommand(account, signIn, { alternate: Boolean(reuse) }),
-    el('p', { class: 'muted small' }, signIn.next));
+    signInSteps(account, signIn, { alternate: Boolean(reuse) }));
 }
 
 function reuseSignInDialog(account, reuse, trigger) {
@@ -3391,26 +3534,225 @@ function reuseSignInDialog(account, reuse, trigger) {
   cancel.focus();
 }
 
+const claudeRefusalMessages = {
+  overage_on: {
+    short: 'Usage credits on', title: 'Usage credits are on', fact: '✕ Usage credits on', actionable: true,
+    long: 'Usage credits are on. Turn them off to use this account.',
+  },
+  spend_on: {
+    short: 'Usage credits on', title: 'Usage credits can still be charged', fact: '✕ Usage credits on', actionable: true,
+    long: 'Usage credits can still be charged. Turn them off to use this account.',
+  },
+  unreadable: {
+    short: 'Can’t confirm', title: 'Couldn’t confirm usage credits are off', fact: '? Usage credits: can’t confirm',
+    long: 'Couldn’t confirm usage credits are off. Nothing to change; rechecks next run.',
+  },
+  signed_out: {
+    short: 'Not signed in', signIn: true, actionable: true,
+    long: 'Not signed in. Sign in from Terminal to use this account.',
+  },
+  identity_mismatch: {
+    short: 'Sign in again', signIn: true, actionable: true,
+    long: 'Sign-in doesn’t match this account’s subscription. Sign in again.',
+  },
+  usage_cap: { short: 'Capped', long: 'This Claude account has reached its usage limit.' },
+  route_policy: { short: 'Blocked', title: 'Route blocked', fact: '✕ Blocked', long: 'Switchboard blocked this Claude route.' },
+};
+
+function claudeRefusalCopy(kind) {
+  return kind && (Object.hasOwn(claudeRefusalMessages, kind) ? claudeRefusalMessages[kind] : claudeRefusalMessages.route_policy);
+}
+
+const claudeSettingsKeys = ['hooks', 'mcpServers', 'enableAllProjectMcpServers',
+  'enabledMcpjsonServers', 'disabledMcpjsonServers'];
+const claudeSettingsPaths = ['.claude/settings.json', '.claude/settings.local.json',
+  '~/.claude/settings.json', '~/.claude/settings.local.json'];
+
+function claudeSettingsCopy(settings) {
+  const key = claudeSettingsKeys.includes(settings?.key) ? settings.key : undefined;
+  const path = claudeSettingsPaths.includes(settings?.path) ? settings.path : undefined;
+  if (settings?.source === 'shared_account' && key === 'hooks' && path === '~/.claude/settings.json') {
+    return { title: 'Account hooks read as project hooks', key, path, shared: true, actionable: true,
+      runReason: code => ['Switchboard read the account’s ', code(key), ' entry in ', code(path), ' as a project setting.'],
+      accountReason: code => ['Switchboard skipped this account because it read ', code(key), ' in ', code(path),
+        ' as a project setting. Keep your Claude hooks.'] };
+  }
+  if (settings?.source === 'project') {
+    const reason = code => key || path ? ['Switchboard skipped this account because the project defines ',
+      key ? code(key) : 'a setting', path && [' in ', code(path)], '.'].flat().filter(Boolean) :
+      ['A project setting blocked this account.'];
+    return { title: 'Project setting blocked Claude', key, path, actionable: Boolean(key && path),
+      runReason: reason, accountReason: reason };
+  }
+}
+
+function sharedSettingsSteps(context) {
+  const { host, agentName, className } = context ?? {};
+  if (host !== 'openbot') return el('p', { class: 'small muted refusal-indent' }, 'After Switchboard is updated, start a new turn.');
+  const agent = typeof agentName === 'string' && /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,59}$/u.test(agentName) ? agentName : undefined;
+  const route = typeof className === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(className) ? className : undefined;
+  const newTurn = agent || route ? ['Start a new ', agent && `${agent} `, 'turn ',
+    route ? ['with ', el('code', {}, `Switchboard/${route}`), agent ? '.' : ' in OpenBot.'] : 'in OpenBot.'] :
+    'Start a new turn in OpenBot.';
+  return el('ol', { class: 'refusal-steps', role: 'list' },
+    ['After Switchboard is updated, let queued turns finish.', 'Quit and reopen OpenBot.', newTurn]
+      .map(step => el('li', {}, el('span', { class: 'break' }, step))));
+}
+
+function claudeCardState(account, report = doctorReport?.accounts.find(row => row.id === account.id)) {
+  if (!savedCardAccount(account)) return {};
+  const state = claudeRunChecks.get(account.id);
+  const run = state?.runRefusal;
+  const errorAt = checkErrors.get(account.id);
+  if (state && !run && (!report?.usable || errorAt) && (report?.startedAt ?? 0) <= state.lastAt && (errorAt ?? 0) <= state.lastAt) {
+    return { confirmedByRun: true, report: { ...report, usable: true, subscription: true, overageGuard: 'ok',
+      windows: report?.windows ?? [], blocked: false, failureKind: undefined, reason: undefined,
+      claudeRefusalKind: undefined, accountCap: undefined, exhaustedWindow: undefined, caps: [] } };
+  }
+  const checkAt = errorAt ?? report?.checkedAt;
+  const checkedRun = run && (errorAt > run.lastAt || (report?.manual && report.startedAt >= run.lastAt));
+  const checkedKind = !(run && errorAt) && report?.claudeRefusalKind;
+  let checkResult;
+  // Show a check without recovery steps alongside the existing run recovery panel.
+  const runSettings = run?.kind === 'route_policy' ? claudeSettingsCopy(run.settings) : undefined;
+  const runCopy = runSettings || claudeRefusalCopy(run?.kind);
+  if (checkedRun && checkedKind && (runCopy?.actionable || run?.kind === 'unreadable') &&
+      !claudeRefusalCopy(checkedKind)?.actionable && checkedKind !== 'unreadable') {
+    const copy = claudeRefusalCopy(checkedKind);
+    checkResult = copy.title ?? copy.short;
+    if (checkedKind === 'usage_cap' && report.failedResetAt) checkResult += ' · resets ' + nowLabel(report.failedResetAt);
+  }
+  const kind = run && (!checkedRun || checkResult) ? run.kind : checkedKind || run?.kind;
+  return {
+    kind, run, report, checkResult, settings: kind === run?.kind ? runSettings : undefined,
+    copy: (kind === run?.kind && runCopy) || claudeRefusalCopy(kind),
+    checkAt: !run || checkedRun ? checkAt : undefined,
+    checkPassed: checkedRun && !errorAt && report?.usable,
+    signIn: claudeRefusalCopy(kind)?.signIn && (report?.claudeRefusalKind === kind ? report.signIn : state?.signIn),
+  };
+}
+
+function claudeAccountChip(account, { kind, run, report, confirmedByRun }) {
+  const copy = claudeRefusalCopy(kind);
+  if (!copy) {
+    if (confirmedByRun) return usageChip(account.id, report);
+    if (report?.overageGuard === 'blocked') return chip('Blocked', 'risk', report.reason);
+    return accountChip(account, report);
+  }
+  if (kind === 'usage_cap') {
+    const resetAt = (report?.claudeRefusalKind === kind ? report.failedResetAt : undefined) ?? run?.resetAt;
+    return chip(capLabel(resetAt), 'warn', copy.long);
+  }
+  return chip(copy.short, kind === 'unreadable' ? 'warn' : 'risk', copy.long);
+}
+
+function claudeFact({ kind, report }) {
+  const copy = claudeRefusalCopy(kind);
+  if (copy?.fact) return el('span', { class: kind === 'unreadable' ? 'fwarn' : 'ferr', title: copy.long }, copy.fact);
+  if (kind === 'usage_cap') return el('span', {}, '✓ Usage credits off');
+  if (report?.overageGuard === 'blocked' || report?.blocked) return el('span', { class: 'ferr', title: report.reason }, '✕ Blocked');
+  if (report?.overageGuard === 'ok') return el('span', {}, '✓ Usage credits off');
+  return el('span', { class: 'muted' }, 'Usage credits: not checked');
+}
+
+function accountCheckAnnouncement(account) {
+  if (account.provider !== 'claude') {
+    return accountChip(account, doctorReport?.accounts.find(row => row.id === account.id)).textContent;
+  }
+  const state = claudeCardState(account);
+  if (state.checkPassed) return 'Check passed. The next run confirms.';
+  if (checkErrors.has(account.id)) return 'Couldn’t check this account. Try Check again.';
+  let message = state.copy?.title ?? claudeAccountChip(account, state).textContent;
+  if (state.kind === 'unreadable') message = 'Couldn’t confirm usage credits are off. Nothing to change.';
+  if (state.signIn) message = claudeSignInTitle(state.kind, state.signIn).map(part => part.textContent ?? part).join('');
+  return state.checkResult ? message + ' · ' + state.checkResult : message;
+}
+
+function claudeSignInTitle(kind, signIn) {
+  const folder = el('code', {}, signIn.folder);
+  return kind === 'identity_mismatch' ? ['Sign-in in ', folder, ' doesn’t match its subscription.'] :
+    [signIn.reason + ' ', folder, '.'];
+}
+
+function usageCreditSteps(kind, email, accountId) {
+  return el('ol', { class: 'refusal-steps', role: 'list' },
+    el('li', {}, el('span', {}, 'Open ', el('b', {}, 'Settings → Usage'), ' on claude.ai'),
+      el('a', { id: 'account-usage-settings-' + accountId, class: 'btn pri',
+        href: 'https://claude.ai/settings/usage', target: '_blank', rel: 'noopener noreferrer',
+        'aria-label': 'Open claude.ai Usage settings (opens in a new tab)' },
+        'Open Usage settings ', el('span', { 'aria-hidden': 'true' }, '↗'))),
+    email && el('li', {}, el('span', { class: 'break' }, 'Check you’re signed in as ', el('b', {}, email))),
+    el('li', {}, el('span', {}, 'Under ', el('b', {}, 'Usage credits'), ', switch the toggle ',
+      el('span', { class: 'refusal-toggle' }, 'off', el('i', { 'aria-hidden': 'true' })))),
+    kind === 'spend_on' && el('li', {}, el('span', {}, 'If ', el('b', {}, 'Auto-reload'), ' is on, turn it off too')),
+    el('li', {}, el('span', {}, 'Come back and press ', el('b', {}, 'Check again'))));
+}
+
+function refusalDetails(diagnostic, id, classes = '') {
+  if (!diagnostic) return null;
+  let display = diagnostic;
+  try { display = JSON.stringify(JSON.parse(diagnostic), null, 2); } catch { /* A truncated diagnostic remains readable as text. */ }
+  return el('details', { id, class: 'refusal-details ' + classes, open: byId(id)?.open },
+    el('summary', { id: id + '-summary' }, 'Details'), el('pre', {}, display));
+}
+
+function claudeRecovery(account, { kind, copy, settings, report, run, checkAt, checkPassed, checkResult, signIn }) {
+  const policy = run?.kind === kind && (settings || copy === claudeRefusalMessages.route_policy);
+  if (!policy && !copy?.actionable && kind !== 'unreadable') return null;
+  const titleId = 'account-reason-' + account.id;
+  const email = report?.claudeAccountEmail;
+  const meta = run ? 'Skipped ' + run.skipped + (run.skipped === 1 ? ' run' : ' runs') + ' · since ' + nowLabel(run.firstAt) +
+    (checkAt && !checkPassed ? ' · last checked ' + nowLabel(checkAt) : '') :
+    checkAt && 'Found by Check again · ' + nowLabel(checkAt);
+  const unreadable = kind === 'unreadable';
+  const title = el('h3', { id: titleId, class: 'refusal-title break', tabindex: -1 },
+    signIn ? claudeSignInTitle(kind, signIn) : copy.title ?? copy.short);
+  return el('section', { class: 'account-recovery', 'aria-labelledby': titleId },
+    el('div', { class: 'refusal-head' }, marker(unreadable ? 'unk' : 'err', unreadable ? '?' : '✕'),
+      el('div', { class: 'break' }, title, meta && el('div', { class: 'meta muted num' }, meta),
+        checkResult && el('div', { class: 'meta muted num' }, checkResult),
+        checkPassed && el('div', { class: 'meta muted num' }, '✓ Check passed ' + nowLabel(checkAt) + ' · next run confirms'))),
+    policy ? [
+      el('p', { class: 'small muted refusal-indent break' }, settings?.accountReason(value => el('code', {}, value)) ?? copy.long),
+      settings?.shared ? sharedSettingsSteps(run.settings.context) : settings?.actionable &&
+        el('p', { class: 'small muted refusal-indent' },
+          'To use Claude with this setting in place, start a turn in a workspace that doesn’t load this file.'),
+    ] : unreadable ? [
+      el('p', { class: 'small muted refusal-indent' },
+        'You don’t need to change anything. Switchboard rechecks on every run, or press ', el('b', {}, 'Check again'), '.'),
+      refusalDetails(run?.diagnostic, 'account-diagnostic-' + account.id, 'refusal-indent'),
+    ] : signIn ? signInSteps(account, signIn, {
+      headingId: titleId + '-command',
+      next: kind === 'identity_mismatch' ? [
+        'In Claude, enter /login and choose ', email ? ['the subscription for ', el('b', {}, email)] :
+          'the Pro or Max subscription this account should use', '. Then press ', el('b', {}, 'Check again'), '.',
+      ] : signIn.next,
+    }) : !copy.signIn && usageCreditSteps(kind, email, account.id));
+}
+
 function accountCard(account, index) {
   const { id } = account;
   const savedRecord = savedCardAccount(account);
-  const report = savedRecord ? doctorReport?.accounts.find(result => result.id === id) : undefined;
+  let report = savedRecord ? doctorReport?.accounts.find(result => result.id === id) : undefined;
+  const claude = account.provider === 'claude' ? claudeCardState(account, report) : undefined;
+  if (claude) report = claude.report;
   const cardChecking = savedRecord && checking && (!checkingAccount || checkingAccount === id);
   const feedback = savedRecord && signInFeedback.get(id);
-  const signIn = !cardChecking && feedback !== 'copied' && report?.signIn;
-  const status = savedRecord ? accountChip(account, report) : chip('Not checked · save first');
+  const signIn = claude ? claudeRefusalCopy(claude.kind)?.signIn :
+    !cardChecking && feedback !== 'copied' && report?.signIn;
+  const status = savedRecord ? claude ? claudeAccountChip(account, claude) : accountChip(account, report) : chip('Not checked · save first');
   status.id = `account-status-${id}`;
   const message = !savedRecord ? 'Save changes before checking this account or reusing a sign-in.' : cardChecking ? '' :
     feedback === 'copied' ? 'Sign-in copied. Check again to verify.' :
     feedback === 'failed' ? 'Couldn’t copy the sign-in. Sign in from Terminal or check again.' :
-    status.textContent === 'Can’t check' ? 'Couldn’t check this account. Try Check again.' : '';
+    (checkErrors.has(id) && !claude?.confirmedByRun) || status.textContent === 'Can’t check' ? 'Couldn’t check this account. Try Check again.' : '';
   const uses = draft.classes.filter(cls => cls.routes.some(route => route.account === account.id)).map(cls => cls.name);
   const memberships = groups().filter(group => group.accounts.includes(id)).map(group => group.name);
   const reason = [
     memberships.length && `Used by ${memberships.length === 1 ? 'group' : 'groups'} ${memberships.join(', ')}. Remove it from the ${memberships.length === 1 ? 'group' : 'groups'} first.`,
     uses.length && `Used by ${uses.join(', ')}. Remove those routes first.`,
   ].filter(Boolean).join(' ');
-  return el('article', { class: `card ac${signIn ? ' account-recovering' : ''}`, 'aria-label': id },
+  return el('article', { class: `card ac${signIn ? ' account-recovering' : ''}`, id: 'account-card-' + id, tabindex: -1, 'aria-label': id },
     el('div', { class: 'id' }, tile(account.provider, false, true),
       el('div', { class: 'fill' }, el('div', { class: 'row wrap' }, trunc(id, 't'), status),
         el('div', { class: 'muted meta' }, providers[account.provider]), !signIn && trunc(account.home, 'mono'))),
@@ -3422,6 +3764,7 @@ function accountCard(account, index) {
     !signIn && el('div', { class: 'facts' },
       report?.subscription === true ? el('span', {}, account.provider === 'opencode-go' ? '✓ Go credential' : '✓ Subscription') :
         el('span', { class: 'muted' }, report?.subscription === false ? 'Subscription sign-in unavailable' : 'Subscription: not checked'),
+      claude ? claudeFact(claude) :
       report?.overageGuard === 'blocked' ? el('span', { class: 'ferr' }, '✕ Overage guard blocked') :
         account.provider === 'codex' ? el('span', { class: 'fwarn',
           title: 'Codex spends credits already on the account once the plan limit is hit. Keep auto-reload off in ChatGPT settings.',
@@ -3441,7 +3784,7 @@ function accountCard(account, index) {
           changed(draft.accounts.length ? 'add-account' : 'find-accounts-empty');
         }), Boolean(reason), reason],
       ], `account-menu-${index}`, 'ib')),
-    signIn && accountRecovery(account, signIn, report.reuse),
+    claude ? claudeRecovery(account, claude) : signIn && accountRecovery(account, signIn, report.reuse),
     optInBlock(account, { id: `account-setup-${index}`, onChange: changed, accountName: id }),
     message && el('p', { id: `account-feedback-${id}`, class: 'account-feedback muted small break' }, message));
 }
@@ -3696,6 +4039,14 @@ function outcomeChip(outcome) {
   return chip(outcome, tones[outcome] ?? 'nodot');
 }
 
+function runOutcomeChip(run, success) {
+  const provider = success?.provider;
+  if (run.outcome !== 'ok' || typeof provider !== 'string' || !/^[a-z0-9][a-z0-9-]{0,31}$/i.test(provider)) {
+    return outcomeChip(run.outcome);
+  }
+  return chip(`Completed on ${providerName(provider)}`, 'ok nodot run-completed');
+}
+
 function historyHeader(title, extra) {
   return el('div', { class: 'between section-head' },
     el('div', { class: 'row' }, el('h2', {}, title), extra),
@@ -3764,7 +4115,7 @@ function runsPage() {
     classes, agents, results, failover, count, clear), content);
 
   function clearFilters() {
-    Object.assign(runFilters, { class: '', agent: '', result: 'all', failover: false });
+    Object.assign(runFilters, defaultRunFilters);
     classes.value = agents.value = '';
     resultInputs.get('all').checked = true;
     failover.querySelector('input').checked = false;
@@ -3805,12 +4156,12 @@ function runsPage() {
 }
 
 function runRow(run) {
-  const success = run.attempts.find(attempt => attempt.outcome === 'ok');
+  const success = run.outcome === 'ok' && run.attempts.find(attempt => attempt.outcome === 'ok');
   const name = run.origin?.agentName;
   const path = run.attempts.flatMap((attempt, index) => {
     const tag = ({ ok: 'ok', cap: 'cap', skipped: 'skip', outage: 'cap' })[attempt.outcome] ?? 'other';
     return [index ? el('span', { class: 'ar', 'aria-hidden': 'true' }, '→') : null,
-      el('span', { class: `at ${tag}`, title: `${attempt.account} — ${attempt.outcome}: ${attempt.reason}` }, tile(attempt.provider, true))];
+      el('span', { class: `at ${tag}`, title: `${attempt.account} — ${attempt.outcome}: ${attemptReason(attempt)}` }, tile(attempt.provider, true))];
   });
   const detail = el('div', { class: 'tl', id: `run-${run.run}-timeline` });
   const toggle = icon('', '', () => setOpen(detail.hidden), { id: `run-${run.run}-toggle`, class: 'ib xs' });
@@ -3822,9 +4173,9 @@ function runRow(run) {
     el('span', { class: 'agent' },
       name ? trunc(name) : el('span', { class: 'muted', title: run.platform === 'cli' ? 'Started with switchboard run' : 'Not recorded' },
         run.platform === 'cli' ? 'CLI' : '—'), openInMultica(run, true)),
-    trunc(run.class, 'mono'), outcomeChip(run.outcome),
+    trunc(run.class, 'mono'), runOutcomeChip(run, success),
     success ? el('span', { class: 'row' }, tile(success.provider, true),
-      trunc(`${success.account} · ${success.modelRan ?? success.model} · ${success.effortRan ?? success.effort ?? 'Default'}`, 'mono')) :
+      el('span', { class: 'mono break' }, `${success.account} · ${success.modelRan ?? success.model} · ${success.effortRan ?? success.effort ?? 'Default'}`)) :
       el('span', { class: 'muted' }, run.outcome === 'review' ? 'Stopped for review' : 'No route completed'),
     el('span', { class: 'path', 'aria-label': run.attempts.map(attempt => `${attempt.account} ${attempt.outcome}`).join(', ') }, path),
     el('span', { class: 'num muted' }, duration(run)), detail);
@@ -3901,20 +4252,72 @@ function missingTimeline(run) {
     el('div', { role: 'table', 'aria-label': `Attempts for ${run.class}` },
       el('div', { class: 'ar2 h', role: 'row' },
         ['#', 'Account', 'Model', 'Level', 'Outcome', 'Reason', 'Resets'].map(label => el('span', { role: 'columnheader' }, label))),
-      run.attempts.length ? run.attempts.map((attempt, index) => el('div', { class: `ar2 ${attempt.outcome === 'skipped' ? 'skip' : ''}`, role: 'row' },
-        el('span', { role: 'cell', class: 'num' }, index + 1),
-        el('span', { role: 'cell', class: 'row wrap' }, tile(attempt.provider, true), trunc(attempt.account)),
-        el('span', { role: 'cell' }, trunc(attempt.modelRan ?? attempt.model, 'mono')),
-        el('span', { role: 'cell' }, trunc(attempt.effortRan ?? attempt.effort ?? 'Default')),
-        el('span', { role: 'cell' }, outcomeChip(attempt.outcome)),
-        el('span', { role: 'cell', class: 'stack' }, trunc(attempt.reason), attempt.handoff && chip('Hand-off', 'acc nodot')),
-        el('span', { role: 'cell', title: nowLabel(attempt.resetAt, true) }, attempt.resetAt ? nowLabel(attempt.resetAt) : '—'))) :
+      run.attempts.length ? run.attempts.map((attempt, index) => {
+        const reason = attemptPolicyReason(attempt);
+        return el('div', { class: attemptRowClass(attempt.outcome, reason), role: 'row' },
+          el('span', { role: 'cell', class: 'num' }, index + 1),
+          el('span', { role: 'cell', class: 'row wrap' }, tile(attempt.provider, true), trunc(attempt.account)),
+          el('span', { role: 'cell' }, trunc(attempt.modelRan ?? attempt.model, 'mono')),
+          el('span', { role: 'cell' }, trunc(attempt.effortRan ?? attempt.effort ?? 'Default')),
+          el('span', { role: 'cell' }, outcomeChip(attempt.outcome)),
+          el('span', { role: 'cell', class: 'stack' }, reason ?? (attempt.claudeRefusalKind
+            ? el('span', { class: 'break' }, attemptReason(attempt, true)) : trunc(attemptReason(attempt))),
+            runRefusalAction(attempt, 'run-' + run.run + '-attempt-' + index), attempt.handoff && chip('Hand-off', 'acc nodot')),
+          el('span', { role: 'cell', title: nowLabel(attempt.resetAt, true) }, attempt.resetAt ? nowLabel(attempt.resetAt) : '—'));
+      }) :
         el('div', { class: 'rv muted' }, 'No attempts recorded.')),
   ];
 }
 
 function marker(tone, glyph) {
   return el('span', { class: `mk ${tone}`, 'aria-hidden': 'true' }, glyph);
+}
+
+function attemptPolicyCopy(attempt) {
+  const kind = attempt?.claudeRefusalKind;
+  const generic = claudeRefusalMessages.route_policy;
+  if (kind === 'route_policy') return claudeSettingsCopy(attempt.claudeSettingsRefusal) ?? generic;
+  if (kind && !Object.hasOwn(claudeRefusalMessages, kind)) return generic;
+  if (!kind && attempt?.provider === 'claude' && attempt.phase === 'preflight' && attempt.outcome === 'skipped') return generic;
+}
+
+function attemptPolicyReason(attempt) {
+  const copy = attemptPolicyCopy(attempt);
+  if (copy) return el('span', { class: 'policy-reason' }, copy.runReason?.(value => el('code', {}, value)) ??
+    [el('strong', {}, copy.title), ' · ', copy.long]);
+}
+
+function attemptRowClass(outcome, policyReason) {
+  return ['ar2', outcome === 'skipped' && 'skip', policyReason && 'policy-attempt'].filter(Boolean).join(' ');
+}
+
+function attemptReason(attempt, long = false, legacy = attempt?.reason) {
+  const policy = attemptPolicyCopy(attempt);
+  if (policy) return long ? policy.runReason?.(value => value).join('') ?? policy.long : policy.title;
+  const copy = claudeRefusalCopy(attempt?.claudeRefusalKind);
+  return copy ? (long ? copy.long : copy.short) : legacy;
+}
+
+function runRefusalAction(attempt, id) {
+  const kind = attempt?.claudeRefusalKind;
+  if (kind === 'unreadable') return refusalDetails(attempt.claudeUsageDiagnostic, id);
+  const policy = attemptPolicyCopy(attempt);
+  if (policy && !policy.actionable) return null;
+  if (!kind || kind === 'usage_cap' || !accountById(attempt.account)) return null;
+  return button('How to fix →', () => {
+    const tab = byId('tab-accounts');
+    activate(tab);
+    const target = byId('account-reason-' + attempt.account) ?? byId('account-card-' + attempt.account);
+    if (target) {
+      target.scrollIntoView({ block: 'nearest' });
+      target.focus({ preventScroll: true });
+    } else tab.focus();
+  }, { class: 'lnk refusal-link' });
+}
+
+function refusalEventAttempt(run, event) {
+  if (event.type === 'failover') return run.attempts[event.attempt - 1];
+  if (['preflight', 'attempt_end', 'error'].includes(event.type) && !event.ok) return run.attempts[event.attempt];
 }
 
 function resetTime(value) {
@@ -3988,29 +4391,32 @@ function handoffStep(event, previous, id) {
   return el('li', { class: 'st-row' }, marker('dot'), el('div', { class: 'ho' }, control, text));
 }
 
-function providerError(event) {
+function providerError(event, attempt) {
   return el('li', { class: 'st-row' }, marker('err', '✕'),
-    el('div', { class: 'ln break' }, el('strong', { class: 'risk-text' }, 'Provider error'), ' ', event.message));
+    el('div', { class: 'ln break' }, el('strong', { class: 'risk-text' }, 'Provider error'), ' ',
+      attemptReason(attempt, true, event.message)));
 }
 
-function attemptGroup(start, end) {
+function attemptGroup(start, end, attempt) {
   const index = start.attempt + 1;
   const model = end?.modelRan ?? start.model;
   const effort = end?.effortRan ?? start.effort;
   const level = !effort || effort === 'default' ? 'Default' : effort;
   const steps = el('ol', { class: 'steps', role: 'list', 'aria-label': `Steps in attempt ${index}`, hidden: true });
   const outcome = end?.outcome;
+  const policyReason = attemptPolicyReason(attempt);
+  const reason = policyReason ?? attemptReason(attempt, false, end?.reason);
   const heading = [start.account, model, level, routeWording[outcome]].filter(Boolean).join(', ');
   const group = el('li', {},
     el('h3', { class: 'sr-only' }, `Attempt ${index}: ${heading}`),
-    el('div', { class: `ar2 ag-h ${outcome === 'skipped' ? 'skip' : ''}` },
+    el('div', { class: attemptRowClass(outcome, policyReason) + ' ag-h' },
       el('span', { class: 'an', 'aria-hidden': 'true' }, index),
       el('span', { class: 'row', 'aria-hidden': 'true' }, tile(start.provider, true, true), trunc(start.account)),
       el('span', { 'aria-hidden': 'true' }, trunc(model, 'mono')),
       el('span', { 'aria-hidden': 'true' }, trunc(level)),
       el('span', { 'aria-hidden': 'true' }, outcome && outcomeChip(outcome)),
       el('span', { class: 'row wrap' },
-        end?.reason && trunc(end.reason),
+        policyReason ?? (reason && trunc(reason)),
         end?.sideEffects === 'local' && chip('Edited files', 'nodot'),
         end?.sideEffects === 'uncertain' && chip('Unknown effects', 'warn nodot'),
         end?.alarm && chip('Alarm', 'risk nodot'),
@@ -4034,11 +4440,16 @@ function autoOrderCallout({ group, order, reason }) {
       el('div', { class: 'why break' }, `Group ${group}`, detail && ' · ' + detail)));
 }
 
-function timelineResult(event) {
+function timelineResult(event, run) {
   const tone = event.outcome === 'ok' ? 'ok' : event.outcome === 'failed' ? 'err' : 'warn';
+  const result = event.outcome !== 'ok' && event.result ? event.result.split('\n').map(line => {
+    const attempt = run.attempts.find(item => (item.claudeRefusalKind || attemptPolicyCopy(item)) &&
+      line.startsWith(item.provider + '/' + item.account + '/' + item.model + ' — '));
+    return attempt ? attempt.account + ' — ' + attemptReason(attempt, true) : line;
+  }).join('\n') : event.result;
   return el('div', { class: 'res' }, marker(tone, { ok: '✓', err: '✕', warn: '!' }[tone]),
     el('div', {}, el('div', { class: 'lbl' }, 'Result ', outcomeChip(event.outcome)),
-      event.result ? el('p', {}, event.result) : el('p', { class: 'muted' }, 'No final message')));
+      result ? el('p', {}, result) : el('p', { class: 'muted' }, 'No final message')));
 }
 
 function renderTimeline(run, { events, rawLog }) {
@@ -4075,6 +4486,7 @@ function renderTimeline(run, { events, rawLog }) {
   for (const [index, event] of events.entries()) {
     const id = `run-${run.run}-event-${index}`;
     const attempt = groups.get(event.attempt);
+    const refusal = refusalEventAttempt(run, event);
     let step;
     switch (event.type) {
       case 'auto_order':
@@ -4082,7 +4494,7 @@ function renderTimeline(run, { events, rawLog }) {
         break;
       case 'attempt_start': {
         const end = ends.get(event.attempt);
-        current = attemptGroup(event, { ...end, handoff: handoffs.has(event.attempt) });
+        current = attemptGroup(event, { ...end, handoff: handoffs.has(event.attempt) }, run.attempts[event.attempt]);
         groups.set(event.attempt, current);
         list.append(current.group);
         break;
@@ -4091,6 +4503,19 @@ function renderTimeline(run, { events, rawLog }) {
         current = undefined;
         break;
       case 'preflight': {
+        if (attemptPolicyCopy(refusal)) {
+          step = el('li', { class: 'st-row' }, marker('err', '✕'),
+            el('div', { class: 'ln break' }, 'Route check skipped', runRefusalAction(refusal, id)));
+          break;
+        }
+        if (refusal?.claudeRefusalKind) {
+          const unreadable = refusal.claudeRefusalKind === 'unreadable';
+          const capped = refusal.claudeRefusalKind === 'usage_cap';
+          step = el('li', { class: 'st-row' }, marker(unreadable ? 'unk' : capped ? 'warn' : 'err', unreadable ? '?' : capped ? '!' : '✕'),
+            el('div', { class: 'ln break' }, capped ? 'Route check: capped · ' : 'Route check skipped · ',
+              attemptReason(refusal, true), event.resetAt && [' · ', resetTime(event.resetAt)], runRefusalAction(refusal, id)));
+          break;
+        }
         const headline = event.ok ? 'Route check passed' : `Route check: ${routeWording[event.outcome] ?? 'failed'}`;
         const detail = event.ok ? event.model : event.reason;
         step = el('li', { class: 'st-row' }, marker(event.ok ? 'ok' : 'warn', event.ok ? '✓' : '!'),
@@ -4098,8 +4523,16 @@ function renderTimeline(run, { events, rawLog }) {
         break;
       }
       case 'tool': step = toolStep(attempt?.provider, event, tools.get(event), id); break;
+      case 'host_tool_unavailable':
+        step = el('li', { class: 'st-row' }, marker(event.required ? 'err' : 'warn', event.required ? '✕' : '!'),
+          el('div', { class: 'ln break htl' }, event.required
+            ? el('strong', { class: 'risk-text' }, 'Required host tool failed') : 'Continued without',
+          ' ', el('b', {}, event.name), ' · ', event.cause));
+        break;
       case 'text': step = assistantStep(event.text, id); break;
-      case 'error': step = providerError(event); break;
+      case 'error':
+        if (refusal?.phase !== 'preflight' || (!refusal.claudeRefusalKind && !attemptPolicyCopy(refusal))) step = providerError(event, refusal);
+        break;
       case 'handoff': {
         const previous = groups.get(event.attempt - 1)?.account ?? 'previous attempt';
         if (attempt) {
@@ -4110,8 +4543,9 @@ function renderTimeline(run, { events, rawLog }) {
       }
       case 'failover': {
         const title = `${event.from} ${routeWording[event.outcome] ?? 'failed'} → switched to ${event.to}`;
+        const reason = attemptReason(refusal, !attemptPolicyCopy(refusal), event.reason);
         list.append(timelineCallout(title, el('div', { class: 'why break' },
-          event.reason, event.resetAt && [event.reason && ' · ', resetTime(event.resetAt)]), event.outcome === 'other'));
+          reason, event.resetAt && [reason && ' · ', resetTime(event.resetAt)]), event.outcome === 'other'));
         break;
       }
       case 'review':
@@ -4161,7 +4595,7 @@ function renderTimeline(run, { events, rawLog }) {
       multicaLink, rawControl),
     rawPanel,
     list,
-    result && timelineResult(result),
+    result && timelineResult(result, run),
   ].filter(Boolean);
 }
 
@@ -4769,9 +5203,11 @@ function renderUsageDial() {
   const firstRead = !usageReport && !usageError;
   const accounts = (saved?.accounts ?? []).map(account => {
     const reading = usageReading(account);
-    const percent = usagePercent(lowestWindow(reading)?.remainingPercent);
-    const capped = reading?.capped ? 'capped' : reading?.poolCapped ? 'pool capped' : percent === 0 ? 'capped' : '';
-    return { account, reading, percent, capped };
+    const { main, exhausted, scopedCaps } = usageSummary(reading);
+    const percent = usagePercent(main?.remainingPercent);
+    const capped = reading?.capped || exhausted ? 'capped' :
+      reading?.poolCapped || scopedCaps.length ? 'pool capped' : '';
+    return { account, reading, main, percent, capped, scopedCaps };
   });
   const reporting = accounts;
   const priority = row => row.capped ? 0 : row.percent ?? Infinity;
@@ -4780,8 +5216,15 @@ function renderUsageDial() {
   const times = reporting.map(({ reading }) => reading?.updatedAt).filter(Number.isFinite);
   usageOldest = times.length ? Math.min(...times) : undefined;
   usageDialLabel = !reporting.length ? 'Usage: no accounts' : firstRead ? 'Usage: reading…' :
-    'Usage: ' + reporting.map(({ account, percent, capped }) =>
-      account.id + ' ' + (capped || (percent === undefined ? "couldn't read" : `${Math.round(percent)}% left`))).join(', ');
+    'Usage: ' + reporting.map(({ account, main, percent, capped, scopedCaps }) => {
+      if (capped === 'capped') return `${account.id} capped`;
+      const notes = scopedCaps.map(window => window === main ? 'capped' : `${usageWindowLabel(window)} capped`);
+      if (capped && !notes.length) notes.push(capped);
+      if (percent === undefined) return `${account.id} ${notes.join(', ') || "couldn't read"}`;
+      const scope = main.appliesTo ? usageWindowLabel(main) + ' ' : '';
+      return `${account.id} ${scope}${Math.round(percent)}% left` + (notes.length ? ` (${notes.join(', ')})` : '');
+    }).join(', ');
+  usageDial.classList.toggle('scoped-cap', reporting.some(row => row.capped === 'pool capped' && row.percent > 0));
 
   const namespace = 'http://www.w3.org/2000/svg';
   function circle(radius, css, percent) {
@@ -4796,7 +5239,7 @@ function renderUsageDial() {
   const rings = visible.flatMap(({ percent, capped }, index) => {
     const radius = [15, 11.5, 8, 4.5][index];
     const track = circle(radius, 'trk');
-    if (capped) return [track, circle(radius, 'cap')];
+    if (capped === 'capped' || percent === 0 || (percent === undefined && capped)) return [track, circle(radius, 'cap')];
     if (percent === undefined) return [track];
     return [track, circle(radius, percent <= 20 ? 'arc warn' : 'arc', percent)];
   });
@@ -4838,7 +5281,7 @@ function usagePopAccount(account, reading, capped, firstRead) {
     const tone = percent === 0 ? 'risk' : percent <= 20 ? 'warn' : '';
     const reset = nowLabel(window.resetAt);
     return el('div', { class: 'pop-win' },
-      el('span', { class: 'l' }, label),
+      el('span', { class: 'l' }, label, window.appliesTo && percent === 0 && ' · Capped'),
       percent !== undefined && el('progress', { class: `bar ${tone}`, value: percent, max: 100,
         'aria-label': `${label} remaining` }),
       el('span', { class: percent === undefined ? 'num unknown' : 'num' },
@@ -5022,8 +5465,7 @@ function usageAccountRecovery(account, reading, checking) {
         'aria-disabled': String(Boolean(usagePending)), 'aria-label': `${retryLabel} for ${id}`,
       })),
     expanded && el('section', { class: 'usage-sign-in', id: panelId, 'aria-labelledby': headingId },
-      signInCommand(account, signIn, { headingId }),
-      el('p', { class: 'muted small' }, signIn.next),
+      signInSteps(account, signIn, { headingId }),
       button('Back to usage', () => toggleSignIn(false), {
         id: `usage-sign-in-back-${id}`, 'aria-label': `Back to usage for ${id}`,
       })));
@@ -5041,7 +5483,7 @@ function usageAccount(account, reading) {
   }
   const checking = Boolean(usagePending && (!usagePending.accountId || usagePending.accountId === id));
   const meters = groups.size > 0 && el('div', {}, [...groups].map(([pool, windows]) => el('div', { class: 'usage-pool' },
-    el('div', { class: 'meters' }, windows.map(window => meter(window, true, id, false, Boolean(recovery)))),
+    el('div', { class: 'meters' }, windows.map(window => meter(window, true, id, { cached: Boolean(recovery) }))),
     pool && el('small', { class: 'usage-pool-note muted' }, 'Shared by ', pool))));
   const age = Number.isFinite(reading?.updatedAt)
     ? usageAge(recovery ? 'Last verified · ' : 'Updated ', reading.updatedAt, `usage-updated-${id}`)
@@ -5291,6 +5733,45 @@ function hostSteps(host, steps, data, kind) {
   }));
 }
 
+function openHostToolRun(run) {
+  const tab = byId('tab-runs');
+  Object.assign(runFilters, defaultRunFilters);
+  expandedRuns.add(run);
+  runError = undefined;
+  activate(tab, { refreshHistory: false });
+  const target = byId(`run-${run}-toggle`) ?? tab;
+  target.scrollIntoView({ block: 'nearest' });
+  target.focus({ preventScroll: true });
+}
+
+function hostUnavailableTools(host) {
+  const tools = host.status.unavailableTools;
+  if (!tools?.length) return;
+  const rows = tools.map(tool => {
+    const time = Date.parse(tool.lastFailed);
+    return { tool, time: Number.isFinite(time) ? time : -Infinity };
+  }).sort((a, b) => Number(b.tool.required) - Number(a.tool.required) || b.time - a.time);
+  const reconnect = host.id === 'openbot' ? 'OpenBot → Marketplace → Apps' : host.id === 'orca-chat' ? 'Orca' : host.name;
+  return el('section', { class: 'host-section host-tools', 'aria-labelledby': 'host-tools-title' },
+    el('h3', { id: 'host-tools-title' }, 'Unavailable tools', el('span', { class: 'help', 'aria-hidden': 'true',
+      title: `${host.name}'s MCP servers that didn't start in its latest Codex runs. Each one clears after a later run starts it.`,
+    }, '?')),
+    el('div', { class: 'htools' },
+      el('ul', { role: 'list' }, rows.map(({ tool, time }) =>
+        el('li', { class: tool.required ? 'htool req' : 'htool' },
+          marker(tool.required ? 'err' : 'warn', tool.required ? '✕' : '!'),
+          el('span', { class: 'nm' }, el('b', {}, tool.name),
+            tool.required && chip('Required', 'risk nodot', "Listed in this class's requiredHostTools")),
+          Number.isFinite(time) && el('time', { datetime: tool.lastFailed, title: `Last failed ${nowLabel(tool.lastFailed, true)}` },
+            el('span', { class: 'sr-only' }, 'Last failed '), ageLabel(time)),
+          el('span', { class: 'why' }, el('span', { class: 'cause' }, tool.cause), ' · ',
+            tool.required ? el('span', { class: 'stop' }, "Runs stop until it's fixed") : 'Codex continued without it'),
+          runs.some(run => run.run === tool.run) && button('Open run →', () => openHostToolRun(tool.run), {
+            class: 'lnk', 'aria-label': `Open the run where ${tool.name} failed`,
+          })))),
+      el('div', { class: 'fix' }, 'Reconnect in ', el('b', {}, reconnect), ', then start a new turn.')));
+}
+
 function hostDetail(host, data) {
   const statusInfo = hostStatusInfo(host);
   const usesSwitchboard = JSON.stringify(host.setup).includes('{{switchboard}}');
@@ -5303,6 +5784,7 @@ function hostDetail(host, data) {
       el('h2', { id: 'host-name', tabindex: -1 }, host.name),
       el('div', { class: 'host-status' }, statusInfo.chipNode, hostVerifiedChip(host, true),
         el('span', { class: 'src' }, statusInfo.basedOn))),
+    hostUnavailableTools(host),
     usesSwitchboard && !data.binaries.switchboard.onPath && banner([
       el('span', { 'aria-hidden': 'true' }, '⚠ '),
       el('code', {}, 'switchboard'),
@@ -5380,8 +5862,14 @@ function connectPage() {
   const list = el('aside', { class: 'side' }, el('div', { class: 'clist' },
     hostsData.hosts.map(host => {
       const info = hostStatusInfo(host);
+      const tools = host.status.unavailableTools;
+      const unavailable = tools?.length && `${countLabel(tools.length, 'tool')} unavailable`;
       return button([
-        el('span', { class: 'n' }, host.name),
+        el('span', { class: 'n' }, host.name, unavailable ? [
+          el('span', { class: tools.some(tool => tool.required) ? 'badge' : 'badge warn', title: unavailable,
+            'aria-hidden': 'true' }, tools.length),
+          el('span', { class: 'sr-only' }, ', ' + unavailable),
+        ] : null),
         el('span', { class: 'sub' }, info.chipNode, hostVerifiedChip(host, false)),
       ], () => {
         selectedHost = host.id;
@@ -5853,6 +6341,7 @@ function timelineTitle(event) {
   const labels = {
     run_start: 'Run started', auto_order: 'Auto order', attempt_start: 'Attempt started', preflight: 'Preflight',
     failover: 'Failover', handoff: 'Handoff', tool: 'Tool call', tool_end: 'Tool finished',
+    host_tool_unavailable: event.required ? 'Required host tool failed' : 'Host tool unavailable',
     text: 'Assistant', error: 'Error', attempt_end: 'Attempt ended', review: 'Needs review',
     truncated: 'Timeline truncated', run_end: 'Run ended',
   };
@@ -5865,7 +6354,10 @@ function analyticsRunPage() {
   const content = events?.length ? el('ol', { class: 'insight-timeline' }, events.map(event =>
     el('li', {}, insightTime(event.t, { class: 'meta muted' }),
       el('div', {}, el('b', {}, timelineTitle(event))),
-      el('p', {}, event.summary ?? event.reason ?? event.message ?? event.model ?? '')))) :
+      el('p', {}, event.type === 'host_tool_unavailable'
+        ? `${event.cause} · ${event.required ? 'the run stopped' : 'continued without it'}`
+        : attemptReason(refusalEventAttempt(run, event), true,
+        event.summary ?? event.reason ?? event.message ?? event.model ?? ''))))) :
     el('ol', { class: 'insight-timeline' }, run.attempts.map(attempt =>
       el('li', {}, attempt.started && insightTime(attempt.started, { class: 'meta muted' }),
         el('div', { class: 'row wrap' }, tile(attempt.provider, true, true),
@@ -5873,7 +6365,7 @@ function analyticsRunPage() {
         el('p', { class: 'mono muted' }, attempt.account + ' · ' + filterModel(attempt) + ' · ' +
           (attempt.effortRan ?? attempt.effort ?? 'Default')),
         attempt.handoff && chip('Hand-off', 'acc nodot'),
-        attempt.reason && el('p', {}, attempt.reason),
+        attemptReason(attempt, true) && el('p', {}, attemptReason(attempt, true)),
         attempt.resetAt && el('p', { class: 'muted' }, 'Resets ', insightTime(attempt.resetAt)))));
   return el('div', { class: 'insights' }, insightHead('analytics-run-heading', run.run,
     [run.class + ' · ', insightTime(run.started)], insightLink('← Back to Analytics', closeAnalyticsRun)),

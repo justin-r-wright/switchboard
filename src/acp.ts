@@ -158,6 +158,7 @@ export async function serveAcp(fixedClass?: string): Promise<void> {
     let pendingText = '';
     let textTimer: NodeJS.Timeout | undefined;
     let sentAnyText = false;
+    const noticed = new Set<string>();
 
     function emitText(chunk: string): void {
       if (!chunk) return;
@@ -227,6 +228,15 @@ export async function serveAcp(fixedClass?: string): Promise<void> {
         signal: AbortSignal.any([processSignal, controller.signal]),
       }, {
         event(event: NormEvent) {
+          if (event.type === 'host_tool_unavailable') {
+            if (!event.required && !noticed.has(event.name)) {
+              noticed.add(event.name);
+              flushText();
+              const text = `Switchboard: continuing without ${event.name} (${event.cause}). Reconnect it in ${hostName ?? 'the host app'} to use its tools again.\n\n`;
+              sendUpdate(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+            }
+            return;
+          }
           if (event.type === 'claude' || event.type === 'tool_end') return;
           if (event.type === 'text') {
             streamText(event.text);

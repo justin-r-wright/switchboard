@@ -1,8 +1,9 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { chmodSync, linkSync, lstatSync, realpathSync, renameSync } from 'node:fs';
+import { chmodSync, closeSync, constants, fstatSync, linkSync, lstatSync, openSync, readSync, realpathSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { object } from '../config.js';
+import { resolveExecutable } from '../executables.js';
 import { atomicJson, readPrivate, withLock } from '../storage.js';
 import type { Account } from '../types.js';
 
@@ -18,18 +19,48 @@ function display(path: string) {
   return name === undefined ? path : name ? '~/' + name : '~';
 }
 
+function quoteLiteral(path: string) {
+  return "'" + path.replaceAll("'", "'\"'\"'") + "'";
+}
+
 function quote(path: string) {
   const name = isAbsolute(path) ? inHome(path) : undefined;
-  if (name === undefined) return "'" + path.replaceAll("'", "'\"'\"'") + "'";
+  if (name === undefined) return quoteLiteral(path);
   return '"$HOME' + (name ? '/' + name.replace(/["$`\\]/g, '\\$&') : '') + '"';
+}
+
+function claudeLauncher(home: string, bin: string | undefined) {
+  if (bin && bin !== 'claude') return;
+  const command = /^\.(claude-[a-z0-9][a-z0-9_-]*)$/.exec(inHome(home) ?? '')?.[1];
+  const path = command && resolveExecutable(command, process.cwd());
+  if (!path) return;
+
+  // Recognize simple profile wrappers by their target without running them.
+  try {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const info = fstatSync(fd);
+      const buffer = Buffer.alloc(1024);
+      if (!info.isFile() || info.size >= buffer.length) return;
+      const size = readSync(fd, buffer, 0, buffer.length, 0);
+      if (size !== info.size) return;
+      const [shell, body, ...rest] = buffer.toString('utf8', 0, size).trimEnd().split('\n');
+      if (/^#!\/bin\/(?:sh|bash|zsh)$/.test(shell) && !rest.length &&
+          body === `CLAUDE_CONFIG_DIR=${quote(home)} exec claude "$@"`) return quoteLiteral(path);
+    } finally {
+      closeSync(fd);
+    }
+  } catch { /* Use the explicit config-directory command if the wrapper is unavailable. */ }
 }
 
 export function signInInstructions(account: Account) {
   const { home, bin, provider } = account;
   const folder = quote(home);
   const launch = bin ? quote(bin) : provider === go ? 'opencode' : provider;
+  const profileLauncher = provider === 'claude' ? claudeLauncher(home, bin) : undefined;
   const steps = {
-    claude: ['Claude Code', `CLAUDE_CONFIG_DIR=${folder} ${launch}`, 'In Claude, enter /login and choose your subscription.'],
+    claude: ['Claude Code', profileLauncher ?? `CLAUDE_CONFIG_DIR=${folder} ${launch}`,
+      'In Claude, enter /login and choose your subscription. Keep Extra Usage off.'],
     codex: ['ChatGPT', `CODEX_HOME=${folder} ${launch} login`, 'Choose Sign in with ChatGPT.'],
     agy: ['Antigravity', inHome(home) === '' ? launch : `HOME=${folder} ${launch}`,
       'Sign in with your personal Google Account in the browser.'],
@@ -37,7 +68,8 @@ export function signInInstructions(account: Account) {
       'In OpenCode, enter /connect and choose OpenCode Go.'],
   };
   const [service, command, next] = steps[provider];
-  return { reason: `No ${service} sign-in in`, folder: display(home), command, next };
+  const instruction = { reason: `No ${service} sign-in in`, folder: display(home), command };
+  return profileLauncher ? { ...instruction, profileLauncher: true } : { ...instruction, next };
 }
 
 function defaultStore() {
