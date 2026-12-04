@@ -89,7 +89,7 @@ async function main(args: string[]) {
       for (const warning of result.warnings) console.log(`Warning: ${warning}`);
       if (!result.configured) console.log(`No config exists yet at ${result.configPath}`);
       for (const { name, host, cause, lastFailed, run, required } of result.hostTools) {
-        const action = required ? ' Required by its class, so runs stop until it is fixed.' : '';
+        const action = required ? ' Required by the class on Codex routes.' : '';
         console.log(`Host tool ${name}${host ? ` (${host})` : ''}: unavailable (${cause}), last failed ${lastFailed} in run ${run}. Reconnect it in the host app, then start a new turn.${action}`);
       }
       for (const account of result.accounts) {

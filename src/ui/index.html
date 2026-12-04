@@ -5772,7 +5772,7 @@ function hostUnavailableTools(host) {
           Number.isFinite(time) && el('time', { datetime: tool.lastFailed, title: `Last failed ${nowLabel(tool.lastFailed, true)}` },
             el('span', { class: 'sr-only' }, 'Last failed '), ageLabel(time)),
           el('span', { class: 'why' }, el('span', { class: 'cause' }, tool.cause), ' · ',
-            tool.required ? el('span', { class: 'stop' }, "Runs stop until it's fixed") : 'Codex continued without it'),
+            tool.required ? el('span', { class: 'stop' }, 'Codex could not start the turn') : 'Codex continued without it'),
           runs.some(run => run.run === tool.run) && button('Open run →', () => openHostToolRun(tool.run), {
             class: 'lnk', 'aria-label': `Open the run where ${tool.name} failed`,
           })))),
@@ -6362,7 +6362,7 @@ function analyticsRunPage() {
     el('li', {}, insightTime(event.t, { class: 'meta muted' }),
       el('div', {}, el('b', {}, timelineTitle(event))),
       el('p', {}, event.type === 'host_tool_unavailable'
-        ? `${event.cause} · ${event.required ? 'the run stopped' : 'continued without it'}`
+        ? `${event.cause} · ${event.required ? 'Codex could not start the turn' : 'continued without it'}`
         : attemptReason(refusalEventAttempt(run, event), true,
         event.summary ?? event.reason ?? event.message ?? event.model ?? ''))))) :
     el('ol', { class: 'insight-timeline' }, run.attempts.map(attempt =>

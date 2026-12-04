@@ -3373,7 +3373,7 @@ test('Connect apps shows host tool failures and removes the warning after recove
   ui.byId('refresh-hosts').dispatch('click');
   await ui.flush();
   assert.equal(rows().length, 2);
-  assert.match(nodeText(rows()[0]), /<server-name> Required.*Runs stop until it's fixed/);
+  assert.match(nodeText(rows()[0]), /<server-name> Required.*Codex could not start the turn/);
   assert.ok(hasClass(rows()[0], 'req'));
   assert.equal(findNodes(rows()[0], node => node.tag === 'time').length, 0);
   assert.equal(badges('openbot')[0].getAttribute('title'), '2 tools unavailable');
@@ -3414,7 +3414,7 @@ test('Runs and Analytics render host tool failures within the recorded attempt',
     const page = evaluate(`analyticsDetail = ${JSON.stringify({ run, events })}; analyticsRunPage()`);
     const timeline = findNodes(page, node => hasClass(node, 'insight-timeline'))[0];
     assert.match(nodeText(timeline.children[3]), required
-      ? /Required host tool failed · posthog sign-in required · the run stopped/
+      ? /Required host tool failed · posthog sign-in required · Codex could not start the turn/
       : /Host tool unavailable · posthog sign-in required · continued without it/);
   }
 });

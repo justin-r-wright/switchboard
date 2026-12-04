@@ -69,7 +69,7 @@ test('doctor and log report unavailable host tools from saved runs', t => {
 
   const required = run('r_required', newer, 'OpenBot', { forwarded, unavailable: [{ ...failure, required: true }] });
   writeFileSync(log, JSON.stringify(required) + '\n');
-  assert.match(runCli('doctor'), / Required by its class, so runs stop until it is fixed\./);
+  assert.match(runCli('doctor'), / Required by the class on Codex routes\./);
   assert.match(runCli('log'), /^    host tools unavailable: posthog \(sign-in required\) \[required\]$/m);
 });
 
