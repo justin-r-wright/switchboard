@@ -8,7 +8,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { isDeepStrictEqual } from 'node:util';
 import { privateContextRoot } from '../context.js';
 import { childPath, resolveExecutable } from '../executables.js';
-import { stdioCommand, type McpServer } from '../mcp.js';
+import { stdioCommand, type McpConfig, type McpServer } from '../mcp.js';
 import { redact } from '../redact.js';
 import type { Account, ClaudeRefusalKind, ClaudeSettingsRefusal, Job } from '../types.js';
 import { collect, defaultBins, environment, ProviderError } from './process.js';
@@ -73,7 +73,6 @@ const executionSetting = new RegExp(`^(?:${executionSettings.join('|')})$`, 'i')
 const accountEnv = ['HOME', 'USER', 'PATH'];
 
 type Settings = Record<string, unknown>;
-type McpConfig = { mcpServers: Settings };
 export function dictionary(value: unknown): value is Settings {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -274,7 +273,7 @@ function inspectSettings(settings: Settings, source: string, allowAccountHooks =
   }
 }
 
-function gitCheckoutRoots(account: Account, cwd: string, roots?: Set<string>): { forbidden: string[]; mainCheckouts: string[] } {
+function gitCheckoutRoots(cwd: string, gitEnvironment: () => NodeJS.ProcessEnv, roots?: Set<string>): { forbidden: string[]; mainCheckouts: string[] } {
   const ancestors = roots ?? new Set<string>();
   if (!roots) {
     for (let dir = cwd; !ancestors.has(dir); dir = dirname(dir)) ancestors.add(dir);
@@ -285,8 +284,8 @@ function gitCheckoutRoots(account: Account, cwd: string, roots?: Set<string>): {
   try {
     const gitBin = resolveExecutable('git', cwd);
     if (!gitBin) throw new Error();
-    const inherited = environment(account);
-    const env = { ...inherited, PATH: childPath(inherited.PATH, cwd) };
+    const gitEnv = gitEnvironment();
+    const env = { ...gitEnv, PATH: childPath(gitEnv.PATH, cwd) };
     const runGit = (directory: string, args: string[]) => execFileSync(gitBin, [
       '--no-optional-locks', '-c', 'core.fsmonitor=false', ...args,
     ], {
@@ -336,7 +335,7 @@ function insideGit(path: string) {
   }
 }
 
-function readMcpConfigFile(account: Account, value: string, cwd: string, hasWorkspace: boolean): McpConfig {
+function readMcpConfigFile(value: string, cwd: string, gitEnvironment: () => NodeJS.ProcessEnv, hasWorkspace: boolean): McpConfig {
   if (value.trim() !== value || value.split('/').includes('..') || value.split(sep).includes('..')) {
     throw invalidMcpConfig();
   }
@@ -373,7 +372,7 @@ function readMcpConfigFile(account: Account, value: string, cwd: string, hasWork
           dirAfter.uid !== BigInt(uid) || (dirAfter.mode & 0o077n) !== 0n) {
         throw untrustedMcpConfig();
       }
-      const forbidden = hasWorkspace ? gitCheckoutRoots(account, cwd).forbidden : [cwd];
+      const forbidden = hasWorkspace ? gitCheckoutRoots(cwd, gitEnvironment).forbidden : [cwd];
       if (forbidden.some(root => within(root, realPath)) || insideGit(realPath)) throw untrustedMcpConfig();
       return config;
     } finally {
@@ -383,6 +382,16 @@ function readMcpConfigFile(account: Account, value: string, cwd: string, hasWork
     if (error instanceof ProviderError) throw error;
     throw invalidMcpConfig();
   }
+}
+
+function readMcpConfig(value: string, cwd: string, gitEnvironment: () => NodeJS.ProcessEnv, hasWorkspace: boolean): McpConfig {
+  return /^\s*[\[{]/.test(value)
+    ? parseMcpConfig(value).config
+    : readMcpConfigFile(value, cwd, gitEnvironment, hasWorkspace);
+}
+
+export function readHostMcpConfig(value: string, cwd: string, gitEnv: NodeJS.ProcessEnv): McpConfig {
+  return readMcpConfig(value, cwd, () => gitEnv, true);
 }
 
 function hostOptions(account: Account, job: Job | undefined, cwd: string) {
@@ -402,9 +411,7 @@ function hostOptions(account: Account, job: Job | undefined, cwd: string) {
     if (!value || value.startsWith('-') || value.includes('\0')) throw claudeRefusal('supply a value for each Claude host flag.');
     if (flag === '--mcp-config') {
       if (mcpConfig) throw claudeRefusal('supply --mcp-config only once.');
-      mcpConfig = /^\s*[\[{]/.test(value)
-        ? parseMcpConfig(value).config
-        : readMcpConfigFile(account, value, cwd, Boolean(job));
+      mcpConfig = readMcpConfig(value, cwd, () => environment(account), Boolean(job));
       continue;
     }
     if (flag !== '--settings') {
@@ -484,7 +491,7 @@ function localSettings(account: Account, cwd: string, workspace: boolean, userHo
       inspectSettings(candidate.settings, source, false, project);
     }
   }
-  const { mainCheckouts } = gitCheckoutRoots(account, cwd, roots);
+  const { mainCheckouts } = gitCheckoutRoots(cwd, () => environment(account), roots);
   for (const checkout of mainCheckouts) {
     if (roots.has(checkout)) continue;
     const local = readSettings(join(checkout, '.claude', 'settings.local.json'), checkout, 'main checkout local', true);

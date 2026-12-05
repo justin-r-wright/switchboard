@@ -907,7 +907,7 @@ details.undo[open] summary{margin-bottom:var(--s3)}
       </div>
     </div>
   </div>
-  <span class="chip ok hide-s" title="Listening on 127.0.0.1 only. This session works until switchboard ui stops.">Local only</span>
+  <span class="chip ok hide-s" title="Listening on 127.0.0.1 only.">Local only</span>
 </header>
 <nav class="tabs" role="tablist" aria-label="Settings">
   <button class="tab" role="tab" id="tab-classes" aria-controls="panel" aria-selected="true" data-tab="classes">Classes <span class="count" id="class-count"></span></button>
@@ -983,7 +983,7 @@ let discovery;
 let statusGeneration = 0, statuses = [], groupRouteStatuses = new Map();
 let errors = new Map(), triedSave = false, saveError, saving = false;
 let configProblem, expired = false, connectionLost = false, loading = false, loadGeneration = 0;
-let toastTimer, toastRemaining, toastDeadline, removedRoute, openMenu, session;
+let toastTimer, toastRemaining, toastDeadline, removedRoute, openMenu;
 let usageView, usageReport, usageError, usagePending;
 let connectView, hostsData, hostsError, hostsLoading = false, hostsGeneration = 0;
 let selectedHost = 'openbot', connectClass, connectMobileList = true;
@@ -1275,19 +1275,19 @@ function expire() {
   byId('cli-updates').replaceChildren();
   showHostBuildWarnings();
   if (dialog.open && byId('cli-run-summary')) dialog.close();
-  sessionStorage.removeItem('switchboard-session');
   document.body.classList.add('expired');
   byId('connection').replaceChildren();
   panel.replaceChildren(el('div', { class: 'full' }, el('div', { class: 'stack' },
-    el('h1', {}, 'This link has expired'), el('p', {}, 'Run ', el('code', {}, 'switchboard ui'), ' again and open the new link.'),
+    el('h1', {}, 'Open Switchboard settings'), el('p', {}, 'Run ', el('code', {}, 'switchboard ui'), ' and open the link it prints.'),
     button('Copy command', () => void copy('switchboard ui', 'Command copied.')))));
 }
 
-async function api(endpoint, { method = 'GET', data, token = session } = {}) {
+async function api(endpoint, { method = 'GET', data } = {}) {
+  const proof = localStorage.getItem('switchboard-browser-proof');
   let response;
   try {
     response = await fetch(`/api/${endpoint}`, {
-      method, headers: { Authorization: `Bearer ${token ?? ''}`, ...(data ? { 'Content-Type': 'application/json' } : {}) },
+      method, headers: { 'Switchboard-Browser-Proof': proof ?? '', ...(data ? { 'Content-Type': 'application/json' } : {}) },
       body: data ? JSON.stringify(data) : undefined, cache: 'no-store',
     });
   } catch {
@@ -1408,7 +1408,7 @@ async function checkAccounts(account, manual = Boolean(account)) {
 
 async function readClaudeRunChecks() {
   clearTimeout(claudeRunCheckTimer);
-  if (!session || expired || document.hidden || claudeRunCheckPending ||
+  if (expired || document.hidden || claudeRunCheckPending ||
       !saved?.accounts.some(account => account.provider === 'claude')) return;
   claudeRunCheckPending = true;
   let delay = 5000;
@@ -1492,7 +1492,6 @@ async function readHistory() {
 }
 
 async function retry() {
-  if (!session) return connect();
   if (!draft) return connect();
   if (!isDirty()) await readConfig();
   if (draft) {
@@ -1770,7 +1769,7 @@ window.addEventListener('beforeunload', event => {
   event.returnValue = '';
 });
 window.addEventListener('focus', () => {
-  if (session && !expired && !isDirty()) void readConfig();
+  if (saved && !expired && !isDirty()) void readConfig();
 });
 document.addEventListener('keydown', event => {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's' && !dialog.open && !expired) {
@@ -5761,7 +5760,7 @@ function hostUnavailableTools(host) {
   const reconnect = host.id === 'openbot' ? 'OpenBot → Marketplace → Apps' : host.id === 'orca-chat' ? 'Orca' : host.name;
   return el('section', { class: 'host-section host-tools', 'aria-labelledby': 'host-tools-title' },
     el('h3', { id: 'host-tools-title' }, 'Unavailable tools', el('span', { class: 'help', 'aria-hidden': 'true',
-      title: `${host.name}'s MCP servers that didn't start in its latest Codex runs. Each one clears after a later run starts it.`,
+      title: `${host.name}'s MCP servers that didn't start in recent runs. Each one clears after a later run starts it.`,
     }, '?')),
     el('div', { class: 'htools' },
       el('ul', { role: 'list' }, rows.map(({ tool, time }) =>
@@ -5772,7 +5771,7 @@ function hostUnavailableTools(host) {
           Number.isFinite(time) && el('time', { datetime: tool.lastFailed, title: `Last failed ${nowLabel(tool.lastFailed, true)}` },
             el('span', { class: 'sr-only' }, 'Last failed '), ageLabel(time)),
           el('span', { class: 'why' }, el('span', { class: 'cause' }, tool.cause), ' · ',
-            tool.required ? el('span', { class: 'stop' }, "Runs stop until it's fixed") : 'Codex continued without it'),
+            tool.required ? el('span', { class: 'stop' }, 'The route could not start the turn') : 'The route continued without it'),
           runs.some(run => run.run === tool.run) && button('Open run →', () => openHostToolRun(tool.run), {
             class: 'lnk', 'aria-label': `Open the run where ${tool.name} failed`,
           })))),
@@ -6362,7 +6361,7 @@ function analyticsRunPage() {
     el('li', {}, insightTime(event.t, { class: 'meta muted' }),
       el('div', {}, el('b', {}, timelineTitle(event))),
       el('p', {}, event.type === 'host_tool_unavailable'
-        ? `${event.cause} · ${event.required ? 'the run stopped' : 'continued without it'}`
+        ? `${event.cause} · ${event.required ? 'Codex could not start the turn' : 'continued without it'}`
         : attemptReason(refusalEventAttempt(run, event), true,
         event.summary ?? event.reason ?? event.message ?? event.model ?? ''))))) :
     el('ol', { class: 'insight-timeline' }, run.attempts.map(attempt =>
@@ -6382,9 +6381,6 @@ function analyticsRunPage() {
     content));
 }
 
-let launch = new URL(location.href).searchParams.get('token');
-if (launch !== null) history.replaceState(null, '', location.pathname);
-
 async function connect() {
   if (loading || expired) return;
   loading = true;
@@ -6392,12 +6388,6 @@ async function connect() {
     if (!draft && !expired && !connectionLost) panel.replaceChildren(el('p', { class: 'muted', role: 'status' }, 'Loading…'));
   }, 300);
   try {
-    if (launch !== null) {
-      session = (await api('session', { method: 'POST', token: launch })).token;
-      sessionStorage.setItem('switchboard-session', session);
-      launch = null;
-    } else session ??= sessionStorage.getItem('switchboard-session');
-    if (!session) { expire(); return; }
     await readConfig();
     if (draft && !expired) {
       // The account check also warms the server's usage cache.

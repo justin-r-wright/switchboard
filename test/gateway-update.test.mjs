@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { uiHeaders } from './ui-access.mjs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -209,18 +210,14 @@ async function settingsWarnings(f, expected) {
   const settings = f.start(process.execPath, ['--input-type=module', '-e', `
     import { pathToFileURL } from 'node:url';
     const { createUiServer } = await import(pathToFileURL(process.argv[1]).href);
-    const { server, launchToken } = createUiServer();
-    server.listen(0, '127.0.0.1', () => console.log(JSON.stringify({ port: server.address().port, launchToken })));
+    const { server, connectKey } = createUiServer();
+    server.listen(0, '127.0.0.1', () => console.log(JSON.stringify({ port: server.address().port, connectKey })));
   `, join(f.prefix, 'current', 'dist', 'ui', 'server.js')]);
-  const { port, launchToken } = await settings.frame(frame => frame.port, 'loopback settings');
+  const { port, connectKey } = await settings.frame(frame => frame.port, 'loopback settings');
   const origin = `http://127.0.0.1:${port}`;
-  const sessionResponse = await fetch(`${origin}/api/session`, {
-    method: 'POST', headers: { Authorization: `Bearer ${launchToken}` },
-  });
-  assert.equal(sessionResponse.status, 200);
-  const { token } = await sessionResponse.json();
+  const access = await uiHeaders(origin, connectKey);
   for (const endpoint of ['doctor', 'hosts']) {
-    const response = await fetch(`${origin}/api/${endpoint}`, { headers: { Authorization: `Bearer ${token}` } });
+    const response = await fetch(`${origin}/api/${endpoint}`, { headers: access });
     assert.equal(response.status, 200);
     assert.deepEqual((await response.json()).hostBuildWarnings, expected);
   }
@@ -308,8 +305,13 @@ test('first activation with build reporting warns about legacy ACP and marks its
   const a = f.activate(legacyCandidate(f.root));
   const legacy = f.acp(undefined, f.cli, 'Legacy host fixture');
   const idle = f.acp('coding', [process.execPath, join(f.prefix, 'releases', a, 'dist', 'cli.js')]);
+  const compat = join(f.root, 'compat bin', 'switchboard');
+  mkdirSync(dirname(compat));
+  symlinkSync(f.cli, compat);
+  const symlinkWorker = f.acp(undefined, [process.execPath, '--', compat]);
   await legacy.initialize();
   await idle.initialize();
+  await symlinkWorker.initialize();
   const { sessionId } = (await legacy.session('legacy')).result;
   assert.equal((await legacy.prompt(sessionId, 'before')).result.stopReason, 'end_turn');
   const held = legacy.prompt(sessionId, 'acp-held');
@@ -319,12 +321,16 @@ test('first activation with build reporting warns about legacy ACP and marks its
   const b = f.activate(candidate(f.root, 'reporting'));
   const warnings = () => JSON.parse(f.output('doctor', '--json')).hostBuildWarnings;
   const staleWarnings = warnings();
-  assert.deepEqual([...staleWarnings].sort(), [
+  const symlinkWarning = staleWarnings.find(warning => warning.includes(`(PID ${symlinkWorker.child.pid})`));
+  // ps has one-second precision, so a start during activation can leave the old build ID uncertain.
+  assert.match(symlinkWarning ?? '', /outdated Switchboard build/);
+  assert.deepEqual(staleWarnings.filter(warning => warning !== symlinkWarning).sort(), [
     `ACP host (PID ${idle.child.pid}) is running outdated Switchboard build ${a.slice(0, 8)}. Current build is ${b.slice(0, 8)}. Let existing work finish, then restart the host to reconnect on the current build.`,
     `Legacy host fixture (PID ${legacy.child.pid}) is running outdated Switchboard build ${a.slice(0, 8)}. Current build is ${b.slice(0, 8)}. Let existing work finish, then restart the host to reconnect on the current build.`,
   ]);
   await settingsWarnings(f, staleWarnings);
   await idle.finish();
+  await symlinkWorker.finish();
   f.release('acp-held');
   assert.equal((await held).result.stopReason, 'end_turn');
   const [stale, before] = f.logs();

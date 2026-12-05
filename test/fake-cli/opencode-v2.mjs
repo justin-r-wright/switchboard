@@ -28,6 +28,7 @@ export function fakeOpenCodeV2(args, mode) {
   let checked = false;
   const mcpNames = [];
   let mcpListed = 0;
+  const captureMcp = mode.startsWith('go-v2-mcp-');
   const event = (type, data = {}, created = 100) =>
     stream.write(`event: ${type}\ndata: ${JSON.stringify({ type, data, created })}\n\n`);
   const server = createServer(async (req, res) => {
@@ -40,7 +41,7 @@ export function fakeOpenCodeV2(args, mode) {
     assert.equal(req.headers.authorization, auth);
     const send = data => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data }));
     const read = async () => JSON.parse(await Array.fromAsync(req).then(chunks => Buffer.concat(chunks)));
-    if (mode === 'go-v2-mcp-capture' && req.url.startsWith('/api/experimental/mcp/')) {
+    if (captureMcp && req.url.startsWith('/api/experimental/mcp/')) {
       assert.equal(req.method, 'PUT');
       const { config } = await read();
       const name = req.url.split('/').at(-1);
@@ -48,9 +49,14 @@ export function fakeOpenCodeV2(args, mode) {
       appendFileSync('go-mcp.jsonl', JSON.stringify({ name, config }) + '\n');
       return res.writeHead(204).end();
     }
-    if (mode === 'go-v2-mcp-capture' && req.url === '/api/mcp') {
+    if (captureMcp && req.url === '/api/mcp') {
       const status = mcpListed++ === 0 ? 'pending' : 'connected';
-      return send(mcpNames.map(name => ({ name, status: { status } })));
+      return send(mcpNames.map(name => ({
+        name,
+        status: name === 'sentry' && status === 'connected' && ['go-v2-mcp-failed', 'go-v2-mcp-auth'].includes(mode)
+          ? { status: mode.endsWith('-auth') ? 'needs_client_registration' : 'failed', error: 'fixture-private-startup-error' }
+          : { status },
+      })));
     }
     if (req.url === '/api/model') {
       const other = { id: 'zen', providerID: 'opencode', enabled: true };
@@ -67,7 +73,9 @@ export function fakeOpenCodeV2(args, mode) {
       return;
     }
     if (req.url === '/api/session' && req.method === 'POST') {
-      if (mode === 'go-v2-mcp-capture') assert.equal(mcpListed, 2);
+      if (captureMcp) {
+        assert.equal(mcpListed, 2);
+      }
       assert.deepEqual(await read(), { model });
       selected = true;
       return send(info);
@@ -85,7 +93,9 @@ export function fakeOpenCodeV2(args, mode) {
       assert.ok(selected && stream);
       const { text } = await read();
       const resumed = text === 'resume here';
-      assert.ok(resumed || text === 'start here');
+      const multicaPrompt = captureMcp && text.startsWith('Your operating instructions are in ./CLAUDE.md ') &&
+        text.endsWith('\n\nstart here');
+      assert.ok(resumed || text === 'start here' || multicaPrompt);
       current = resumed ? 'resumed answer' : 'fresh answer';
       writeFileSync(location, '');
       send({ id: 'msg_current' });
@@ -98,6 +108,13 @@ export function fakeOpenCodeV2(args, mode) {
         return;
       }
       if (mode === 'go-v2-disconnect') return stream.end();
+      if (mode === 'go-v2-mcp-disconnect') {
+        const tool = { ...data, id: 'write_note', name: 'mcp__sentry__write_note' };
+        event('session.tool.input.started', tool);
+        event('session.tool.called', { ...tool, input: { text: 'fixture note' } });
+        event('session.tool.success', { ...tool, content: [{ type: 'text', text: 'saved' }] });
+        return stream.end();
+      }
       event('session.text.delta', { ...data, sessionID: 'ses_unrelated', delta: 'private fixture' });
       event('session.reasoning.delta', { ...data, delta: 'private fixture' });
       event('session.created', { sessionID: 'ses_child', parentID: info.id });

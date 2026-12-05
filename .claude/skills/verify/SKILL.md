@@ -88,9 +88,9 @@ NODE
 
 ### Loopback settings
 
-Run `node --test --test-name-pattern='the UI launch link is single-use' test/ui.test.mjs`. Expect one passing test in under a second. It starts settings on an ephemeral loopback port and checks one-time launch-token redemption and access to protected configuration with a session token.
+Run `node --test --test-name-pattern='settings require a browser cookie|switchboard ui reconnects' test/ui.test.mjs`. The tests use disposable state and loopback ports. They check browser access, request authentication, reconnect, and shutdown.
 
-For interactive settings changes, run `node test/demo-ui.mjs 24729` and open the one-time loopback link it prints. The demo uses fake CLIs and disposable state. Press Ctrl+C to stop it and clean up.
+For interactive settings changes, run `node test/demo-ui.mjs 24729` in the foreground and open the loopback link it prints. The demo uses fake CLIs and disposable state. Press Ctrl+C after the check and confirm the process has exited. For a check using `switchboard ui` directly, run `switchboard ui --stop` with the same state directory and port before finishing.
 
 ## Checks
 

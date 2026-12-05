@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, readdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { gatewayActivation, gatewayActivations, gatewayBuild, gatewayPrefix, isRetainedGatewayBuild, releaseIdPattern } from './gateway.js';
 import { redact } from './redact.js';
 import { acpRunCheckpoints, statePath } from './state.js';
@@ -107,11 +107,17 @@ function acpEntry(args: string, prefix: string): { build?: string } | undefined 
     : /^(?:\/\S+\/)?node(?:js)?(?= )/.exec(args)?.[0];
   if (!node) return;
   const entry = /^(?:-- )?(.+) acp(?: [a-zA-Z0-9_-]+)?$/.exec(args.slice(node.length + 1))?.[1];
-  if (entry === join(prefix, 'bin', 'switchboard')) return {};
+  if (!entry || !isAbsolute(entry)) return;
+  const launcher = join(prefix, 'bin', 'switchboard');
+  if (entry === launcher) return {};
   const root = join(prefix, 'releases') + '/';
-  if (!entry?.startsWith(root)) return;
-  const [build, ...file] = entry.slice(root.length).split('/');
-  if (releaseIdPattern.test(build) && file.join('/') === 'dist/cli.js') return { build };
+  if (entry.startsWith(root)) {
+    const [build, ...file] = entry.slice(root.length).split('/');
+    if (releaseIdPattern.test(build) && file.join('/') === 'dist/cli.js') return { build };
+  }
+  try {
+    if (realpathSync(entry) === realpathSync(launcher)) return {};
+  } catch { /* A missing or unreadable path is not a known launcher. */ }
 }
 
 const reconnect = 'Let existing work finish, then reconnect the host for a new session.';
