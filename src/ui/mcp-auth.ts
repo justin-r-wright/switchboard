@@ -100,8 +100,9 @@ export function uiMcpAuth(options: McpAuthOptions = {}) {
     for (const [key, value] of pending) if (value.resource === resource) pending.delete(key);
     for (const exchange of exchanging.get(resource) ?? []) exchange.abort();
     try {
-      const revoked = await signOut(resource, store, fetcher);
-      return { status: 200, body: { status: 'needs-sign-in', revoked } };
+      const result = await signOut(resource, store, fetcher);
+      if (result.status === 'signed-in') return { status: 409, body: { ...result, error: 'sign_out_conflict' } };
+      return { status: 200, body: result };
     } catch (error) {
       if (!(error instanceof SecretStoreError)) throw error;
       return { status: 400, body: { error: error.code } };

@@ -5999,6 +5999,7 @@ const signIns = (() => {
     network: ["Can't reach server", "Couldn't reach the server. Check your connection and try again."],
     unsafe_environment: ['Unsafe setup', "Switchboard won't connect while an unsafe network setting is set in its environment. Remove it and restart Switchboard."],
     keychain_unavailable: ['Keychain locked', "Switchboard couldn't use its Keychain item. Unlock the login keychain and try again."],
+    sign_out_conflict: ['Still signed in', 'A sign-in just finished. Try signing out again.'],
     index_full: ['List full', full],
     unknown_server: ['Server gone', "Switchboard doesn't know this server anymore. Refresh and try again."],
     unsupported_platform: ['macOS only', unavailable],
@@ -6287,6 +6288,10 @@ const signIns = (() => {
       if (expired) return;
       note(server, errorMessage(error), 'risk');
       if (inApps && isSelected()) show(rowId(server, '-action'));
+      if (inApps && error.error === 'sign_out_conflict') {
+        request = undefined;
+        void load();
+      }
     }
   }
 

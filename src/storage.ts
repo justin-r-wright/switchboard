@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
-  closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync,
-  readFileSync, readSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync,
+  closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync,
+  readFileSync, readSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync, type Stats,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -21,24 +21,39 @@ export function atomicJson(path: string, value: unknown, publish = renameSync): 
   }
 }
 
+export class InvalidPrivateFileError extends Error {}
+
+function validatePrivateFile(info: Stats, requireMode: boolean): void {
+  if (!info.isFile() || info.uid !== process.getuid?.()) {
+    throw new InvalidPrivateFileError('state file must be regular and owned by the current user');
+  }
+  if (requireMode && (info.mode & 0o777) !== 0o600) {
+    throw new InvalidPrivateFileError('state file must have mode 0600');
+  }
+}
+
 export function readPrivate(path: string, { readOnly = false, maxBytes, requireMode = false }:
   { readOnly?: boolean; maxBytes?: number; requireMode?: boolean } = {}): string | undefined {
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === 'ENOENT') return;
+    if (code === 'ELOOP') throw new InvalidPrivateFileError('state file must not be a symbolic link', { cause: error });
+    if (code === 'EACCES') {
+      // A wrong-owner file can deny the open before fstat can check its metadata.
+      const info = lstatSync(path, { throwIfNoEntry: false });
+      if (info) validatePrivateFile(info, requireMode);
+    }
     throw error;
   }
   try {
     const info = fstatSync(fd);
-    if (!info.isFile() || info.uid !== process.getuid?.()) throw new Error('state file must be regular and owned by the current user');
-    if ((info.mode & 0o777) !== 0o600) {
-      if (requireMode) throw new Error('state file must have mode 0600');
-      if (!readOnly) fchmodSync(fd, 0o600);
-    }
+    validatePrivateFile(info, requireMode);
+    if (!readOnly && (info.mode & 0o777) !== 0o600) fchmodSync(fd, 0o600);
     if (maxBytes !== undefined) {
-      if (info.size > maxBytes) throw new Error('state file is too large');
+      if (info.size > maxBytes) throw new InvalidPrivateFileError('state file is too large');
       const bytes = Buffer.alloc(maxBytes + 1);
       let count = 0;
       while (count < bytes.length) {
@@ -46,7 +61,7 @@ export function readPrivate(path: string, { readOnly = false, maxBytes, requireM
         if (!read) break;
         count += read;
       }
-      if (count > maxBytes) throw new Error('state file is too large');
+      if (count > maxBytes) throw new InvalidPrivateFileError('state file is too large');
       return bytes.toString('utf8', 0, count);
     }
     return readFileSync(fd, 'utf8');
