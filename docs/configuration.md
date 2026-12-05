@@ -32,7 +32,62 @@ Edit `config.json` by hand. Here's a one-route example. Set `home` to the Claude
 
 The next run reads the current file. `templates/` contains nine examples with placeholder accounts. Copy the routes you want and map each account to your own sign-in location. `null` uses the model's default thinking level. A class may set `requires`, such as `["browser"]`, to match the capabilities you list in each account's `provides`. `bin` can point to a custom executable. Switchboard looks up `bin` and the default CLI names, and Git, only in absolute `PATH` entries outside the job's checkout. Empty and relative entries are ignored. If no trusted executable is found, the run stops with a setup error and does not fall back.
 
-A class can set `requiredHostTools` to a list of host MCP server names, such as `["posthog", "linear-app"]`, or `["*"]` to require every forwarded server. The list is empty by default and applies only to Codex routes. If a listed server fails to start, the run stops before processing the prompt and the error names the server. Switchboard ignores names the host did not forward.
+A class can set `requiredHostTools` to a list of host or class MCP server names, such as `["posthog", "linear-app"]`, or `["*"]` to require every tool. The list is empty by default. On Codex and OpenCode Go, if a required server fails to start, the attempt ends before processing the prompt. Switchboard records the server name and follows the class's fallback settings.
+
+When a Switchboard MCP sign-in needs renewal, attempts skip that server. If the
+class requires the server, the run stops before its first attempt until you sign in again.
+
+### Class tools
+
+Add servers to the optional top-level `toolServers` list. A class can reference a server directly or reference a named group from `toolSets`. This example adds a set and a command server to a class.
+
+```json
+{
+  "version": 1,
+  "accounts": [{ "id": "claude", "provider": "claude", "home": "claude-home" }],
+  "toolServers": [
+    { "name": "search", "type": "http", "url": "https://search.example.test/mcp" },
+    { "name": "docs", "type": "stdio", "command": "docs-mcp", "args": ["--stdio"] }
+  ],
+  "toolSets": [{ "name": "research", "servers": ["search"] }],
+  "classes": [{
+    "name": "coding",
+    "routes": [{ "account": "claude", "model": "haiku", "effort": null }],
+    "tools": [{ "set": "research" }, { "server": "docs" }]
+  }]
+}
+```
+
+Sets expand in listed order. If a server is listed more than once, its first position is used. Editing a set affects every class that references it. The limits are 30 servers, 20 sets, 30 servers per set and 30 references per class. Server and set names share a namespace.
+
+HTTP tool URLs require HTTPS or loopback HTTP, without a query, fragment or credentials. In Switchboard, paste an MCP URL into Add a tool and use Check to detect OAuth, key, or open access. Sign in or enter the key when prompted, review the tool list, then confirm the classes or sets. The same canonical URL shares one credential across classes.
+
+On macOS, a saved API key supports Bearer, another single-word scheme, or one raw custom header. Switchboard encrypts it with AES-256-GCM in `<state>/mcp-auth/keys/*.json` and stores the encryption key in the `switchboard.mcp-key` Keychain service. A process running as your user can read both while Keychain is unlocked. Sign-out removes the local key. Revoke it at the vendor to invalidate it.
+
+URLs you paste, and those copied from host settings or Switchboard, can reach private and loopback addresses after **Check anyway**. Agent-pasted URLs and registry results require public addresses. Link-local, cloud metadata and other blocked addresses are refused.
+
+Review and trust the exact argv before confirming any new local command. In pasted and registry-generated npx or uvx commands, Switchboard inserts `--` before the package or its entry point.
+
+For command tools, use an absolute executable path or a bare command name. Bare names resolve through the same restricted `PATH` used by provider launches. Specify an absolute `cwd` to choose the working directory. Otherwise the tool runs in Switchboard's private `mcp-tools` state directory, outside the job workspace. Arguments are saved in plain text in `config.json` and passed to each provider's MCP settings. Keep credentials out of arguments.
+
+Runs combine the class tools with the host's tools. A class HTTP tool replaces a host tool of the same name only if both target the same canonical URL and the class tool is signed in. A class command tool can replace a matching host command when its command, arguments, directory and environment match. Otherwise the host keeps its tool, and `switchboard log` records the name conflict. Rename the class tool to use both. A class tool waiting for sign-in is withheld, with any same-name host tool preserved. Antigravity runs skip class tools, and routes that cannot run a required class tool are skipped.
+
+### Add tools by name, from the CLI or from an agent
+
+```sh
+switchboard tools add posthog --set Marketing
+switchboard tools pending --json
+```
+
+Switchboard looks for the name in its catalog, past runs, Claude Code, Codex and OpenCode settings, then the official MCP Registry. Open `switchboard ui` and select **Add a tool** to review the waiting add, choose between matches, check the server, sign in or enter a key, and confirm it. Confirming the add creates any new target set.
+
+To prepare adds from an agent, configure a local stdio MCP server in the host app with command `switchboard` and argument `mcp`. To make it available through a Switchboard class, add the following entry to `toolServers` and add `{"server":"switchboard-tools"}` to the class's `tools` list.
+
+```json
+{ "name": "switchboard-tools", "type": "stdio", "command": "switchboard", "args": ["mcp"] }
+```
+
+The MCP server exposes `prepare_tool_add` and `list_tool_adds`. Agents can prepare waiting adds. Checking servers, signing in, entering keys and applying adds require the settings UI. Agent-written URLs must be public. Agent-written package commands require pinned `npx -y <package>@<version>` or `uvx <package>==<version>` forms. Other package runners, shells and containers are refused. This is a product control. A process running as your user can read the settings secret and call the local API directly.
 
 ## Accounts and billing
 

@@ -3,15 +3,19 @@ import { resolve } from 'node:path';
 import { doctor, listModels, readRuns } from './index.js';
 import { runClass, runSignal } from './router.js';
 import { recoverRuns } from './state.js';
+import { toolsUsage } from './tool-cli.js';
 
+const version = '0.1.0';
 const usage = `Usage:
   switchboard run <class> [--cwd DIR] -- "<prompt>"
   switchboard acp [class]
-  switchboard ui [--port N]
+  switchboard ui [--port N] [--stop]
   switchboard doctor [--json]
   switchboard log [--last N] [--json]
   switchboard recover [<run-id>] --json
-  switchboard models <account> [--json]`;
+  switchboard models <account> [--json]
+  ${toolsUsage}
+  switchboard mcp`;
 
 function parsePort(value: string): number {
   if (!/^[1-9]\d*$/.test(value)) {
@@ -31,23 +35,36 @@ async function main(args: string[]) {
     return;
   }
   if (command === '--version') {
-    console.log('switchboard 0.1.0');
+    console.log(`switchboard ${version}`);
+    return;
+  }
+  if (command === 'tools') {
+    const { runToolsCli } = await import('./tool-cli.js');
+    process.exitCode = await runToolsCli(rest);
+    return;
+  }
+  if (command === 'mcp' && !rest.length) {
+    const { serveToolMcp } = await import('./tool-mcp.js');
+    await serveToolMcp(version);
     return;
   }
   if (command === 'ui') {
+    const stop = rest[0] === '--stop' || rest.at(-1) === '--stop';
+    const flags = rest[0] === '--stop' ? rest.slice(1) : stop ? rest.slice(0, -1) : rest;
     let port: number | undefined;
-    if (rest.length === 1 && rest[0] === '--port') {
+    if (flags.length === 1 && flags[0] === '--port') {
       throw new Error('Invalid --port value: expected an integer between 1 and 65535');
     }
-    if (rest.length === 1 && rest[0].startsWith('--port=')) {
-      port = parsePort(rest[0].slice('--port='.length));
-    } else if (rest.length === 2 && rest[0] === '--port') {
-      port = parsePort(rest[1]);
-    } else if (rest.length) {
+    if (flags.length === 1 && flags[0].startsWith('--port=')) {
+      port = parsePort(flags[0].slice('--port='.length));
+    } else if (flags.length === 2 && flags[0] === '--port') {
+      port = parsePort(flags[1]);
+    } else if (flags.length) {
       throw new Error(usage);
     }
-    const { startUi } = await import('./ui/server.js');
-    await startUi({ port });
+    const { startUi, stopUi } = await import('./ui/server.js');
+    if (stop) await stopUi(port);
+    else await startUi({ port });
     return;
   }
   if (command === 'acp' && rest.length <= 1) {
@@ -89,8 +106,11 @@ async function main(args: string[]) {
       for (const warning of result.warnings) console.log(`Warning: ${warning}`);
       if (!result.configured) console.log(`No config exists yet at ${result.configPath}`);
       for (const { name, host, cause, lastFailed, run, required } of result.hostTools) {
-        const action = required ? ' Required by its class, so runs stop until it is fixed.' : '';
+        const action = required ? ' Required by the class on Codex routes.' : '';
         console.log(`Host tool ${name}${host ? ` (${host})` : ''}: unavailable (${cause}), last failed ${lastFailed} in run ${run}. Reconnect it in the host app, then start a new turn.${action}`);
+      }
+      for (const { resource, names, status } of result.mcpSignIns) {
+        if (status === 'sign-in-again') console.log(`MCP server ${resource ?? names.join(', ')} needs you to sign in again in Switchboard → Connect apps.`);
       }
       for (const account of result.accounts) {
         const status = account.blocked ? 'blocked' : account.usable ? 'ready' : account.reason ?? 'unavailable';
@@ -111,6 +131,15 @@ async function main(args: string[]) {
       console.log(`${run.started} ${run.class} (${run.platform}) ${run.outcome}`);
       if (run.build && run.outdatedBy) {
         console.log(`  Outdated Switchboard build ${run.build.slice(0, 8)}; current was ${run.outdatedBy.slice(0, 8)}`);
+      }
+      const tools = run.tools;
+      if (tools?.class.length) {
+        const details = [
+          ...(tools.replaced ?? []).map(name => `replaced host ${name}`),
+          ...(tools.withheld ?? []).map(({ name, cause }) => `withheld ${name}: ${cause}`),
+          ...(tools.skipped ?? []).map(({ name, provider }) => `${provider} skipped ${name}`),
+        ];
+        console.log(`  class tools: ${tools.class.join(', ')}${details.length ? ` (${details.join('; ')})` : ''}`);
       }
       for (const attempt of run.attempts) {
         console.log(`  ${attempt.provider}/${attempt.account}/${attempt.modelRan ?? attempt.model} ${attempt.effortRan ?? attempt.effort ?? 'default'} — ${attempt.outcome}: ${attempt.reason}${attempt.resetAt ? ` (resets ${attempt.resetAt})` : ''}${attempt.handoff ? ' [hand-off]' : ''}`);

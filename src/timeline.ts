@@ -5,6 +5,7 @@ import {
 } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { AutoReason } from './config.js';
+import { omitPrompt, redactEnvSecrets } from './redact.js';
 import { runIdPattern, statePath, type RouteLog, type RunLog } from './state.js';
 import { privateDirectory } from './storage.js';
 import type { AttemptUsage, Failure, NormEvent, Origin, Provider, ToolEvent } from './types.js';
@@ -19,7 +20,7 @@ type Event =
   | { type: 'handoff'; attempt: number; text: string }
   | { type: 'tool'; attempt: number; id: string; name: string; summary: string; input?: string }
   | { type: 'tool_end'; attempt: number; id: string; status: 'ok' | 'error'; ms?: number; output?: string }
-  | { type: 'host_tool_unavailable'; attempt: number; name: string; cause: string; required: boolean }
+  | { type: 'host_tool_unavailable'; attempt: number; name: string; cause: string; required: boolean; source?: 'class' }
   | { type: 'text'; attempt: number; text: string }
   | { type: 'error'; attempt?: number; message: string }
   | ({ type: 'usage'; attempt: number; account: string; sessionMode?: 'fresh' | 'resumed' | 'failover_handoff';
@@ -44,23 +45,9 @@ const timelineName = new RegExp(`^(${runPattern})\\.jsonl$`);
 const logName = new RegExp(`^agy-(${runPattern})\\.log$`);
 const credentialFile = /^(?:\.credentials\.json|credentials\.json|auth\.json|\.netrc|\.npmrc|\.env(?:\..*)?|id_rsa.*|id_ed25519.*|.+\.(?:pem|key))$/i;
 const token = '[token omitted]';
-const promptMarker = '[prompt omitted]';
 const structuralKeys = new Set(['type', 'run', 'platform', 'provider', 'outcome', 'phase',
-  'sideEffects', 'agentId', 'taskId', 'issueId', 'url', 'source', 'sessionMode', 'sessionHash', 'agyScope']);
-
-function omitPrompt(value: string, prompt: string): string {
-  if (!prompt) return value;
-  const escaped = JSON.stringify(prompt).slice(1, -1);
-  return escaped === prompt ? value.replaceAll(prompt, promptMarker)
-    : value.replaceAll(escaped, promptMarker).replaceAll(prompt, promptMarker);
-}
-
-function secretValues(): string[] {
-  return Object.entries(process.env)
-    .filter(([key, value]) => /TOKEN|SECRET|PASSWORD|API_KEY|_KEY$/.test(key) && (value?.length ?? 0) >= 8)
-    .map(([, value]) => value!)
-    .sort((a, b) => b.length - a.length);
-}
+  'sideEffects', 'agentId', 'taskId', 'issueId', 'url', 'source', 'sessionMode', 'sessionHash', 'agyScope',
+  'model', 'effort', 'modelRan', 'effortRan']);
 
 function redactOAuthValues(value: string): string {
   const key = /\b(?:access_token|refresh_token|id_token|accessToken|refreshToken)["']?\s*[:=]\s*/g;
@@ -97,13 +84,7 @@ function redactOAuthValues(value: string): string {
 }
 
 export function redact(value: string): string {
-  let result = value;
-  for (const secret of secretValues()) {
-    const escaped = JSON.stringify(secret).slice(1, -1);
-    result = result.replaceAll(escaped, token);
-    if (escaped !== secret) result = result.replaceAll(secret, token);
-  }
-  return redactOAuthValues(result
+  return redactOAuthValues(redactEnvSecrets(value, token)
     .replace(/-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/g, '[private key omitted]')
     .replace(/\b(?:sk-[\w-]+|gh[pousr]_[\w-]+|github_pat_[\w-]+|xox[abprs]-[\w-]+|AIza[\w-]+|eyJ[\w-]*\.[\w-]+\.[\w-]+)/g, token)
     .replace(/\bBearer\s+[\w.~+/-]{16,}=*/gi, token));
@@ -275,7 +256,7 @@ export function openTimeline(run: string, prompt: string, sessions = trackSessio
     try {
       if (event.type === 'host_tool_unavailable') {
         flushText();
-        stage({ type: event.type, attempt, name: event.name, cause: event.cause, required: event.required }, now);
+        stage({ ...event, attempt }, now);
         return;
       }
       if (event.type === 'tool' || event.type === 'tool_start') {
