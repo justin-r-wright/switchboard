@@ -66,11 +66,28 @@ On macOS, a saved API key supports Bearer, another single-word scheme, or one ra
 
 URLs you paste, and those copied from host settings or Switchboard, can reach private and loopback addresses after **Check anyway**. Agent-pasted URLs and registry results require public addresses. Link-local, cloud metadata and other blocked addresses are refused.
 
-Review and trust the exact argv before confirming any new local command. Switchboard inserts `--` before an accepted npx or uvx package or its entry point. Agents can prepare pinned packages as `npx -y <package>@<version>` or `uvx <package>==<version>`. The CLI and MCP prepare-only rule is a product control. A process running as your user can access the settings secret and call the local API.
+Review and trust the exact argv before confirming any new local command. In pasted and registry-generated npx or uvx commands, Switchboard inserts `--` before the package or its entry point.
 
 For command tools, use an absolute executable path or a bare command name. Bare names resolve through the same restricted `PATH` used by provider launches. Specify an absolute `cwd` to choose the working directory. Otherwise the tool runs in Switchboard's private `mcp-tools` state directory, outside the job workspace. Arguments are saved in plain text in `config.json` and passed to each provider's MCP settings. Keep credentials out of arguments.
 
 Runs combine the class tools with the host's tools. A class HTTP tool replaces a host tool of the same name only if both target the same canonical URL and the class tool is signed in. A class command tool can replace a matching host command when its command, arguments, directory and environment match. Otherwise the host keeps its tool, and `switchboard log` records the name conflict. Rename the class tool to use both. A class tool waiting for sign-in is withheld, with any same-name host tool preserved. Antigravity runs skip class tools, and routes that cannot run a required class tool are skipped.
+
+### Add tools by name, from the CLI or from an agent
+
+```sh
+switchboard tools add posthog --set Marketing
+switchboard tools pending --json
+```
+
+Switchboard looks for the name in its catalog, past runs, Claude Code, Codex and OpenCode settings, then the official MCP Registry. Open `switchboard ui` and select **Add a tool** to review the waiting add, choose between matches, check the server, sign in or enter a key, and confirm it. Confirming the add creates any new target set.
+
+To prepare adds from an agent, configure a local stdio MCP server in the host app with command `switchboard` and argument `mcp`. To make it available through a Switchboard class, add the following entry to `toolServers` and add `{"server":"switchboard-tools"}` to the class's `tools` list.
+
+```json
+{ "name": "switchboard-tools", "type": "stdio", "command": "switchboard", "args": ["mcp"] }
+```
+
+The MCP server exposes `prepare_tool_add` and `list_tool_adds`. Agents can prepare waiting adds. Checking servers, signing in, entering keys and applying adds require the settings UI. Agent-written URLs must be public. Agent-written package commands require pinned `npx -y <package>@<version>` or `uvx <package>==<version>` forms. Other package runners, shells and containers are refused. This is a product control. A process running as your user can read the settings secret and call the local API directly.
 
 ## Accounts and billing
 

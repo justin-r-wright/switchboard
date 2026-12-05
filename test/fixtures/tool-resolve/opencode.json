@@ -1,0 +1,6 @@
+{
+  "mcp": {
+    "open-code-remote": { "type": "remote", "url": "https://opencode.example/mcp" },
+    "open-code-local": { "type": "local", "command": ["fixture-mcp", "--stdio"] }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "linear": { "type": "http", "url": "https://mcp.linear.app/mcp" },
+    "single-header": { "type": "http", "url": "https://fixture.example/mcp", "headers": { "Authorization": "bEaReR synthetic-host-header" } },
+    "multiple-headers": { "type": "http", "url": "https://fixture.example/mcp", "headers": { "X-First": "fixture-first", "X-Second": "fixture-second" } },
+    "managed-header": { "type": "http", "url": "https://fixture.example/mcp", "headers": { "Cookie": "fixture-cookie" } },
+    "env-local": { "type": "stdio", "command": "fixture-mcp", "env": { "FIXTURE_TOKEN": "synthetic-env-value" } },
+    "env-remote": { "type": "http", "url": "${API_URL}/mcp" },
+    "unencrypted": { "type": "http", "url": "http://public.example/mcp" },
+    "query-token": { "type": "http", "url": "https://fixture.example/mcp?token=abc" },
+    "custom-runner": { "type": "stdio", "command": "npx", "args": ["--package=fixture@1.0.0", "fixture"] }
+  }
+}

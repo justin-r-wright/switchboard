@@ -20,6 +20,11 @@ if (keys.some(key => process.env[key])) {
   console.error('Unexpected provider environment');
   process.exit(90);
 }
+if (provider === 'codex' && args.join(' ') === 'mcp list --json') {
+  if (existsSync(join(account, 'mcp-list-error'))) process.exit(1);
+  await new Promise(resolve => process.stdout.write(readFileSync(join(account, 'mcp-list.json'), 'utf8'), resolve));
+  process.exit();
+}
 const reset = 2147483647;
 const send = value => console.log(JSON.stringify(value));
 const switchArgs = (flag, fallback) => args.includes(flag) ? args[args.indexOf(flag) + 1] : fallback;
