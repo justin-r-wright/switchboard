@@ -29,8 +29,10 @@ export function endpointUrl(value: unknown, allowLoopback: boolean, noQuery = fa
 export const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+// RFC 6749 A.12 and A.17 allow printable ASCII in opaque tokens.
+// Exclude spaces so the token can be sent unchanged as a single Bearer credential.
 export const validToken = (value: unknown): value is string =>
-  typeof value === 'string' && value.length <= 16 * 1024 && /^[A-Za-z0-9._~+/\-]+=*$/.test(value) && !/\s/.test(value);
+  typeof value === 'string' && value.length > 0 && value.length <= 16 * 1024 && !/[^\x21-\x7e]/.test(value);
 
 export function validScope(value: unknown): value is string {
   if (typeof value !== 'string' || !value || value.length > 1024) return false;

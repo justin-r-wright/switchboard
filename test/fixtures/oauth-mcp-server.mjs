@@ -15,8 +15,9 @@ export async function startOAuthMcpFixture(options = {}) {
   const send = (response, status, body, headers) => response.writeHead(status, {
     'content-type': 'application/json', ...headers,
   }).end(JSON.stringify(body));
-  const registerSecret = (prefix) => {
-    const value = 'synthetic-' + prefix + '-' + ++serial;
+  const registerSecret = (prefix, format) => {
+    const synthetic = 'synthetic-' + prefix + '-' + ++serial;
+    const value = format ? format(synthetic, prefix) : synthetic;
     secrets.add(value);
     return value;
   };
@@ -128,8 +129,8 @@ export async function startOAuthMcpFixture(options = {}) {
           }
           if (body.resource !== (options.prm === 'trailing' ? resource + '/' : resource)) return send(response, 400, {});
         } else return send(response, 400, {});
-        access = registerSecret('access-token');
-        refresh = registerSecret('refresh-token');
+        access = registerSecret('access-token', options.formatToken);
+        refresh = registerSecret('refresh-token', options.formatToken);
         const expiresIn = options.expiresIn ?? 3600;
         expiresAt = Date.now() + expiresIn * 1000;
         return send(response, 200, { token_type: 'Bearer', access_token: access, refresh_token: refresh,
