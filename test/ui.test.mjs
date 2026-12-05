@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { connectUi, uiHeaders } from './ui-access.mjs';
+import { startOAuthMcpFixture } from './fixtures/oauth-mcp-server.mjs';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -11,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import vm from 'node:vm';
 import { createUiServer, defaultUiPort, startUi } from '../dist/ui/server.js';
 import { analyticsHistory } from '../dist/ui/analytics.js';
@@ -19,6 +21,7 @@ import { routeStatus, saveConfig, validateConfig } from '../dist/index.js';
 import { claudeAllowance } from '../dist/adapters/claude.js';
 import { runClass } from '../dist/router.js';
 import { appendRun, readRuns, recordCap, statePath } from '../dist/state.js';
+import { recordMcpServers } from '../dist/mcp-auth.js';
 import { openTimeline, publishProviderLog, readTimeline, retention } from '../dist/timeline.js';
 
 const goUsageStub = fileURLToPath(new URL('./go-usage-stub.mjs', import.meta.url));
@@ -3162,10 +3165,13 @@ function hasClass(node, name) {
   return Boolean(node?.classList?.contains(name) || String(node?.className ?? '').split(/\s+/).includes(name));
 }
 
-function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, clipboardReject = false } = {}) {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.parse('2026-11-30T20:00:00Z') });
+function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, clipboardReject = false,
+  signInsFetch, browserOpen, extra = {}, mockClock = true } = {}) {
+  if (mockClock) t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.parse('2026-11-30T20:00:00Z') });
   const copied = [];
   const selectedNodes = [];
+  const timeouts = new Set();
+  const intervals = new Set();
   let hostsCallCount = 0;
   let hostsHandler = hostsResponse ?? (() => ({
     binaries: {
@@ -3187,8 +3193,20 @@ function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, cl
   }));
 
   const ui = loadUi({
-    timers: { setInterval },
-    fetch: async url => {
+    timers: {
+      setTimeout: (...args) => {
+        const timer = setTimeout(...args);
+        timeouts.add(timer);
+        return timer;
+      },
+      setInterval: (...args) => {
+        const timer = setInterval(...args);
+        intervals.add(timer);
+        return timer;
+      },
+    },
+    fetch: async (url, options) => {
+      if (url.startsWith('/api/mcp-auth') && signInsFetch) return signInsFetch(url, options);
       if (url === '/api/hosts') {
         hostsCallCount++;
         const res = await hostsHandler(hostsCallCount);
@@ -3203,6 +3221,7 @@ function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, cl
         '/api/templates': [],
         '/api/cli-versions': { tools: [], checkedAt: '2026-11-30T20:00:00.000Z' },
         '/api/usage': { revision: 'r1', accounts: [] },
+        '/api/mcp-auth': { supported: false, probing: false, full: false, servers: [] },
       };
       return { ok: true, status: 200, json: async () => payloads[url] ?? {} };
     },
@@ -3217,6 +3236,7 @@ function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, cl
         },
       },
       window: {
+        open: browserOpen,
         getSelection: () => ({
           removeAllRanges() {},
           addRange(range) { selectedNodes.push(range.target); },
@@ -3232,11 +3252,16 @@ function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, cl
           },
         },
         matchMedia: query => ({ matches: narrow && query === '(max-width:640px)' }),
+        ...extra,
       },
     },
   });
 
-  t.after(() => ui.evaluate('clearTimeout(toastTimer);'));
+  t.after(() => {
+    ui.evaluate('signIns.close(); clearTimeout(toastTimer);');
+    for (const timer of timeouts) clearTimeout(timer);
+    for (const timer of intervals) clearInterval(timer);
+  });
   ui.byId('tab-classes').setAttribute('data-tab', 'classes');
   ui.evaluate('setupPage = () => el("div"); checkRoutes = () => {};');
   return {
@@ -3348,6 +3373,10 @@ test('Connect apps shows host tool failures and removes the warning after recove
     lastFailed: 'invalid', run: 'r_required' };
   let statuses = { openbot: [optional], 'orca-chat': [{ ...optional, name: 'orca-tool' }] };
   const ui = connectUiHarness(t, {
+    signInsFetch: async () => Response.json({ supported: true, probing: false, full: false, servers: [{
+      resource: 'https://tools.example/mcp', host: 'tools.example', names: ['posthog'],
+      hosts: ['acp'], status: 'needs-sign-in',
+    }] }),
     hostsResponse: () => ({
       binaries: { switchboard: { path: '/opt/bin/switchboard', onPath: true } },
       path: '/opt/bin',
@@ -3369,10 +3398,15 @@ test('Connect apps shows host tool failures and removes the warning after recove
   const time = findNodes(rows()[0], node => node.tag === 'time')[0];
   assert.equal(time.getAttribute('datetime'), optional.lastFailed);
   assert.match(time.getAttribute('title'), /^Last failed .*11:46 AM PST$/);
-  assert.match(nodeText(panel), /Reconnect in OpenBot → Marketplace → Apps/);
+  assert.match(nodeText(panel), /Sign in under Sign-ins\s*, then start a new turn/);
+  assert.match(nodeText(rows()[0]), /Sign in →/);
   assert.equal(badges('openbot')[0].getAttribute('title'), '1 tool unavailable');
   assert.ok(hasClass(badges('openbot')[0], 'warn'));
   assert.doesNotMatch(nodeText(panel), /Open run →|orca-tool/);
+  findNodes(rows()[0], node => node.getAttribute('aria-label') === 'Find the sign-in for posthog')[0].dispatch('click');
+  await ui.flush();
+  assert.equal(nodeText(ui.document.activeElement), 'tools.example');
+  ui.byId('host-select-openbot').dispatch('click');
 
   statuses.openbot = [optional, required];
   ui.byId('refresh-hosts').dispatch('click');
@@ -3383,6 +3417,7 @@ test('Connect apps shows host tool failures and removes the warning after recove
   assert.equal(findNodes(rows()[0], node => node.tag === 'time').length, 0);
   assert.equal(badges('openbot')[0].getAttribute('title'), '2 tools unavailable');
   assert.equal(hasClass(badges('openbot')[0], 'warn'), false);
+  assert.match(nodeText(panel), /Reconnect in OpenBot → Marketplace → Apps/);
 
   statuses.openbot = [];
   ui.byId('refresh-hosts').dispatch('click');
@@ -3392,7 +3427,235 @@ test('Connect apps shows host tool failures and removes the warning after recove
   assert.doesNotMatch(nodeText(panel), /Unavailable tools/);
   ui.byId('host-select-orca-chat').dispatch('click');
   assert.match(nodeText(rows()[0]), /orca-tool/);
-  assert.match(nodeText(panel), /Reconnect in Orca\s*, then start a new turn/);
+  assert.match(nodeText(panel), /Sign in under Sign-ins\s*, then start a new turn/);
+});
+
+test('Connect apps drives the fixture OAuth flow and keeps its secrets out of the page', async t => {
+  isolate(t);
+  const fixture = await startOAuthMcpFixture({ revokeFail: true });
+  t.after(fixture.close);
+  const keys = new Map();
+  const { server, connectKey } = createUiServer({ mcpAuth: { store: {
+    async getKey(id) { return keys.get(id); },
+    async setKey(id, key) { keys.set(id, key); },
+    async deleteKey(id) { keys.delete(id); },
+  } } });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const headers = await uiHeaders(origin, connectKey);
+  const api = (path, options) => fetch(origin + path, { ...options, headers: { ...options?.headers, ...headers } });
+  await recordMcpServers([{ name: 'fixture', type: 'http', url: fixture.resource }], 'multica');
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const { probing } = await (await api('/api/mcp-auth')).json();
+    if (!probing) break;
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+
+  const opened = [], authorizations = [], storage = [], logs = [];
+  let browserResponse;
+  const ui = connectUiHarness(t, {
+    mockClock: false,
+    signInsFetch: async (path, options) => {
+      const response = await api(path, options);
+      if (path.endsWith('/sign-in') && response.ok) authorizations.push((await response.clone().json()).authorizeUrl);
+      return response;
+    },
+    browserOpen: (...args) => { opened.push(args); browserResponse = fetch(args[0]); },
+    extra: {
+      localStorage: { getItem: () => null, setItem: (...values) => storage.push(values) },
+      sessionStorage: { getItem: () => null, setItem: (...values) => storage.push(values) },
+      console: { log: (...args) => logs.push(args), warn: (...args) => logs.push(args), error: (...args) => logs.push(args) },
+    },
+  });
+  const panel = ui.byId('panel');
+  const button = (label, root = panel) => findNodes(root, node => node.tag === 'button' && nodeText(node) === label)[0];
+  const card = () => findNodes(panel, node => hasClass(node, 'reach'))[0];
+  const settled = async predicate => {
+    for (let tries = 0; tries < 500; tries++) {
+      if (predicate()) return;
+      await delay(10);
+    }
+    assert.fail('Expected sign-in UI state did not appear: ' + nodeText(panel));
+  };
+  const privateValuesAbsent = () => {
+    const dom = JSON.stringify(findNodes(panel, () => true).map(node => [node.attrs, nodeText(node)]));
+    for (const value of [...fixture.secrets, ...authorizations, ...authorizations.map(url => new URL(url).searchParams.get('state'))]) {
+      assert.equal(dom.includes(value), false, 'OAuth material must stay out of the DOM');
+      assert.equal(JSON.stringify([storage, logs]).includes(value), false, 'OAuth material must stay out of storage and console');
+    }
+  };
+  await ui.evaluate('connect()');
+  ui.byId('connect-button').dispatch('click');
+  await ui.evaluate('signIns.load()');
+  ui.byId('host-select-sign-ins').dispatch('click');
+  await ui.evaluate('signIns.load()');
+  button('Sign in').dispatch('click');
+  await settled(card);
+  assert.equal(opened.length, 0);
+  assert.equal(ui.document.activeElement.tag, 'h3');
+  assert.match(nodeText(card()).replaceAll(' ', ''), new RegExp(fixture.resource + '.*challenge_scope'));
+  assert.match(nodeText(card()).replaceAll(' ', ''), new RegExp(fixture.issuer));
+  privateValuesAbsent();
+  card().dispatch('keydown', { key: 'Escape' });
+  assert.equal(opened.length, 0);
+  assert.equal(card(), undefined);
+  assert.equal(ui.document.activeElement, button('Sign in'));
+
+  button('Sign in').dispatch('click');
+  await settled(card);
+  button('Continue in browser ↗', card()).dispatch('click');
+  assert.deepEqual(opened, [[authorizations[1], '_blank', 'noopener,noreferrer']]);
+  assert.match(nodeText(panel), /Signing in….*0:00 \/ 10:00/);
+  assert.equal(ui.document.activeElement, button('Stop waiting'));
+  privateValuesAbsent();
+  assert.equal((await browserResponse).status, 200);
+  await settled(() => button('Sign out'));
+  assert.match(nodeText(panel), /Signed in.*granted_scope/);
+  privateValuesAbsent();
+
+  button('Sign out').dispatch('click');
+  assert.match(nodeText(card()), /Used by.*Multica.*Runs of these classes and apps lose this server/);
+  button('Sign out', card()).dispatch('click');
+  await settled(() => button('Sign in'));
+  assert.match(nodeText(panel), /Signed out\. The server didn't confirm it cancelled the old access/);
+  assert.ok(fixture.requests.some(request => request.path === '/revoke'));
+  privateValuesAbsent();
+});
+
+test('Connect apps handles probe, capacity, platform, reach and sign-in errors', async t => {
+  const server = { resource: 'https://tools.example/mcp', host: 'tools.example', names: ['example'],
+    hosts: ['multica', 'acp', 'switchboard'], status: 'needs-sign-in',
+    usedBy: { classes: ['coding', 'review'], sets: ['Engineering'] } };
+  let view, pending, failLoad = false, variable = 'NODE_TLS_REJECT_UNAUTHORIZED', reads = 0;
+  let opened = 0;
+  const ui = connectUiHarness(t, {
+    narrow: true, browserOpen: () => opened++,
+    signInsFetch: async path => {
+      if (path.endsWith('/sign-in')) return Response.json({ error: 'unsafe_environment', variable }, { status: 400 });
+      reads++;
+      if (!view) await new Promise(resolve => { pending = resolve; });
+      return failLoad ? Response.json({ error: 'PRIVATE_UPSTREAM_TEXT' }, { status: 500 }) : Response.json(view);
+    },
+  });
+  const panel = ui.byId('panel');
+  const button = label => findNodes(panel, node => node.tag === 'button' && nodeText(node) === label)[0];
+  await ui.evaluate('connect()');
+  ui.byId('connect-button').dispatch('click');
+  ui.byId('host-select-sign-ins').dispatch('click');
+  assert.equal(findNodes(panel, node => hasClass(node, 'mcp-detail'))[0].getAttribute('aria-busy'), 'true');
+  assert.equal(findNodes(panel, node => node.id === 'host-select-sign-ins')[0].getAttribute('aria-current'), 'true');
+  view = { supported: true, probing: true, full: true, servers: [server, {
+    resource: 'https://second.example/mcp', host: 'second.example', names: ['second'], hosts: ['cli'],
+    status: 'sign-in-again', lastError: 'refresh_failed',
+  }] };
+  pending();
+  await ui.evaluate('signIns.load()');
+  assert.match(nodeText(panel), /Checking servers…/);
+  assert.match(nodeText(panel), /The list is full/);
+  assert.ok(button('Sign in again'));
+  assert.equal(findNodes(panel, node => hasClass(node, 'pri') && node.tag === 'button').length, 1);
+  const before = reads;
+  view.probing = false;
+  t.mock.timers.tick(2000);
+  await ui.flush();
+  assert.equal(reads, before + 1);
+  assert.doesNotMatch(nodeText(panel), /Checking servers…/);
+
+  button('Sign in').dispatch('click');
+  await ui.flush();
+  assert.match(nodeText(panel), /Switchboard won't connect while NODE_TLS_REJECT_UNAUTHORIZED is set in its environment/);
+  assert.equal(opened, 0);
+  variable = 'PRIVATE_UPSTREAM_TEXT';
+  button('Sign in').dispatch('click');
+  await ui.flush();
+  assert.doesNotMatch(nodeText(panel), /PRIVATE_UPSTREAM_TEXT/);
+
+  server.status = 'signed-in';
+  server.issuer = 'https://login.example/common/v2.0';
+  server.scope = 'https://tools.example/drive.readonly';
+  await ui.evaluate('signIns.load(true)');
+  assert.match(nodeText(panel), /Used by.*Multica.*OpenBot.*Classes.*coding.*review.*SET Engineering/);
+  button('Sign out').dispatch('click');
+  const card = findNodes(panel, node => hasClass(node, 'reach'))[0];
+  assert.match(nodeText(card), /Used by.*Multica.*OpenBot.*Classes.*coding.*review.*SET Engineering/);
+  const segments = findNodes(card, node => hasClass(node, 'url-piece')).map(nodeText);
+  assert.ok(segments.includes('v2.0'));
+  assert.ok(segments.includes('drive.readonly'));
+  button('Cancel').dispatch('click');
+  assert.equal(ui.document.activeElement, button('Sign out'));
+
+  view = { supported: false, probing: false, full: false, servers: [server] };
+  await ui.evaluate('signIns.load(true)');
+  assert.match(nodeText(panel), /Sign-ins work on macOS only for now/);
+  assert.equal(findNodes(panel, node => hasClass(node, 'srv')).length, 0);
+  view = { ...view, supported: true, servers: [] };
+  await ui.evaluate('signIns.load(true)');
+  assert.match(nodeText(panel), /No sign-ins yet/);
+  failLoad = true;
+  await ui.evaluate('signIns.load(true)');
+  assert.match(nodeText(panel), /Couldn't load sign-ins/);
+  assert.doesNotMatch(nodeText(panel), /PRIVATE_UPSTREAM_TEXT/);
+  failLoad = false;
+  button('Try again').dispatch('click');
+  await ui.flush();
+  assert.match(nodeText(panel), /No sign-ins yet/);
+});
+
+test('Connect apps waits on one server and expires the browser action', async t => {
+  const makeServer = (host, status) => ({
+    host, status, resource: 'https://' + host + '/mcp', names: [host], hosts: ['multica'],
+  });
+  const servers = [makeServer('first.example', 'needs-sign-in'), makeServer('second.example', 'needs-sign-in'),
+    makeServer('signed.example', 'signed-in')];
+  const opened = [];
+  let preparations = 0;
+  const ui = connectUiHarness(t, {
+    browserOpen: (...args) => opened.push(args),
+    signInsFetch: async (path, options) => {
+      if (path.endsWith('/sign-in')) {
+        preparations++;
+        return Response.json({ ...JSON.parse(options.body), issuer: 'https://issuer.example',
+          authorizeUrl: 'https://issuer.example/authorize?state=synthetic-test' });
+      }
+      return Response.json({ supported: true, probing: false, full: false, servers });
+    },
+  });
+  const panel = ui.byId('panel');
+  const buttons = label => findNodes(panel, node => node.tag === 'button' && nodeText(node) === label);
+  await ui.evaluate('connect()');
+  ui.byId('connect-button').dispatch('click');
+  ui.byId('host-select-sign-ins').dispatch('click');
+  await ui.evaluate('signIns.load()');
+  buttons('Sign in')[0].dispatch('click');
+  await ui.flush();
+  buttons('Cancel')[0].dispatch('click');
+  assert.equal(opened.length, 0);
+  buttons('Sign in')[0].dispatch('click');
+  await ui.flush();
+  buttons('Continue in browser ↗')[0].dispatch('click');
+  const blocked = buttons('Sign in')[0];
+  assert.equal(blocked.getAttribute('aria-disabled'), 'true');
+  assert.equal(blocked.getAttribute('title'), 'Finish or stop the sign-in for first.example first.');
+  blocked.dispatch('click');
+  assert.equal(preparations, 2);
+  assert.notEqual(buttons('Sign out')[0].getAttribute('aria-disabled'), 'true');
+  const reopen = buttons('Reopen sign-in tab')[0];
+  reopen.dispatch('click');
+  assert.deepEqual(opened[0], opened[1]);
+  buttons('Stop waiting')[0].dispatch('click');
+  assert.match(nodeText(panel), /Stopped waiting/);
+  reopen.dispatch('click');
+  assert.equal(opened.length, 2);
+
+  buttons('Sign in')[0].dispatch('click');
+  await ui.flush();
+  buttons('Continue in browser ↗')[0].dispatch('click');
+  t.mock.timers.tick(600_000);
+  assert.match(nodeText(panel), /No sign-in finished within 10 minutes/);
+  assert.equal(buttons('Reopen sign-in tab').length, 0);
+  assert.equal(ui.document.activeElement.getAttribute('tabindex'), '-1');
 });
 
 test('Runs and Analytics render host tool failures within the recorded attempt', () => {
