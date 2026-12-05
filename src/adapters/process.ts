@@ -8,6 +8,7 @@ import { childPath, resolveExecutable } from '../executables.js';
 import type { Account, Failure, Provider } from '../types.js';
 
 const idleMs = 10 * 60 * 1000;
+const toolMaxMs = 60 * 60 * 1000;
 export const probeMs = 15_000;
 export const defaultBins: Record<Provider, string> = {
   claude: 'claude', codex: 'codex', 'opencode-go': 'opencode', agy: 'agy',
@@ -81,7 +82,7 @@ type Options = {
 
 export type Exit = {
   code: number | null;
-  timedOut: boolean;
+  timedOut?: 'probe' | 'idle' | 'tool';
   aborted: boolean;
   spawnError?: string;
 };
@@ -112,15 +113,22 @@ export function launch(account: RunAccount, args: string[], options: Options = {
   const lines = createInterface({ input: child.stdout! });
   const errors = createInterface({ input: child.stderr! });
   const stopController = new AbortController();
-  let timedOut = false;
+  let timedOut: Exit['timedOut'];
   let aborted = false;
   let spawnError: string | undefined;
   let timer: NodeJS.Timeout | undefined;
+  const toolTimers = new Map<string, NodeJS.Timeout>();
   let stopped = false;
   let termination: Promise<void> | undefined;
+  function clearToolTimers() {
+    for (const timer of toolTimers.values()) clearTimeout(timer);
+    toolTimers.clear();
+  }
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    clearTimeout(timer);
+    clearToolTimers();
     stopController.abort();
     termination = killTree(child);
   };
@@ -128,20 +136,38 @@ export function launch(account: RunAccount, args: string[], options: Options = {
     aborted = true;
     stop();
   };
-  function deadline() {
-    timedOut = true;
+  function deadline(kind: NonNullable<Exit['timedOut']>) {
+    timedOut = kind;
     stop();
   }
   function activity() {
-    if (options.probe || stopController.signal.aborted) return;
+    if (options.probe || stopController.signal.aborted || toolTimers.size) return;
     clearTimeout(timer);
-    timer = setTimeout(deadline, idleMs).unref();
+    timer = setTimeout(() => deadline('idle'), idleMs).unref();
+  }
+  function toolStarted(id: string) {
+    if (options.probe || stopController.signal.aborted || toolTimers.has(id)) return;
+    clearTimeout(timer);
+    // Provider output and repeated start events cannot extend this deadline.
+    toolTimers.set(id, setTimeout(() => deadline('tool'), toolMaxMs).unref());
+  }
+  function toolFinished(id: string) {
+    const timeout = toolTimers.get(id);
+    if (!timeout) return;
+    clearTimeout(timeout);
+    toolTimers.delete(id);
+    activity();
+  }
+  function toolsFinished() {
+    clearToolTimers();
+    activity();
   }
   const closed = new Promise<Exit>(resolve => {
     child.once('error', (error: NodeJS.ErrnoException) => { spawnError = error.code ?? 'unknown'; });
     child.once('close', code => {
       stopController.abort();
       clearTimeout(timer);
+      clearToolTimers();
       options.signal?.removeEventListener('abort', abort);
       void Promise.resolve(termination).then(() => resolve({ code, timedOut, aborted, spawnError }));
     });
@@ -154,13 +180,13 @@ export function launch(account: RunAccount, args: string[], options: Options = {
     stderr = (stderr + '\n' + line).slice(-8192);
     options.onStderr?.(line);
   });
-  if (options.probe) timer = setTimeout(deadline, probeMs).unref();
+  if (options.probe) timer = setTimeout(() => deadline('probe'), probeMs).unref();
   else activity();
   if (options.signal?.aborted) abort();
   else options.signal?.addEventListener('abort', abort, { once: true });
 
   return {
-    lines, closed, stop, activity,
+    lines, closed, stop, activity, toolStarted, toolFinished, toolsFinished,
     signal: stopController.signal,
     send: (message: unknown) => child.stdin?.write(JSON.stringify(message) + '\n'),
     endInput: () => child.stdin?.end(),
@@ -172,7 +198,12 @@ export type Process = ReturnType<typeof launch>;
 
 export function processFailure(exit: Exit): Failure | undefined {
   if (exit.aborted) return { outcome: 'other', reason: 'run aborted' };
-  if (exit.timedOut) return { outcome: 'outage', reason: 'stream_idle_timeout' };
+  if (exit.timedOut === 'probe') return { outcome: 'outage', reason: 'Provider probe timed out' };
+  if (exit.timedOut === 'idle' || exit.timedOut === 'tool') {
+    const reason = exit.timedOut === 'idle' ? 'Provider stream idle timeout'
+      : `Agent tool call exceeded the ${toolMaxMs / 60_000}-minute limit`;
+    return { outcome: 'other', reason, watchdogTimeout: true };
+  }
   if (exit.spawnError) return { outcome: 'other', reason: `cannot start CLI (${exit.spawnError})` };
 }
 
