@@ -10,6 +10,7 @@ import { platformInstructions, prependContextPointer } from './context.js';
 import { resolveExecutable } from './executables.js';
 import { gatewayBuild, outdatedGatewayBuild } from './gateway.js';
 import { changed, handoff, insideWorktree, snapshot, unverified } from './handoff.js';
+import { applyMcpSignIns, readMcpAuthIndex, recordMcpServers, signInAgain } from './mcp-auth.js';
 import { mcpRedactor, redact } from './redact.js';
 import { reviewAction, sideEffect } from './sidefx.js';
 import {
@@ -101,7 +102,7 @@ function routeLine(attempt: RouteLog): string {
 
 function mcpUnsupported(account: Account, job: Job) {
   // agy loads MCP from the account's persistent mcp_config.json.
-  return Boolean(job.mcpServers?.length) && account.provider === 'agy';
+  return job.platform === 'acp' && Boolean(job.mcpServers?.length) && account.provider === 'agy';
 }
 
 export async function runClass(className: string, job: Job, hooks: Hooks = {}): Promise<RunResult> {
@@ -145,8 +146,6 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
         reason: hashSessionEchoes(attempt.reason),
         claudeUsageDiagnostic: attempt.claudeUsageDiagnostic === undefined ? undefined
           : hashSessionEchoes(sanitize(attempt.claudeUsageDiagnostic, job.prompt)),
-        modelRan: attempt.modelRan === undefined ? undefined : hashSessionEchoes(attempt.modelRan),
-        effortRan: attempt.effortRan === undefined ? undefined : hashSessionEchoes(attempt.effortRan),
         apiKeySource: attempt.apiKeySource === undefined ? undefined : hashSessionEchoes(attempt.apiKeySource),
         handoffText: attempt.handoffText === undefined ? undefined : hashSessionEchoes(attempt.handoffText),
         uncertainActions: attempt.uncertainActions?.map(hashSessionEchoes),
@@ -170,6 +169,10 @@ async function waitForUpdate(provider: Account['provider'], signal?: AbortSignal
 async function routeClass(config: Config, selected: Class, job: Job, log: RunLog, hooks: Hooks,
   timeline: ReturnType<typeof openTimeline>, observeSession: (id: string) => void, active: ActiveRun,
   checkpoint: ReturnType<typeof startCheckpoint>, redactValue: (value: string) => string) {
+  const initialAuth = await recordMcpServers(job.mcpServers ?? [], job.platform);
+  const requiredHostTools = selected.requiredHostTools ?? job.requiredHostTools;
+  const missingSignIn = applyMcpSignIns(job.mcpServers ?? [], initialAuth, requiredHostTools).withheld.find(tool => tool.required);
+  if (missingSignIn) return { message: signInAgain(missingSignIn.name) };
   const configuredAccounts = new Map(config.accounts.map(account => [account.id, absoluteAccount(account)]));
   const accounts = new Map([...configuredAccounts].map(([id, account]) =>
     [id, { ...account, bin: resolveExecutable(account.bin ?? defaultBins[account.provider], job.cwd), checkout: job.cwd }]));
@@ -247,9 +250,29 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     }
     const route = routes[i];
     const account = accounts.get(route.account)!;
+    const oauth = account.provider === 'codex' || account.provider === 'opencode-go'
+      ? applyMcpSignIns(job.mcpServers ?? [], readMcpAuthIndex(), requiredHostTools) : undefined;
+    const requiredSignIn = oauth?.withheld.find(tool => tool.required);
+    if (requiredSignIn) return unfinished(signInAgain(requiredSignIn.name));
     const resume = resumeId(job, account);
     if (resume) observeSession(resume);
     const attempt: RouteLog = { provider: account.provider, account: account.id, model: route.model, effort: route.effort, outcome: 'skipped', reason: '' };
+    if (account.provider !== 'claude') {
+      const skipped = [...job.hostMcpSkipped ?? []];
+      if (account.provider === 'agy' && job.platform === 'multica') {
+        skipped.push(...job.mcpServers?.map(server => server.name) ?? []);
+      }
+      const withheld = oauth?.withheld ?? [];
+      if (skipped.length || withheld.length) {
+        attempt.hostTools = {
+          forwarded: withheld.map(tool => tool.name),
+          unavailable: [
+            ...skipped.map(name => ({ name, cause: 'unsupported by this provider' as const })),
+            ...withheld.map(({ name }) => ({ name, cause: 'sign-in required' as const })),
+          ],
+        };
+      }
+    }
     const index = log.attempts.length;
     const prior = log.attempts.at(-1);
     if (prior) timeline.record({ type: 'failover', attempt: index, from: prior.account, to: account.id,
@@ -394,11 +417,17 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       }
       hooks.event?.(event, attempt);
     };
+    for (const tool of oauth?.withheld ?? []) {
+      report({ type: 'host_tool_unavailable', ...tool, cause: 'sign-in required' });
+    }
     let result: Attempt;
     checkpointRoute(checkpoint, account.provider, resolved);
     attempt.started = new Date().toISOString();
     try {
-      result = await adapter.run(account, resolved, { ...job, prompt, requiredHostTools: selected.requiredHostTools },
+      result = await adapter.run(account, resolved, {
+        ...job, prompt, requiredHostTools,
+        ...(oauth && job.mcpServers ? { mcpServers: oauth.servers, originalMcpServers: job.mcpServers } : {}),
+      },
         report, observeSession, preflight.binding);
     } catch {
       const reason = 'provider execution failed unexpectedly';
@@ -427,7 +456,10 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       claudeRefusalKind: failure?.claudeRefusalKind,
       claudeSettingsRefusal: failure?.claudeSettingsRefusal,
       claudeUsageDiagnostic: failure?.claudeUsageDiagnostic,
-      hostTools: result.hostTools,
+      hostTools: result.hostTools && attempt.hostTools ? {
+        forwarded: [...new Set([...result.hostTools.forwarded, ...attempt.hostTools.forwarded])],
+        unavailable: [...result.hostTools.unavailable ?? [], ...attempt.hostTools.unavailable ?? []],
+      } : result.hostTools ?? attempt.hostTools,
       sideEffects: actions.length ? 'uncertain' : local ? 'local' : 'none',
       uncertainActions: actions.length ? actions : undefined,
     });
@@ -445,12 +477,12 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       };
     }
     // Router-added uncertainty means the provider or workspace could not be verified.
-    const handOff = gitCwd && !job.signal?.aborted && actions.length === uncertainActions.length &&
+    const handOff = !failure.watchdogTimeout && gitCwd && !job.signal?.aborted && actions.length === uncertainActions.length &&
       (actions.length > 0 || local);
     if (actions.length && !handOff) {
       if (pendingHandoff) return unfinished();
       const reason = { cap: 'Subscription usage cap', outage: 'Temporary provider outage', other: 'Provider execution failed' }[failure.outcome];
-      const detail = attempt.reason === 'Claude usage window rejected' ? `${attempt.reason}.` : `${reason}.`;
+      const detail = failure.watchdogTimeout || attempt.reason === 'Claude usage window rejected' ? `${attempt.reason}.` : `${reason}.`;
       return stopForReview(actions, `Switchboard stopped this run for review. ${detail} Actions with unknown effects: ${actions.join(', ')}. Nothing was retried. Inspect the original tool results and worktree for run ${log.run}, confirm any external changes, then resume with only the unfinished steps.`);
     }
     if (result.outcome === 'other' && !handOff) return unfinished();

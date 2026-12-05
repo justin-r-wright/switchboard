@@ -1,8 +1,9 @@
 // Limit classification and Retry-After parsing adapted from rodolfonobrega/agentbridge
 // @4cbffb1, src/core/errors.ts (MIT). Provider-specific signals take precedence.
 import { object } from '../config.js';
+import { redact, redactEnvSecrets } from '../redact.js';
 import type { Failure } from '../types.js';
-import { isThreadSetupError, messageCause } from './codex-causes.js';
+import { isThreadSetupError, messageCause, threadHostToolFailure } from './codex-causes.js';
 import { date, failed, text } from './shared.js';
 
 export function retryHeaderMs(value: unknown): number | undefined {
@@ -69,8 +70,24 @@ function classifyCodexFailure(error: Record<string, unknown>, message: string): 
   if (message.includes('Selected model is at capacity')) return outage('Selected model is at capacity');
 }
 
-export function codexFailure(error: Record<string, unknown>,
-  context?: { method?: string; observedCause?: string; hostMcpNames?: ReadonlySet<string> }): Failure {
+const codexMessageLimit = 512;
+// Codex can report new error kinds. Only show plain, bounded identifiers.
+const codexKind = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
+
+function codexMessageExcerpt(message: string, redactMessage?: (value: string) => string) {
+  if (!message) return;
+  const safe = (redactMessage ? redactMessage(message) : redact(redactEnvSecrets(message)))
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim();
+  return safe.length > codexMessageLimit ? safe.slice(0, codexMessageLimit - 1) + '…' : text(safe);
+}
+
+export function codexFailure(error: Record<string, unknown> | undefined,
+  context?: { method?: string; observedCause?: string; hostMcpNames?: ReadonlySet<string>;
+    redactMessage?: (value: string) => string }): Failure {
+  if (!error) {
+    const reason = 'Codex turn failed without an error';
+    return failed(context?.observedCause ? `${reason}: ${context.observedCause}` : reason);
+  }
   const message = text(error.message) ?? '';
   const method = context?.method;
   const code = typeof error.code === 'number' && Number.isSafeInteger(error.code) ? error.code : undefined;
@@ -81,13 +98,28 @@ export function codexFailure(error: Record<string, unknown>,
 
   const subject = method ? `Codex ${method} failed` : 'Codex turn failed';
   const where = code === undefined ? subject : `${subject} (${method ? 'JSON-RPC' : 'code'} ${code})`;
-  const detail = messageCause(message, method, code, errorInfo, context?.hostMcpNames)
-    ?? messageCause(text(error.additionalDetails) ?? '', method, code, errorInfo, context?.hostMcpNames)
-    ?? (!message && !classification ? context?.observedCause : undefined);
+  const primary = messageCause(message, method, code, errorInfo, context?.hostMcpNames);
+  const additional = messageCause(text(error.additionalDetails) ?? '', method, code, errorInfo, context?.hostMcpNames);
+  const classifiedTurn = classification && (classification.outcome !== 'other' || classification.alarm === true);
+  // Preserve the existing reason for RPC errors, caps, outages and billing alarms.
+  const detail = method || classifiedTurn
+    ? primary ?? additional ?? (!message && !classification ? context?.observedCause : undefined)
+    : [...new Set([
+      primary ?? codexMessageExcerpt(message, context?.redactMessage),
+      additional,
+      context?.observedCause,
+    ].filter(part => part !== undefined))].join('; ');
   if (classification && !method && !detail) return classification;
-  const label = classification ? `${where} (${classification.reason})` : where;
+  const kind = !method && !classification && errorInfo && errorInfo !== 'other' && codexKind.test(errorInfo)
+    && codexMessageExcerpt(errorInfo, context?.redactMessage) === errorInfo ? errorInfo : undefined;
+  const label = classification ? `${where} (${classification.reason})` : kind ? `${where} (${kind})` : where;
   const reason = detail ? `${label}: ${detail}` : label;
-  return classification ? { ...classification, reason } : failed(reason);
+  if (classification) return { ...classification, reason };
+  if (method && context?.hostMcpNames?.size) {
+    const hostTool = threadHostToolFailure(error, method);
+    if (hostTool && context.hostMcpNames.has(hostTool.name)) return outage(reason);
+  }
+  return failed(reason);
 }
 
 export function goFailure(value: unknown): Failure | undefined {
