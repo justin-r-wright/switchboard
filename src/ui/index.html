@@ -1489,7 +1489,7 @@ code.arg{display:inline-block;max-width:100%;overflow-wrap:anywhere;padding:0 5p
 .srv.tool.tie .go{gap:3px}
 .srv.tool.tie .go .up{margin-left:0}
 .srv.tool.tie .go:not(:has(.gn)){flex:none}
-.srv.tool.tie .t b{flex:0 1 auto}
+.srv.tool:is(.bx,.smr)>.more>.menu{display:grid;width:max-content;min-width:0}
 .dc{max-width:100%;white-space:normal}
 .savecheck .acts .btn{min-height:32px}
 .set-list .srv.tool.dragging{opacity:.6}
@@ -1501,9 +1501,16 @@ code.arg{display:inline-block;max-width:100%;overflow-wrap:anywhere;padding:0 5p
   .srv.tool.gone .lnk{min-height:44px}
   .pk-opt.set{grid-template-columns:22px minmax(0,1fr);grid-template-areas:"mk n" ". u" ". side"}
   .pk-opt.set .side{max-width:none}
+  .srv.tool.tie.removable{column-gap:var(--s1);padding-right:var(--s2)}
   .srv.tool.tie .t{gap:4px}
   .srv.tool.tie .t .mcp-dot{flex:none}
+  /* Reserve space for the source label and the ellipsis beside the menu. */
+  .srv.tool.tie.removable .t:has(.gn) b{max-width:min(50%,calc(100% - 7.25em))}
   .set-list .srv.tool.smr>.more{margin-right:0}
+  .srv.tool:is(.bx,.smr){position:relative}
+  .srv.tool:is(.bx,.smr)>.more{position:static}
+  .srv.tool:is(.bx,.smr)>.more>.menu{top:auto;right:var(--s1);max-width:calc(100% - var(--s2))}
+  .srv.tool:is(.bx,.smr)>.more>.menu>.btn{height:auto;min-height:44px;text-align:start;overflow-wrap:anywhere}
 }
 
 </style>
@@ -7606,7 +7613,7 @@ const classTools = (() => {
   }
 
   function deltaText({ gains, losses }) {
-    return [gains.length && 'gains ' + gains.join(', '), losses.length && 'loses ' + losses.join(', ')].filter(Boolean).join('. ');
+    return [gains.length && 'gains ' + gains.join(', '), losses.length && 'loses ' + losses.join(', ')].filter(Boolean).join(', ');
   }
 
   function setLabel(set) {
@@ -7699,7 +7706,7 @@ const classTools = (() => {
     const agy = classes.some(cls => classRoutes(cls).some(route => route.provider === 'agy'));
     return el('section', { class: 'feeds', 'aria-labelledby': 'set-feeds-heading' },
       el('div', { class: 'feeds-head' }, el('h3', { id: 'set-feeds-heading' }, 'Feeds'),
-        el('span', { class: 'small muted' }, classes.length ? 'Used by ' + count(classes.length, 'class', 'classes') : 'Not used')),
+        el('span', { class: 'small muted' }, classes.length ? count(classes.length, 'class', 'classes') : 'Not used')),
       el('ul', { class: 'fstrip' + (classes.length ? '' : ' none'), role: 'list' },
         !classes.length && el('li', { class: 'fnone small muted' }, 'Not in any class yet'),
         classes.map(cls => {
@@ -7747,9 +7754,12 @@ const classTools = (() => {
         const before = sourcesFor(draft, cls);
         const after = sourcesFor(draft, cls, set.name);
         const { losses } = differences(before.keys(), after.keys());
-        const keeps = set.servers.filter(name => after.has(name));
-        const title = [losses.length && 'Loses ' + losses.join(', '), keeps.length && 'Keeps ' + keeps.join(', ')].filter(Boolean).join('. ');
-        return el('span', { class: 'chip tag mono lose', title, 'aria-label': cls.name + '. ' + (title || 'No tools change.') },
+        const keeps = set.servers.filter(name => after.has(name)).map(name =>
+          after.get(name).some(source => source.kind === 'direct') ? name + ' (listed directly)' : name);
+        const title = losses.length
+          ? `${cls.name} loses ${losses.join(', ')}.${keeps.length ? ' Keeps ' + keeps.join(', ') + '.' : ''}`
+          : keeps.length ? `${cls.name} keeps ${keeps.join(', ')}.` : `No tools change for ${cls.name}.`;
+        return el('span', { class: 'chip tag mono lose', title, 'aria-label': title },
           cls.name, el('span', { class: 'd minus' }, '−' + losses.length));
       })) : el('p', { class: 'muted small' }, 'No class uses it.'),
     el('div', { class: 'acts' }, button('Cancel', cancel, { id: 'set-delete-cancel' }), button('Delete set', () => {
@@ -8646,10 +8656,12 @@ const classTools = (() => {
     return el('section', { class: 'cx', 'aria-labelledby': 'tool-classes-check' },
       el('h4', { id: 'tool-classes-check', class: 'sc-sec' }, 'Classes that change', el('span', { class: 'num' }, changes.length)),
       el('ul', { class: 'cx-list', role: 'list' }, changes.map(({ name, gains, losses }) => {
-        const spoken = [name,
-          gains.length && 'gains ' + gains.map(tool => tool.name + ', ' + tool.label).join('. '),
-          losses.length && 'loses ' + losses.join(', ')].filter(Boolean).join(' ');
-        return el('li', { class: 'cx-row' }, el('span', { class: 'sr-only' }, spoken + '.'),
+        const added = gains.map(tool => tool.name + ', ' + tool.label).join('. ');
+        const removed = losses.join(', ');
+        const spoken = added
+          ? `${name} gains ${added}.${removed ? ` Loses ${removed}.` : ''}`
+          : `${name} loses ${removed}.`;
+        return el('li', { class: 'cx-row' }, el('span', { class: 'sr-only' }, spoken),
           el('b', { class: 'break', 'aria-hidden': 'true' }, name),
           el('span', { class: 'cx-chips', 'aria-hidden': 'true' },
             gains.map(({ name, label }) => el('span', { class: 'dc add' },

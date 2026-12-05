@@ -4098,12 +4098,15 @@ test('Tool sets preview shared changes, preserve direct assignments and reuse si
   const configFile = join(root, 'config', 'switchboard', 'config.json');
   const config = () => JSON.parse(readFileSync(configFile, 'utf8'));
   saveConfig({ version: 1,
-    accounts: [{ id: 'claude-a', provider: 'claude', home: 'fixture' }],
+    accounts: [{ id: 'claude-a', provider: 'claude', home: 'fixture' },
+      { id: 'agy-a', provider: 'agy', home: 'agy-fixture', riskAccepted: true }],
     classes: ['review', 'research', 'design'].map(name => ({ name,
-      routes: [{ account: 'claude-a', model: 'haiku', effort: null }] })),
+      routes: [{ account: 'claude-a', model: 'haiku', effort: null },
+        ...(name === 'review' ? [{ account: 'agy-a', model: 'gemini-test', effort: null }] : [])] })),
     toolServers: [
       { name: 'openseo', type: 'http', url: fixture.resource },
       { name: 'posthog', type: 'stdio', command: 'echo' },
+      { name: 'github', type: 'stdio', command: 'echo' },
     ],
   });
 
@@ -4132,6 +4135,11 @@ test('Tool sets preview shared changes, preserve direct assignments and reuse si
     click(trigger);
     fill('tool-search', search);
     find('tool-search').dispatch('keydown', { key: 'Enter' });
+  };
+  const removeMember = name => {
+    const id = 'set-tool-' + name + '-actions';
+    click(id);
+    findNodes(find(id).parent, node => node.tag === 'button' && nodeText(node) === 'Remove from set')[0].dispatch('click');
   };
 
   await ui.evaluate('connect()');
@@ -4204,15 +4212,33 @@ test('Tool sets preview shared changes, preserve direct assignments and reuse si
   assert.deepEqual(config().classes[1].tools, [{ set: 'marketing' }, { server: 'openseo' }]);
 
   click('set-select-0');
-  click('set-tool-openseo-actions');
-  clickLabel('Remove from set');
+  assert.equal(nodeText(find('set-feeds-heading').parent), 'Feeds 3 classes');
+  click('set-actions');
+  openDelete();
+  const researchChip = findNodes(find('tool-set-editor'), node => hasClass(node, 'lose') && nodeText(node) === 'research −1')[0];
+  assert.equal(researchChip.getAttribute('title'), 'research loses posthog. Keeps openseo (listed directly).');
+  assert.equal(researchChip.getAttribute('aria-label'), researchChip.getAttribute('title'));
+  click('set-delete-cancel');
+  removeMember('openseo');
   assert.equal(ui.document.activeElement.id, 'set-tool-openseo-undo');
   assert.match(nodeText(find('tool-set-editor')), /1 \/ 30.*openseo.*Leaves when you save/);
   assert.doesNotMatch(find('set-feed-1').getAttribute('aria-label'), /loses/);
   click('set-tool-openseo-undo');
   assert.equal(ui.document.activeElement.id, 'set-tool-openseo-actions');
-  click('set-tool-openseo-actions');
-  clickLabel('Remove from set');
+  removeMember('openseo');
+  add('add-set-tool', 'github');
+  assert.equal(find('set-feed-0').getAttribute('aria-label'),
+    "review: gains github, loses openseo. agy-a runs without this set's tools. Open review.");
+  const beforeMixedReview = readFileSync(configFile, 'utf8');
+  await ui.evaluate('persist()');
+  assert.deepEqual(reviewRows(), [
+    'review gains github, command. Loses openseo.',
+    'research gains github, command.',
+    'design gains github, command. Loses openseo.',
+  ]);
+  sheetClick('Cancel');
+  assert.equal(readFileSync(configFile, 'utf8'), beforeMixedReview);
+  removeMember('github');
   click('class-select-1');
   assert.match(h.text(), /Leaves the set · still runs from Direct/);
   assert.match(nodeText(row('openseo')), /Direct/);
