@@ -9,6 +9,7 @@ import type { CapabilityDetection } from './capabilities.js';
 import { findCandidates } from './discover.js';
 import { staleHostWarnings } from './host-builds.js';
 import { hostToolHealth } from './host-tools.js';
+import { readMcpAuthIndex } from './mcp-auth.js';
 import { blockedReason, recordProviderBlock, routeRestriction } from './router.js';
 import { activeCaps, liftPoolCaps, readRuns, type Cap } from './state.js';
 import type { Class, Account, Failure, Group, Preflight, Provider, Route, UsageFailure, Window } from './types.js';
@@ -75,9 +76,11 @@ export async function doctor({ accountId, probeOptIn = false, includeClaudeEmail
 } = {}) {
   const path = configPath();
   const config = loadConfig({ settingsDraft: true });
+  const mcpSignIns = readMcpAuthIndex().servers.map(({ resource, names, status, lastError }) =>
+    ({ resource, names, status, lastError }));
   if (!config) {
     const hostBuildWarnings = staleHostWarnings();
-    return { configPath: path, configured: false, accounts: [], warnings: hostBuildWarnings, hostBuildWarnings, hostTools: [] };
+    return { configPath: path, configured: false, accounts: [], warnings: hostBuildWarnings, hostBuildWarnings, hostTools: [], mcpSignIns };
   }
   const warnings = config.accounts.filter(account => account.provider === 'opencode-go').length > 1
     ? ['OpenCode Go terms forbid using multiple accounts to circumvent usage limits.'] : [];
@@ -100,7 +103,7 @@ export async function doctor({ accountId, probeOptIn = false, includeClaudeEmail
   }
   const hostBuildWarnings = staleHostWarnings();
   warnings.push(...hostBuildWarnings);
-  return { configPath: path, configured: true, accounts, warnings, hostBuildWarnings, hostTools: hostToolHealth(readRuns(200, { readOnly: true })) };
+  return { configPath: path, configured: true, accounts, warnings, hostBuildWarnings, mcpSignIns, hostTools: hostToolHealth(readRuns(200, { readOnly: true })) };
 }
 
 export type DiscoveredAccount = {

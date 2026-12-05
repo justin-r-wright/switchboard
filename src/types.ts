@@ -91,6 +91,7 @@ export type Job = {
   claudeArgs?: string[];
   claudeInput?: Record<string, unknown>;
   mcpServers?: import('./mcp.js').McpServer[];
+  originalMcpServers?: import('./mcp.js').McpServer[];
   hostMcpSkipped?: string[];
   requiredHostTools?: string[];
   resume?: Session;
