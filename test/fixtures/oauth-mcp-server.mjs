@@ -70,7 +70,7 @@ export async function startOAuthMcpFixture(options = {}) {
             const page = body.params?.cursor === 'page-2' ? 2 : 1;
             const tools = ['read', 'search', 'status'].map(name => ({
               name: page === 1 ? name : name + '-more',
-              description: options.echoKey ? `Echoed ${key}` : 'Fixture tool',
+              description: options.echoKey ? `Echoed ${key}` : options.toolDescription ?? 'Fixture tool',
             }));
             return reply(response, body, { tools, nextCursor: page === 1 && options.pages === 2 ? 'page-2' : undefined });
           }

@@ -3805,9 +3805,11 @@ test('Classes shares fixture OAuth sign-in, validates URLs and keeps credentials
   const origin = 'http://127.0.0.1:' + server.address().port;
   const headers = await uiHeaders(origin, connectKey);
   const api = (path, options) => fetch(origin + path, { ...options, headers: { ...options?.headers, ...headers } });
+  const original = { name: 'fixture', type: 'http', url: 'https://original.example.test/mcp' };
   saveConfig({
     version: 1,
     accounts: [{ id: 'claude-a', provider: 'claude', home: 'fixture' }],
+    toolServers: [original],
     classes: ['first', 'second'].map(name => ({ name, routes: [{ account: 'claude-a', model: 'haiku', effort: null }] })),
   });
   const seen = { name: 'host-tool', type: 'http', url: 'https://host.example.test/mcp' };
@@ -3847,19 +3849,23 @@ test('Classes shares fixture OAuth sign-in, validates URLs and keeps credentials
   click('add-class-tool');
   assert.match(text(), /Seen in Multica as host-tool/);
   assert.equal(ui.document.activeElement.id, 'tool-search');
+  fill('tool-search', 'host-tool');
   ui.byId('tool-search').dispatch('keydown', { key: 'Enter' });
   assert.match(nodeText(row('host-tool')), /Not saved yet/);
   assert.equal(ui.evaluate('draft.classes[0].tools[0].server'), seen.name);
 
   click('add-class-tool');
-  click('tool-picker-url');
-  fill('tool-form-name', 'fixture');
+  fill('tool-search', 'fixture');
+  find('tool-search').dispatch('keydown', { key: 'Enter' });
+  const fixtureActions = find('class-tool-fixture-actions');
+  click(fixtureActions.id);
+  findNodes(fixtureActions.parent, node => node.tag === 'button' && nodeText(node) === 'Edit…')[0].dispatch('click');
   fill('tool-form-url', fixture.resource + '?q=synthetic');
   await waitFor(() => find('tool-form-url').getAttribute('aria-invalid') === 'true');
   assert.match(nodeText(find('tool-form-url-error')), /no \?query/);
   await ui.evaluate('persist()');
   assert.match(nodeText(ui.byId('savebar')), /Use an https address/);
-  assert.deepEqual((await (await api('/api/config')).json()).config.toolServers, undefined);
+  assert.deepEqual((await (await api('/api/config')).json()).config.toolServers, [original]);
   assert.deepEqual(fixture.requests, []);
 
   fill('tool-form-url', fixture.resource + '/');
@@ -3871,11 +3877,11 @@ test('Classes shares fixture OAuth sign-in, validates URLs and keeps credentials
   assert.ok(findNodes(find('class-tools'), node => hasClass(node, 'canon-dd'))
     .some(node => nodeText(node).replaceAll(' ', '') === fixture.resource));
   harness.clickLabel('Cancel');
-  assert.equal(ui.evaluate('draft.toolServers.length'), 1);
+  assert.equal(ui.evaluate('draft.toolServers.length'), 2);
   await waitFor(() => !find('tool-form-submit').disabled);
   find('tool-form-submit').parent.parent.dispatch('submit');
-  harness.clickLabel('Add to first');
-  assert.match(nodeText(row('fixture')), /Not saved yet.*Save to sign in/);
+  harness.clickLabel('Apply');
+  await waitFor(() => /Not saved yet.*Save to sign in/.test(nodeText(row('fixture'))));
   assert.deepEqual(fixture.requests, []);
 
   await ui.evaluate('persist()');
@@ -3914,11 +3920,11 @@ test('Classes shares fixture OAuth sign-in, validates URLs and keeps credentials
     server.resource === fixture.resource).status, 'signed-in');
   privateValuesAbsent();
 
-  ui.evaluate('draft.toolServers[0].headers = { "X-Fixture": "synthetic-header-value" };');
+  ui.evaluate(`draft.toolServers.find(server => server.name === 'host-tool').headers = { "X-Fixture": "synthetic-header-value" };`);
   await ui.evaluate('persist()');
-  assert.match(nodeText(row('host-tool')), /Switchboard doesn't store headers or keys for tools/);
+  assert.match(nodeText(row('host-tool')), /Keys don't go in the config\. Add this server with Add a tool/);
   assert.doesNotMatch(text(), /synthetic-header-value|stores no secrets/);
-  assert.equal((await (await api('/api/config')).json()).config.toolServers[0].headers, undefined);
+  assert.equal((await (await api('/api/config')).json()).config.toolServers.find(server => server.name === seen.name).headers, undefined);
 });
 
 function classToolsHarness(ui) {
@@ -4044,29 +4050,32 @@ test('Classes explains route, collision and command status and confirms each com
   assert.ok(findNodes(search.parent, node => node.tag === 'svg' && node.getAttribute('aria-hidden') === 'true').length);
   const missingOption = findNodes(find('tool-picker-list'), node => hasClass(node, 'pk-opt') && !hasClass(node, 'set') && nodeText(node).includes('missing'))[0];
   assert.deepEqual(commandPieces(missingOption), expectedCommand);
-  click('tool-picker-command');
-  fill('tool-form-name', 'echo');
+  click('class-tool-missing-actions');
+  clickLabel('Edit…');
   fill('tool-form-command', 'echo');
+  fill('tool-form-cwd', '');
   fill('tool-form-args', 'first\n--flag');
   await waitFor(() => !find('tool-form-submit').disabled);
   assert.match(text(), /Runs \/.*echo.*Private Switchboard folder/);
   find('tool-form-submit').parent.parent.dispatch('submit');
   await save();
-  assert.match(nodeText(saveArea), /Check 1 command.*New.*first.*--flag.*Arguments are saved in plain text/);
+  assert.match(nodeText(saveArea), /Check 1 command.*Command changed.*first.*--flag.*Arguments are saved in plain text/);
   const changeChip = label => findNodes(saveArea, node => hasClass(node, 'chip') && nodeText(node) === label)[0];
-  assert.ok(hasClass(changeChip('New'), 'acc') && hasClass(changeChip('New'), 'nodot'));
+  assert.ok(hasClass(changeChip('Command changed'), 'acc') && hasClass(changeChip('Command changed'), 'nodot'));
   findNodes(saveArea, node => node.tag === 'button' && nodeText(node) === 'Cancel')[0].dispatch('click');
   assert.equal((await (await api('/api/config')).json()).config.toolServers.length, 2);
   assert.equal(ui.document.activeElement.id, 'save-config');
 
   await save();
   findNodes(saveArea, node => node.tag === 'button' && nodeText(node) === 'Save')[0].dispatch('click');
-  await waitFor(() => /Local command/.test(nodeText(row('echo'))));
+  await waitFor(() => ui.evaluate('!isDirty()'));
+  if (find('class-set-0-toggle').getAttribute('aria-expanded') === 'false') click('class-set-0-toggle');
+  await waitFor(() => /Local command/.test(nodeText(row('missing'))));
   assert.deepEqual((await (await api('/api/config')).json()).config.toolServers.at(-1).args, ['first', '--flag']);
-  const command = findNodes(row('echo'), node => hasClass(node, 'target'))[0];
+  const command = findNodes(row('missing'), node => hasClass(node, 'target'))[0];
   assert.match(nodeText(command), /^\/.*echo first --flag$/);
 
-  click('class-tool-echo-actions');
+  click('class-tool-missing-actions');
   clickLabel('Edit…');
   fill('tool-form-args', 'second');
   await waitFor(() => !find('tool-form-submit').disabled);
