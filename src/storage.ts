@@ -89,7 +89,9 @@ function reapLock(lock: string): void {
   }
 }
 
-export async function withLock<T>(path: string, write: () => T | Promise<T>, { timeoutMs = 5000 } = {}): Promise<T> {
+export async function withLock<T>(path: string, write: () => T | Promise<T>,
+  { timeoutMs = 5000, signal }: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<T> {
+  signal?.throwIfAborted();
   privateDirectory(dirname(path));
   const lock = `${path}.lock`;
   const marker = `${process.pid}-${randomUUID()}`;
@@ -98,6 +100,7 @@ export async function withLock<T>(path: string, write: () => T | Promise<T>, { t
   const deadline = Date.now() + timeoutMs;
   try {
     for (;;) {
+      signal?.throwIfAborted();
       try {
         // POSIX rename cannot replace another writer's nonempty directory.
         renameSync(candidate, lock);
@@ -106,7 +109,7 @@ export async function withLock<T>(path: string, write: () => T | Promise<T>, { t
         if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
         reapLock(lock);
         if (Date.now() >= deadline) throw new Error(`Timed out locking ${path}`);
-        await delay(15);
+        await delay(15, undefined, { signal });
       }
     }
     try {

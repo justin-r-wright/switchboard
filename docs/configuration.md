@@ -89,6 +89,10 @@ To prepare adds from an agent, configure a local stdio MCP server in the host ap
 
 The MCP server exposes `prepare_tool_add` and `list_tool_adds`. Agents can prepare waiting adds. Checking servers, signing in, entering keys and applying adds require the settings UI. Agent-written URLs must be public. Agent-written package commands require pinned `npx -y <package>@<version>` or `uvx <package>==<version>` forms. Other package runners, shells and containers are refused. This is a product control. A process running as your user can read the settings secret and call the local API directly.
 
+### Add tools by chat
+
+Try “Add PostHog and Linear to the Marketing set” to prepare a waiting card for each server. Confirm each card to add its server. Put keys in the card's key field. If Switchboard needs the chosen model class to interpret your message, it uses Claude routes with tools disabled and skips the other routes in that class. Run logs omit the message and the model's answer.
+
 ## Accounts and billing
 
 | Provider | Account `home` | Eligibility |

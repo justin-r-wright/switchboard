@@ -98,6 +98,8 @@ export type Job = {
   origin?: Origin;
   signal?: AbortSignal;
   runId?: string;
+  noTools?: true;
+  omitContent?: true;
   claudeArgs?: string[];
   claudeInput?: Record<string, unknown>;
   mcpServers?: import('./mcp.js').McpServer[];

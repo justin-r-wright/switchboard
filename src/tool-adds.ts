@@ -69,6 +69,7 @@ export class ToolAddError extends Error {
 const idPattern = /^[a-f0-9]{32}$/;
 const path = () => statePath('tool-adds.json');
 const maxBytes = 2 * 1024 ** 2;
+export const waitingAddLimit = 20;
 const hour = 60 * 60_000;
 const at = (deps: ToolAddDeps) => (deps.now ?? Date.now)();
 const terminal = (add: StoredAdd) => add.status === 'added' || add.status === 'dismissed';
@@ -219,7 +220,7 @@ function view(add: StoredAdd): ToolAdd {
     digest: sha256(JSON.stringify({ candidate, source, runner, auth, keyHint })) };
 }
 
-async function writeAdds<T>(now: number, update: (adds: StoredAdd[]) => T): Promise<T> {
+async function writeAdds<T>(now: number, update: (adds: StoredAdd[]) => T, signal?: AbortSignal): Promise<T> {
   return withLock(path(), () => {
     const stored = readAdds();
     const adds = stored.filter(add => current(add, now));
@@ -230,7 +231,7 @@ async function writeAdds<T>(now: number, update: (adds: StoredAdd[]) => T): Prom
       atomicJson(path(), adds);
     }
     return result;
-  });
+  }, { signal });
 }
 
 const findAdd = (adds: StoredAdd[], id: string) => adds.find(add => add.id === id);
@@ -359,6 +360,7 @@ function pinnedRegistryCommand({ command, args, cwd }: Command) {
 
 export async function prepareToolAdd(raw: unknown, options: { origin: StoredAdd['origin']; name?: unknown; targets?: unknown; note?: unknown },
   deps: ToolAddDeps = {}) {
+  deps.signal?.throwIfAborted();
   const { origin, name, note } = options;
   if (inputSecrets(raw) || (typeof name === 'string' && looksLikeSecret(name))) {
     throw new ToolAddError(400, 'invalid_input', { reason: 'secret' });
@@ -418,7 +420,7 @@ export async function prepareToolAdd(raw: unknown, options: { origin: StoredAdd[
   deps.signal?.throwIfAborted();
   const now = at(deps);
   const add = await writeAdds(now, adds => {
-    if (adds.filter(add => !terminal(add)).length >= 20) throw new ToolAddError(400, 'limit');
+    if (adds.filter(add => !terminal(add)).length >= waitingAddLimit) throw new ToolAddError(400, 'limit');
     const time = new Date(now).toISOString();
     let add: StoredAdd = { id: randomBytes(16).toString('hex'), createdAt: time, updatedAt: time, origin, input, targets,
       requestedName: name, note: note === undefined ? undefined : displayText(note, 280), status: 'not-found' };
@@ -439,12 +441,12 @@ export async function prepareToolAdd(raw: unknown, options: { origin: StoredAdd[
     if (!accepted) throw new ToolAddError(400, 'invalid_input');
     adds.push(accepted);
     return view(accepted);
-  });
-  if (add.status === 'failed' && !asAgent(origin)) await sweepStagedCredentials(now, deps);
+  }, deps.signal);
+  if (add.status === 'failed' && !asAgent(origin) && !deps.signal?.aborted) await sweepStagedCredentials(now, deps);
   return add;
 }
 
-async function mutateAdd(id: string, deps: ToolAddDeps, change: (add: StoredAdd) => StoredAdd | Promise<StoredAdd>) {
+async function mutateAdd(id: string, deps: ToolAddDeps, change: (add: StoredAdd) => StoredAdd | Promise<StoredAdd>, signal?: AbortSignal) {
   if (!idPattern.test(id) || id.length !== 32) throw new ToolAddError(404, 'unknown_server');
   return withLock(statePath(`tool-add-locks/${id}`), async () => {
     const before = findAdd(readAdds(), id);
@@ -456,8 +458,8 @@ async function mutateAdd(id: string, deps: ToolAddDeps, change: (add: StoredAdd)
       const saved = { ...next, updatedAt: new Date(at(deps)).toISOString() };
       adds[index] = saved;
       return view(saved);
-    });
-  }, { timeoutMs: 20_000 });
+    }, signal);
+  }, { timeoutMs: 20_000, signal });
 }
 
 export async function chooseToolAdd(id: string, choice: unknown, deps: ToolAddDeps = {}) {
@@ -658,8 +660,8 @@ export async function checkToolAdd(id: string, allowPrivate: unknown, deps: Tool
       signal?.throwIfAborted();
       return fail(add, networkFailure(error));
     }
-  });
-  if (next.status === 'failed') await sweepStagedCredentials(at(deps), deps);
+  }, signal);
+  if (next.status === 'failed' && !signal?.aborted) await sweepStagedCredentials(at(deps), deps);
   return next;
 }
 

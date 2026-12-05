@@ -169,7 +169,8 @@ const omittedDetail = '[detail omitted: could not be safely recorded]';
 const isDetail = (event: Event) => event.type === 'tool' || event.type === 'tool_end' || event.type === 'text'
   || event.type === 'host_tool_unavailable';
 
-export function openTimeline(run: string, prompt: string, sessions = trackSessions(), redactValue = redact) {
+export function openTimeline(run: string, prompt: string, sessions = trackSessions(), redactValue = redact,
+  { omitContent = false } = {}) {
   let closed = !runIdPattern.test(run);
   const pending: Array<{ event: Event; now: number }> = [];
   let detailBytes = 0;
@@ -222,7 +223,7 @@ export function openTimeline(run: string, prompt: string, sessions = trackSessio
   }
 
   function text(attempt: number, chunk: string) {
-    if (closed || detailOverflow || !chunk) return;
+    if (closed || omitContent || detailOverflow || !chunk) return;
     if (textStart?.attempt !== attempt) {
       flushText();
       textStart = { attempt, now: Date.now() };
@@ -239,18 +240,23 @@ export function openTimeline(run: string, prompt: string, sessions = trackSessio
 
   function record(event: Event) {
     if (closed) return;
+    if (omitContent) {
+      if (isDetail(event) || event.type === 'handoff' || event.type === 'review') return;
+      if (event.type === 'error') event = { ...event, message: '[omitted]' };
+      if (event.type === 'run_end') event = { type: 'run_end', outcome: event.outcome };
+    }
     const now = Date.now();
     flushText();
     if (event.type === 'attempt_start') sequence = 0;
     if (event.type === 'usage' || event.type === 'attempt_end' || event.type === 'run_end') tools.clear();
     if (event.type === 'handoff' || event.type === 'text') event = { ...event, text: bounded(event.text)! };
     if (event.type === 'error') event = { ...event, message: bounded(event.message)! };
-    if (event.type === 'run_end') event = { ...event, result: bounded(event.result) };
+    if (event.type === 'run_end' && event.result !== undefined) event = { ...event, result: bounded(event.result) };
     stage(event, now);
   }
 
   function report(attempt: number, event: NormEvent) {
-    if (closed || detailOverflow || event.type === 'claude') return;
+    if (closed || omitContent || detailOverflow || event.type === 'claude') return;
     if (event.type === 'text') return text(attempt, event.text);
     const now = Date.now();
     try {
