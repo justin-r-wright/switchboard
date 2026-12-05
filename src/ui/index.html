@@ -1121,8 +1121,8 @@ details.undo[open] summary{margin-bottom:var(--s3)}
 .pk-head{display:flex;align-items:center;gap:var(--s1)}
 .pk-head h3{flex:1;font-size:var(--fs-3)}
 .pk-search{position:relative}
-.pk-search svg{position:absolute;left:10px;top:50%;translate:0 -50%;width:14px;height:14px;color:var(--muted)}
-.pk-search input{height:36px;padding-left:32px}
+.pk-search svg{position:absolute;left:10px;top:50%;translate:0 -50%;width:14px;height:14px;color:var(--muted);pointer-events:none}
+.pk-search input{width:100%;height:36px;padding-left:32px}
 .pk-list{display:grid;gap:1px;max-height:340px;overflow:auto;margin:0 calc(-1 * var(--s2))}
 .pk-g{font:600 11px/1 var(--font-sans);letter-spacing:.05em;text-transform:uppercase;color:var(--muted);padding:var(--s3) var(--s2) var(--s1)}
 .pk-opt{display:grid;grid-template-columns:22px minmax(0,1fr) auto;grid-template-areas:"mk n side" ". u side";column-gap:var(--s2);align-items:center;padding:6px var(--s2);border-radius:var(--r1);cursor:pointer}
@@ -1235,7 +1235,6 @@ code.arg{display:inline-block;max-width:100%;overflow-wrap:anywhere;padding:0 5p
 .tool-route-bridge::after{content:"";position:absolute;left:12px;bottom:-1px;width:calc(var(--route-rail-start) - 9px);height:3px;background:var(--accent)}
 .tool-route-bridge{--route-rail-start:46px;padding-left:calc(var(--route-rail-start) + 13px)}
 .tools .reach .acts .btn,.tools .mcp-wait .acts .btn{max-width:100%}
-.pk-search input{padding-left:var(--s2)}
 .pk-opt .side{white-space:normal;text-align:right}
 .pk-option-wrap{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
 .pk-option-wrap .pk-delete{margin-right:var(--s1)}
@@ -6407,7 +6406,7 @@ const signIns = (() => {
         if (changed || focus || current.resort) show(signingOut || success ? undefined : focus);
         if (success) {
           if (!signingOut) byId(rowId(success, '-title'))?.focus({ preventScroll: true });
-          notify(success, `Signed in to ${success.host}.`);
+          notify(success, `✓ Signed in to ${success.host}`);
         }
         if (classTarget && focus) classTools.reload();
       } catch {
@@ -7086,7 +7085,7 @@ const classTools = (() => {
     return server.cwdDefault || !server.cwd ? 'Private Switchboard folder' : server.cwd;
   }
   function sourceChip(name) {
-    return chip([el('span', { class: 'mcp-set-label' }, 'SET'), ' ', name], 'tag muted', 'Set ' + name);
+    return chip([el('span', { class: 'mcp-set-label' }, 'SET'), ' ', name], 'tag mono', 'Set ' + name);
   }
 
   function toolRow(cls, tool, status, routes, run, issue) {
@@ -7098,10 +7097,13 @@ const classTools = (() => {
     const direct = from.some(source => source.kind === 'direct');
     const removals = direct ? [{ server: name }] : from.map(source => ({ set: source.set }));
     const command = server.type === 'stdio';
+    const address = command ? el('span', { class: 'break' }, target(server.resolvedCommand ?? server.command),
+      server.args?.length ? ' ' + server.args.map(arg => arg || '""').join(' ') : '') : target(server.url);
     const action = tool.conflict ? button('Rename', () => openForm(cls, 'rename', server), { id: id + '-rename' }) : signIn.action;
     const textStatus = signIn.phase === 'waiting' ? 'Signing in…' : label;
     const extras = [
-      command && el('div', { class: 'cline' }, el('span', { class: 'k' }, 'In'), target(folder(server)), checkout(server.inCheckout?.cwd)),
+      command && el('div', { class: 'cline' }, el('span', { class: 'k' }, 'In'),
+        el('span', { class: 'cmdline break' }, target(folder(server))), checkout(server.inCheckout?.cwd)),
       ...misses.map(classMiss),
       tool.conflict && collision(tool),
       issue?.server === name && el('p', { class: 'ferr' }, issue.message),
@@ -7114,8 +7116,7 @@ const classTools = (() => {
       el('span', { class: 'srcs' }, from.map(source => source.kind === 'direct'
         ? el('span', { class: 'src' }, 'Direct') : sourceChip(source.set)))),
     el('div', { class: 'meta' }, el('strong', { class: 'mcp-status ' + (tone === 'held' ? 'warn' : tone === 'unk' ? 'muted' : tone) }, textStatus),
-      !tool.conflict && [dot(), el('span', { class: 'target' },
-        target(server.url ?? server.resolvedCommand ?? server.command), checkout(server.inCheckout?.command))],
+      !tool.conflict && [dot(), el('span', { class: 'target' }, address, checkout(server.inCheckout?.command))],
       hint && [dot(), el('span', { class: 'hint' }, hint)]),
     el('div', { class: 'act' }, action),
     routeTiles(routes, tool, tone, misses),
@@ -7162,7 +7163,7 @@ const classTools = (() => {
   function badRef(cls, issue) {
     const ref = cls.tools?.[issue.ref];
     const name = ref?.server ?? ref?.set ?? 'Tool entry';
-    return el('li', { class: 'srv tool bad' }, marker('risk', '✕'),
+    return el('li', { class: 'srv tool bad' }, marker('err', '✕'),
       el('div', { class: 't' }, el('b', {}, name)),
       el('div', { class: 'meta' }, el('span', { class: 'mcp-status risk' }, issue.message)),
       el('div', { class: 'act' }, button('Remove', () => removeRefAt(cls, issue.ref, name))));
@@ -7285,6 +7286,21 @@ const classTools = (() => {
     renderEditor('tool-search');
   }
 
+  function searchIcon() {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    const path = document.createElementNS(ns, 'path');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    path.setAttribute('d', 'M16 16l5 5M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Z');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '2');
+    path.setAttribute('stroke-linecap', 'round');
+    svg.append(path);
+    return svg;
+  }
+
   function closePicker(focusId = picker?.returnFocus ?? 'add-class-tool') {
     clearTimeout(previewTimer);
     picker = undefined;
@@ -7332,7 +7348,7 @@ const classTools = (() => {
     updatePicker(state, search, list, feedback);
     return el('section', { class: 'picker', 'aria-labelledby': 'tool-picker-heading' },
       pickerHead(`Add a tool to ${state.cls.name}`, () => closePicker()),
-      el('div', { class: 'pk-search' }, search), list, feedback,
+      el('div', { class: 'pk-search' }, searchIcon(), search), list, feedback,
       el('div', { class: 'pk-foot' },
         button('Add by URL…', () => openForm(state.cls, 'url'), { id: 'tool-picker-url' }),
         button('Add command…', () => openForm(state.cls, 'command'), { id: 'tool-picker-command' })));
@@ -7703,7 +7719,7 @@ const classTools = (() => {
       el('h3', { id: 'tool-save-heading', tabindex: -1 }, `Check ${review.commands.length} command${review.commands.length === 1 ? '' : 's'} before you save`),
       el('ul', { class: 'sc-list' }, review.commands.map(({ server, changes }) => el('li', { class: 'sc-item' },
         el('div', { class: 'sc-t' }, el('strong', { class: 'mono break' }, server.name),
-          changes.map(change => chip(change, 'tag muted')),
+          changes.map(change => chip(change, 'acc nodot')),
           el('span', { class: 'muted break' }, 'Used by ' + (server.classes.join(', ') || 'no classes'))),
         commandPreview(server)))),
       el('p', { class: 'sc-rule' }, argsCopy()),

@@ -3896,6 +3896,7 @@ test('Classes shares fixture OAuth sign-in, validates URLs and keeps credentials
   assert.equal(callback.status, 200);
   assert.match(await callback.text(), /Signed in to/);
   await waitFor(() => /Signed in/.test(nodeText(row('fixture'))));
+  assert.equal(nodeText(ui.byId('toast')), '✓ Signed in to ' + new URL(fixture.resource).host);
   privateValuesAbsent();
 
   click('class-select-1');
@@ -4014,21 +4015,38 @@ test('Classes explains route, collision and command status and confirms each com
   for (const name of ['collision', 'missing']) {
     assert.ok(findNodes(row(name), node => hasClass(node, 'rstrip'))[0].getAttribute('aria-label').includes(`agy routes run without ${name}`));
   }
-  assert.match(nodeText(row('missing')), /SET bundle/);
+  const source = findNodes(row('missing'), node => hasClass(node, 'chip') && nodeText(node) === 'SET bundle')[0];
+  assert.ok(hasClass(source, 'mono'));
+  const folder = findNodes(row('missing'), node => hasClass(node, 'cmdline'))[0];
+  assert.equal(nodeText(folder).replaceAll(' ', ''), checkout);
   assert.match(nodeText(row('missing')), /Switchboard can't find this command.*In a Git checkout/);
   assert.match(text(), /host-missed.*didn't run.*host-ran.*not on agy/);
   assert.equal(findNodes(find('class-tools'), node => hasClass(node, 'hollow')).length, 2);
 
+  ui.evaluate("draft.classes[0].tools.push({ server: 'missing-ref' }); render();");
+  await waitFor(() => /missing-ref isn't in the tool list anymore/.test(text()));
+  const invalid = findNodes(find('class-tools'), node => hasClass(node, 'bad'))[0];
+  const marker = findNodes(invalid, node => hasClass(node, 'mk'))[0];
+  assert.equal(nodeText(marker), '✕');
+  assert.ok(hasClass(marker, 'err'));
+  findNodes(invalid, node => node.tag === 'button' && nodeText(node) === 'Remove')[0].dispatch('click');
+  await waitFor(() => !/missing-ref isn't in the tool list anymore/.test(text()));
+
   click('add-class-tool');
+  const search = find('tool-search');
+  assert.equal(search.getAttribute('role'), 'combobox');
+  assert.ok(findNodes(search.parent, node => node.tag === 'svg' && node.getAttribute('aria-hidden') === 'true').length);
   click('tool-picker-command');
   fill('tool-form-name', 'echo');
   fill('tool-form-command', 'echo');
-  fill('tool-form-args', 'first');
+  fill('tool-form-args', 'first\n--flag');
   await waitFor(() => !find('tool-form-submit').disabled);
   assert.match(text(), /Runs \/.*echo.*Private Switchboard folder/);
   find('tool-form-submit').parent.parent.dispatch('submit');
   await save();
-  assert.match(nodeText(saveArea), /Check 1 command.*New.*first.*Arguments are saved in plain text/);
+  assert.match(nodeText(saveArea), /Check 1 command.*New.*first.*--flag.*Arguments are saved in plain text/);
+  const changeChip = label => findNodes(saveArea, node => hasClass(node, 'chip') && nodeText(node) === label)[0];
+  assert.ok(hasClass(changeChip('New'), 'acc') && hasClass(changeChip('New'), 'nodot'));
   findNodes(saveArea, node => node.tag === 'button' && nodeText(node) === 'Cancel')[0].dispatch('click');
   assert.equal((await (await api('/api/config')).json()).config.toolServers.length, 2);
   assert.equal(ui.document.activeElement.id, 'save-config');
@@ -4036,7 +4054,9 @@ test('Classes explains route, collision and command status and confirms each com
   await save();
   findNodes(saveArea, node => node.tag === 'button' && nodeText(node) === 'Save')[0].dispatch('click');
   await waitFor(() => /Local command/.test(nodeText(row('echo'))));
-  assert.equal((await (await api('/api/config')).json()).config.toolServers.at(-1).args[0], 'first');
+  assert.deepEqual((await (await api('/api/config')).json()).config.toolServers.at(-1).args, ['first', '--flag']);
+  const command = findNodes(row('echo'), node => hasClass(node, 'target'))[0];
+  assert.match(nodeText(command), /^\/.*echo first --flag$/);
 
   click('class-tool-echo-actions');
   clickLabel('Edit…');
@@ -4045,6 +4065,7 @@ test('Classes explains route, collision and command status and confirms each com
   find('tool-form-submit').parent.parent.dispatch('submit');
   await save();
   assert.match(nodeText(saveArea), /Args changed.*second.*Arguments are saved in plain text/);
+  assert.ok(hasClass(changeChip('Args changed'), 'acc') && hasClass(changeChip('Args changed'), 'nodot'));
   findNodes(saveArea, node => node.id === 'tool-save-heading')[0].parent.dispatch('keydown', { key: 'Escape' });
   assert.equal((await (await api('/api/config')).json()).config.toolServers.at(-1).args[0], 'first');
 });
