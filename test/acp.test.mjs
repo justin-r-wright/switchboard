@@ -140,6 +140,76 @@ const sendPrompt = (acp, sessionId, prompt = 'Run the fixture tool') => acp.requ
   sessionId, prompt: [{ type: 'text', text: prompt }],
 });
 
+for (const mode of ['turn-unknown-error', 'turn-unknown-error-with-stderr', 'turn-no-error']) {
+  test(`ACP persists Codex ${mode} with exact execution metadata`, async t => {
+    const model = 'gpt-6.2-sol';
+    const effort = 'fixture-xhigh';
+    const prompt = 'Private prompt to omit';
+    const env = setupEnv(t, [account('codex', 'codex', mode)],
+      [{ name: 'coding', routes: [{ account: 'codex', model, effort: 'xhigh' }] }]);
+    const acp = spawnAcp(env, 'coding', { FIXTURE_TOKEN: 'synthetic-env-value' });
+    const created = await acp.request('session/new', { cwd: env.cwd, mcpServers: [{
+      ...hostMcp[1], headers: [
+        { name: 'X-Custom', value: 'synthetic-host-value' }, { name: 'X-Model', value: model }, { name: 'X-Effort', value: effort },
+      ],
+    }] });
+    await sendPrompt(acp, created.result.sessionId, prompt);
+    const run = readRuns(1)[0];
+    const timeline = readTimeline(run.run);
+    const end = timeline.find(event => event.type === 'attempt_end');
+    for (const attempt of [run.attempts[0], end]) {
+      assert.equal(attempt.outcome, 'other');
+      if (mode === 'turn-no-error') {
+        assert.equal(attempt.reason, 'Codex turn failed without an error');
+      } else {
+        const prefix = 'Codex turn failed: ';
+        // The stderr cause follows the excerpt instead of replacing it.
+        const suffix = mode === 'turn-unknown-error-with-stderr' ? '; fatal: cannot parse auth.json: invalid JSON' : '';
+        assert.ok(attempt.reason.startsWith(prefix) && attempt.reason.endsWith(suffix));
+        const excerpt = attempt.reason.slice(prefix.length, attempt.reason.length - suffix.length);
+        assert.match(excerpt, /^Unexpected response ✦ Authorization: \[redacted\] Details: \[redacted\] \[redacted\] \[prompt omitted\]/);
+        assert.doesNotMatch(excerpt, /synthetic-(?:turn-token|host-value|env-value)|Private prompt|end of long detail|[\r\n]/);
+        assert.ok(excerpt.length <= 512);
+        assert.ok(excerpt.endsWith('…'));
+      }
+      assert.equal(attempt.modelRan, model);
+      assert.equal(attempt.effortRan, effort);
+    }
+    assert.equal(timeline.find(event => event.type === 'attempt_start').model, model);
+  });
+}
+
+const recordedTurnErrors = JSON.parse(readFileSync(new URL('./fixtures/codex-0.174.0-turn-errors.json', import.meta.url), 'utf8'));
+const unknownTurn = { codexErrorInfo: 'other', message: 'Unexpected turn response 51' };
+const storeDetails = 'failed reading store\nfatal: auth token=fixture-detail-value rejected';
+const authStderr = 'fatal: cannot parse auth.json: synthetic diagnostic';
+const turnReplays = [
+  { name: 'recorded cyberPolicy error', error: recordedTurnErrors[0].error, reason: recordedTurnErrors[0].reason },
+  { name: 'message with an earlier stderr cause', error: unknownTurn, stderr: authStderr,
+    reason: 'Codex turn failed: Unexpected turn response 51; fatal: cannot parse auth.json: invalid JSON' },
+  { name: 'message with recognized additionalDetails', error: { ...unknownTurn, additionalDetails: storeDetails },
+    reason: 'Codex turn failed: Unexpected turn response 51; failed reading store fatal: auth … rejected' },
+  { name: 'every source at once', stderr: authStderr,
+    error: { ...unknownTurn, additionalDetails: storeDetails, misalignment: { errorType: 'fixture', detailedExplanation: 'Opaque text' } },
+    reason: 'Codex turn failed: Unexpected turn response 51; failed reading store fatal: auth … rejected; fatal: cannot parse auth.json: invalid JSON' },
+];
+for (const replay of turnReplays) for (const via of ['completed', 'notification', 'retried']) {
+  test(`ACP keeps every Codex turn-error source: ${replay.name}, delivered as ${via}`, async t => {
+    const env = setupEnv(t, [account('codex', 'codex', 'turn-replay')],
+      [{ name: 'coding', routes: [{ account: 'codex', model: 'gpt-6.2-sol', effort: 'xhigh' }] }]);
+    prepareDiagnostic(join(env.root, 'config', 'switchboard', 'turn-replay'), { error: replay.error, stderr: replay.stderr, via });
+    const acp = spawnAcp(env, 'coding');
+    const created = await acp.request('session/new', { cwd: env.cwd, mcpServers: [] });
+    await sendPrompt(acp, created.result.sessionId);
+    const run = readRuns(1)[0];
+    const end = readTimeline(run.run).find(event => event.type === 'attempt_end');
+    for (const attempt of [run.attempts[0], end]) {
+      assert.equal(attempt.outcome, 'other');
+      assert.equal(attempt.reason, replay.reason);
+    }
+  });
+}
+
 for (const entry of diagnostics) {
   test(`ACP Codex diagnostics keep file values private: ${entry.name}`, async t => {
     const env = setupEnv(t, [account('codex', 'codex', entry.mode)],
