@@ -13,7 +13,7 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
-  applyMcpSignIns, authEntry, oauthResource, readMcpAuthIndex, readTokens, recordMcpServers, sha256, tokenPath,
+  applyMcpSignIns, authEntry, oauthResource, readMcpAuthIndex, readTokens, recordMcpServers, sha256, tokenPath, writeTokens,
 } from '../dist/mcp-auth.js';
 import { refreshTokens } from '../dist/mcp-oauth.js';
 import { runProxy } from '../dist/mcp-proxy.js';
@@ -198,6 +198,71 @@ test('mcp auth discovery, confidential client, callback guard, and no stored OAu
   const secrets = [...f.secrets, ...f.keyHistory, 'synthetic-private-token-response'];
   for (const secret of secrets) assert.ok(!doctor.includes(secret) && !stdio().includes(secret));
   noSecrets([f.state], secrets);
+});
+
+test('mcp auth exchanges, reloads and refreshes colon-delimited tokens', async t => {
+  const f = await setup(t, { formatToken: token => 'user:grant:' + token });
+  await f.signIn();
+  const key = f.key();
+  const original = readTokens(f.resource, key);
+  assert.equal(original.accessToken, f.access);
+  assert.equal(original.refreshToken, f.refresh);
+
+  const proxy = launchProxy(t, f);
+  await ready(proxy);
+  echoed(await proxy.echo());
+
+  const refreshed = await refreshTokens(f.resource, original.accessToken, f.store, fetch);
+  assert.equal(refreshed.status, 'ok');
+  const [refreshRequest] = refreshes(f);
+  assert.equal(refreshRequest.body.refresh_token, original.refreshToken);
+  assert.notEqual(f.access, original.accessToken);
+  assert.notEqual(f.refresh, original.refreshToken);
+  const rotated = readTokens(f.resource, key);
+  assert.equal(rotated.accessToken, f.access);
+  assert.equal(rotated.refreshToken, f.refresh);
+  echoed(await proxy.echo());
+  assert.equal(refreshes(f).length, 1);
+});
+
+test('mcp auth rejects malformed tokens during exchange, refresh and reload', async t => {
+  const invalidTokens = {
+    'empty': '',
+    'CR': 'token\r',
+    'LF': 'token\n',
+    'NUL': 'to\0ken',
+    'tab': 'to\tken',
+    'DEL': 'to\x7fken',
+    'space': 'to ken',
+    'non-ASCII': 'tok\u00e9n',
+    'over limit': 'x'.repeat(16 * 1024 + 1),
+  };
+  for (const [label, invalid] of Object.entries(invalidTokens)) {
+    for (const [kind, field] of [['access-token', 'accessToken'], ['refresh-token', 'refreshToken']]) {
+      await t.test(kind + ' with ' + label, async t => {
+        const formatToken = (token, prefix) => prefix === kind ? invalid : token;
+        const f = await setup(t, { formatToken });
+        const { callback } = await f.pair();
+        const response = await get(callback);
+        assert.equal(response.status, 400);
+        assert.match(await response.text(), /invalid_token_response/);
+        assert.equal(existsSync(tokenPath(f.resource)), false);
+
+        delete f.options.formatToken;
+        await f.signIn();
+        const key = f.key();
+        const original = readTokens(f.resource, key);
+        f.options.formatToken = formatToken;
+        const refreshed = await refreshTokens(f.resource, original.accessToken, f.store, fetch);
+        assert.deepEqual(refreshed, { status: 'transient' });
+        assert.equal(refreshes(f).length, 1);
+        assert.deepEqual(readTokens(f.resource, key), original);
+
+        writeTokens({ ...original, [field]: invalid }, key);
+        assert.throws(() => readTokens(f.resource, key), { message: 'Invalid token file' });
+      });
+    }
+  }
 });
 
 test('mcp auth rejects unknown, expired, failed and wrong-issuer callbacks without token exchange', async t => {
