@@ -113,6 +113,8 @@ After an interruption, use `switchboard recover <run-id> --json`. A terminal sum
 
 The class assigns the thinking level. Claude uses Multica's stream protocol, enforces strict MCP mode and disabled hooks via Switchboard policy, forwards `--max-turns` and `--disallowedTools`, and validates and snapshots `--settings` and `--mcp-config`. Non-Claude providers emit text and tool activity summaries.
 
+Multica's host MCP servers reach Claude, Codex, and OpenCode Go routes. Codex and OpenCode Go accept HTTP and stdio entries and record unsupported entries in the run log. Antigravity (`agy`) routes continue without the host servers and record them as unavailable.
+
 On Multica turns, Codex loads the task's `CLAUDE.md` as global `AGENTS.md` and links bound `.claude/skills/` bundles into `skills/` in its temporary `CODEX_HOME`. The overlay keeps account guidance, personal skills, and subscription sign-in, with copied configuration and sessions stored under Switchboard's state directory. Repository instruction overrides still apply to the project layer.
 
 Antigravity keeps the task checkout as its working directory and loads an additional private directory with `--add-dir`. That directory supplies `AGENTS.md` and a workspace skill plugin so bound skills retain their native names and relative resources alongside repository skills.
@@ -147,7 +149,7 @@ OpenBot supports user-defined custom ACP agents over stdio and lists every adver
 2. Open **Settings → Providers**, scroll down to the **Custom agents** section, click **Delete** for `<display name>`, and confirm **Remove**.
 <!-- /generated:host openbot -->
 
-Host MCP servers forwarded to Codex are optional by default. If one fails to start, the turn continues and Switchboard shows a `Switchboard: continuing without <name> (<cause>)` notice in the reply. `switchboard doctor` lists the server until a later run starts it. To reconnect an OpenBot app, open **Marketplace → Apps**, reconnect the account, then start a new turn. To make a class stop when a server fails, list it in `requiredHostTools`.
+Host MCP servers forwarded to Codex or OpenCode Go are optional by default. If one fails to start, the turn continues and Switchboard shows a `Switchboard: continuing without <name> (<cause>)` notice in the reply. `switchboard doctor` lists the server until a later run starts it. To reconnect an OpenBot app, open **Marketplace → Apps**, reconnect the account, then start a new turn. If you list the server in `requiredHostTools`, the attempt ends when that server fails to start and Switchboard follows the class's fallback settings.
 
 ---
 
@@ -234,3 +236,29 @@ Summary of all 16 surveyed hosts across the three Switchboard entry points (sour
 | **Aider** | OpenAI-compatible / LiteLLM HTTP APIs (`OPENAI_API_BASE`, `OPENAI_API_KEY`, `--model openai/<name>`) | **None** | Not supported without an OpenAI-compatible HTTP endpoint. | `not supported` | [Aider OpenAI-compatible APIs](https://aider.chat/docs/llms/openai-compat.html) |
 | **Goose** | HTTP LLM providers, ACP *server* (`goose acp`), 4 configurable CLI providers (`CLAUDE_CODE_COMMAND`, `CURSOR_AGENT_COMMAND`, `CODEX_COMMAND`, `GEMINI_CLI_COMMAND`), and 5 fixed-binary ACP adapters (`claude-acp`, `codex-acp`, `amp-acp`, `pi-acp`, `copilot-acp`) | **None** | Not supported: CLI providers expect persistent/provider-specific protocols and `--system-prompt-file` / control `initialize`; fixed ACP adapters hard-code binary names and flags. | `not supported` | [Goose CLI Providers](https://goose-docs.ai/docs/guides/cli-providers/), [Goose ACP Providers](https://goose-docs.ai/docs/guides/acp-providers/), [`claude_code.rs` (`8256b9a`)](https://github.com/aaif-goose/goose/blob/8256b9ac9ffae7d19ef1db1f57e37f84c44915bd/crates/goose/src/providers/claude_code.rs#L255-L258), [`copilot_acp.rs` (`8256b9a`)](https://github.com/aaif-goose/goose/blob/8256b9ac9ffae7d19ef1db1f57e37f84c44915bd/crates/goose/src/providers/copilot_acp.rs#L58-L79) |
 | **Conductor** | Four built-in harnesses (Claude Code, Codex, Cursor, OpenCode); `claude_code_executable_path` replaces Claude globally for every session | **None** | Not supported cleanly: no custom ACP client and no documented CLI subset matching `switchboard-claude`. | `not supported` | [Conductor Harnesses](https://www.conductor.build/docs/reference/harnesses), [Claude Code Harness](https://www.conductor.build/docs/reference/harnesses/claude-code), [Managed Settings](https://www.conductor.build/docs/reference/settings/managed#supported-keys) |
+
+
+## Signing in to MCP servers
+
+Switchboard can share an OAuth sign-in across Claude, Codex and OpenCode Go on
+macOS, including after failover. A server qualifies when its URL uses HTTPS or
+loopback HTTP and has no query, fragment, user information or Authorization
+header. Its protected-resource metadata must name the exact canonical server
+URL. The authorization server must support dynamic client registration and
+PKCE with S256. Servers already signed in through OpenBot keep using OpenBot's
+own sign-in.
+
+The macOS Keychain holds one encryption key per server. Switchboard encrypts
+the tokens on disk with that key, so copying the state directory alone gives
+you no usable credentials. Any process running as your user can read the key,
+just as it can read Claude Code's and Codex's stored credentials.
+
+**Sign in again** means Switchboard needs renewed access. Runs skip that server
+until you sign in again in Connect apps, unless the class requires it. Signing
+out removes the key and encrypted tokens and asks the server to revoke the
+tokens when it supports revocation. An already issued access token can keep
+working on the server until it expires if revocation fails or is unavailable.
+
+Switchboard refuses OAuth connections when a TLS, resolver or proxy override is
+set. Settings identifies the variable. Unset it in the environment that
+launches Switchboard and restart Settings before trying again.
