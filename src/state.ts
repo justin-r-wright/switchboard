@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { isAbsolute, join, resolve } from 'node:path';
 import { gatewayActivations, isRetainedGatewayBuild, releaseIdPattern } from './gateway.js';
 import { atomicJson, privateDirectory, readPrivate, withLock } from './storage.js';
+import type { RunTools } from './class-tools.js';
 import {
   closeSync, constants, fchmodSync, fstatSync, linkSync, lstatSync, openSync, readdirSync, readSync, rmSync, writeFileSync,
 } from 'node:fs';
@@ -40,6 +41,7 @@ export type RunLog = {
   origin?: Origin;
   review?: { reason: 'uncertain_side_effects'; recovery: 'inspect_and_resume' };
   attempts: RouteLog[];
+  tools?: RunTools;
 };
 
 export type Cap = { account: string; scope: string; until: string | null; reason: string; resetAt?: string };

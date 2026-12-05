@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -31,6 +32,18 @@ function checkReadContext(input) {
   const output = 'fixture private read result\nAuthorization: [redacted]\nPASSWORD=[redacted]\nend of fixture';
   if (!/(?:^|\n)original fixture request\n{2,3}\[Switchboard handoff\]/.test(input) || data[0]?.action !== action ||
       data[0]?.output !== output || existsSync('started')) process.exit(2);
+}
+function callOAuthMcp({ command, args, env }, text) {
+  const worker = fileURLToPath(new URL('../fixtures/oauth-proxy-worker.mjs', import.meta.url));
+  const input = [
+    { method: 'initialize', id: 1, params: { protocolVersion: '2025-11-25', capabilities: {} } },
+    { method: 'notifications/initialized' },
+    { method: 'tools/call', id: 2, params: { name: 'echo', arguments: { text } } },
+  ].map(message => JSON.stringify({ jsonrpc: '2.0', ...message })).join('\n') + '\n';
+  const child = spawnSync(command, [worker, ...args], { env, input, encoding: 'utf8', timeout: 5000 });
+  if (child.status !== 0 || child.stderr) return false;
+  const replies = child.stdout.trim().split('\n').map(JSON.parse);
+  return replies.find(reply => reply.id === 2)?.result?.content?.[0]?.text === text;
 }
 const versionHome = provider === 'opencode' ? dirname(account) : account;
 const versionFile = (name, fallback) => {
@@ -397,6 +410,13 @@ if (provider === 'claude') {
           disableAllHooks: settings.disableAllHooks,
         }));
       }
+      if (mode === 'mcp-snapshot') writeFileSync('claude-mcp-snapshot.json', readFileSync(mcpState.mcpArg), { mode: 0o600 });
+      if (mode === 'mcp-class-snapshot') {
+        writeFileSync('claude-mcp-snapshot.json', readFileSync(mcpState.mcpArg), { mode: 0o600 });
+        const local = mcpState.mcpMap.mcpServers.docs;
+        const result = spawnSync(local.command, local.args, { env: { ...process.env, ...local.env }, timeout: 3000 });
+        if (result.status !== 0) process.exit(92);
+      }
       if (mode === 'gateway-update') {
         const content = message.message.content;
         const turn = typeof content === 'string' ? content : content[0].text;
@@ -585,7 +605,8 @@ if (provider === 'claude') {
   }
   const capped = mode === 'codex-from-store';
   const signedOut = mode.endsWith('signed-out') || (capped && !existsSync(join(account, 'auth.json')));
-  let model, resumed;
+  const unknownTurnError = mode === 'turn-unknown-error' || mode === 'turn-unknown-error-with-stderr';
+  let model, resumed, hostMcp;
   const threadId = 'codex-thread';
   const respond = (request, result) => send({ id: request.id, result });
   const notify = (method, params) => send({ method, params: { threadId, ...params } });
@@ -605,6 +626,13 @@ if (provider === 'claude') {
     switch (request.method) {
       case 'initialize':
         if (mode === 'mcp-capture') appendFileSync('codex-argv.jsonl', JSON.stringify(process.argv) + '\n');
+        if (mode === 'turn-replay') {
+          const { stderr } = JSON.parse(readFileSync(join(account, 'config.json'), 'utf8'));
+          if (stderr) await new Promise(resolve => process.stderr.write(stderr + '\n', resolve));
+        }
+        if (mode === 'turn-unknown-error-with-stderr') {
+          await new Promise(resolve => process.stderr.write('fatal: cannot parse auth.json: synthetic diagnostic\n', resolve));
+        }
         if (mode === 'initialize-error') {
           send({ id: request.id, error: { code: -32603, message: 'keychain unavailable (OSStatus -25308)' } });
           break;
@@ -650,6 +678,10 @@ if (provider === 'claude') {
           break;
         }
         if (mode === 'mcp-capture') appendFileSync('codex-mcp.jsonl', JSON.stringify({ ...request, argv: process.argv }) + '\n');
+        if (mode.startsWith('mcp-host-')) {
+          hostMcp = request.params.config?.mcp_servers;
+          writeFileSync('codex-host-mcp.json', JSON.stringify(hostMcp), { mode: 0o600 });
+        }
         if (mode === 'mcp-startup') {
           const required = request.params.config?.mcp_servers?.host?.required;
           replayStartup(required);
@@ -662,7 +694,8 @@ if (provider === 'claude') {
         }
         model = request.params.model;
         resumed = request.params.threadId;
-        respond(request, { thread: { id: threadId }, model, modelProvider: 'openai', reasoningEffort: 'xhigh' });
+        respond(request, { thread: { id: threadId }, model, modelProvider: 'openai',
+          reasoningEffort: unknownTurnError || mode === 'turn-no-error' ? 'fixture-xhigh' : 'xhigh' });
         if (resumed && mode === 'usage') notify('thread/tokenUsage/updated', { turnId: 't0',
           tokenUsage: { total: { inputTokens: 80, outputTokens: 20, cachedInputTokens: 33 } } });
         break;
@@ -695,7 +728,38 @@ if (provider === 'claude') {
             type: 'commandExecution', id: 'rg-search', command: `/bin/zsh -lc '  rg "--pre-glob=*.txt" pattern .'`,
           } });
         }
-        if (['cap', 'inspect-cap', 'preprocessor-cap', 'outage'].includes(mode)) {
+        if (mode === 'mcp-host-oauth-cap') {
+          if (!callOAuthMcp(Object.values(hostMcp)[0], 'codex fixture')) process.exit(92);
+          const error = { codexErrorInfo: 'usageLimitExceeded' };
+          notify('error', { error, willRetry: false });
+          notify('turn/completed', { turn: { id: 't1', status: 'failed', error } });
+        } else if (mode === 'mcp-host-class-cap') {
+          const local = hostMcp.docs;
+          const result = spawnSync(local.command, local.args, { cwd: local.cwd, env: { ...process.env, ...local.env }, timeout: 3000 });
+          if (result.status !== 0) process.exit(92);
+          const error = { codexErrorInfo: 'usageLimitExceeded' };
+          notify('turn/completed', { turn: { id: 't1', status: 'failed', error } });
+        } else if (mode === 'mcp-host-class-echo') {
+          const message = 'Startup diagnostic ' + JSON.stringify(hostMcp);
+          console.error(message);
+          notify('turn/completed', { turn: { id: 't1', status: 'failed', error: { codexErrorInfo: 'other', message } } });
+        } else if (mode === 'mcp-host-start') {
+          const { local, sentry } = hostMcp;
+          const localResult = spawnSync(local.command, local.args, { env: { ...process.env, ...local.env }, encoding: 'utf8', timeout: 3000 });
+          if (localResult.status !== 0 || localResult.stdout.trim() !== 'stdio started') process.exit(92);
+          const response = await fetch(sentry.url, { headers: sentry.http_headers, redirect: 'error', signal: AbortSignal.timeout(3000) });
+          if (!response.ok || (await response.text()) !== 'http started') process.exit(93);
+          notify('item/completed', { item: { type: 'agentMessage', id: 'm1', text: 'both servers started' } });
+          notify('turn/completed', { turn: { id: 't1', status: 'completed' } });
+        } else if (mode === 'mcp-host-echo') {
+          const { local, alternate, sentry } = hostMcp;
+          const echoed = [local.args[1], alternate.args[0].split('=')[1], local.env.HELPER_DATA,
+            sentry.http_headers['X-Fixture'], sentry.url].join(' ');
+          console.error(echoed);
+          notify('item/agentMessage/delta', { itemId: 'm1', delta: echoed });
+          notify('turn/completed', { turn: { id: 't1', status: 'failed',
+            error: { codexErrorInfo: 'other', message: 'Startup diagnostic ' + echoed } } });
+        } else if (['cap', 'inspect-cap', 'preprocessor-cap', 'outage'].includes(mode)) {
           const error = { codexErrorInfo: mode === 'outage' ? 'serverOverloaded' : 'usageLimitExceeded' };
           notify('error', { error, willRetry: false });
           notify('turn/completed', { turn: { id: 't1', status: 'failed', error } });
@@ -705,6 +769,17 @@ if (provider === 'claude') {
         } else if (mode === 'turn-error') {
           const error = { codexErrorInfo: 'other', message: 'failed reading store\nfatal: auth token=fixture-secret-value-999 rejected' };
           notify('turn/completed', { turn: { id: 't1', status: 'failed', error } });
+        } else if (unknownTurnError) {
+          const message = `Unexpected response ✦\nAuthorization: Bearer synthetic-turn-token\nDetails: synthetic-host-value synthetic-env-value ${request.params.input[0].text} ${'extra '.repeat(300)}end of long detail`;
+          notify('turn/completed', { turn: { id: 't1', status: 'failed', error: { message, codexErrorInfo: 'other' } } });
+        } else if (mode === 'turn-replay') {
+          // Replays one turn error through the delivery path named by the fixture.
+          const { error, via } = JSON.parse(readFileSync(join(account, 'config.json'), 'utf8'));
+          if (via === 'retried') notify('error', { error: { message: 'Reconnecting... 1/5', additionalDetails: error.message }, willRetry: true });
+          if (via === 'notification') notify('error', { error, willRetry: false });
+          notify('turn/completed', { turn: { id: 't1', status: 'failed', error } });
+        } else if (mode === 'turn-no-error') {
+          notify('turn/completed', { turn: { id: 't1', status: 'failed' } });
         } else if (mode === 'usage-private') {
           const child = 'codex.child+fixture';
           const item = { type: 'commandExecution', id: 'read-metadata', command: 'ls' };
@@ -879,6 +954,14 @@ if (provider === 'claude') {
       }
     } else {
       const step = fields => send({ event: 'step_update', step_update: { conversation_id, ...fields } });
+      if (mode.startsWith('watchdog-')) {
+        const shell = { step_index: 1, step_type: 'tool', tool_name: 'run_command' };
+        const tool_info = { parameters: { CommandLine: command } };
+        step({ ...shell, state: 'ACTIVE', tool_info });
+        await waitForRelease('watchdog-tool-complete');
+        step({ ...shell, state: 'DONE', tool_info });
+        if (mode === 'watchdog-idle') await waitForRelease('watchdog-run-complete');
+      }
       if (streamTools) {
         const shell = { step_index: 1, step_type: 'tool', tool_name: 'run_command' };
         step({ step_type: 'agent_response', text_delta: 'Working' });
@@ -928,7 +1011,8 @@ if (provider === 'claude') {
         parts: [{ type: 'text', text: reply }, ...(mode === 'usage' ? [firstStep, lastStep] : [])] },
     ] });
   } else if (args[0] === 'serve') {
-    if (mode === 'go-mcp-capture') appendFileSync('go-mcp.jsonl', process.env.OPENCODE_CONFIG_CONTENT + '\n');
+    const goConfig = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT);
+    if (mode.startsWith('go-mcp-')) appendFileSync('go-mcp.jsonl', JSON.stringify(goConfig) + '\n');
     const auth = 'Basic ' + Buffer.from(`${process.env.OPENCODE_SERVER_USERNAME}:${process.env.OPENCODE_SERVER_PASSWORD}`).toString('base64');
     let sse;
     function event(type, properties = {}) {
@@ -940,7 +1024,14 @@ if (provider === 'claude') {
         return;
       }
       const { pathname } = new URL(req.url, 'http://localhost');
-      if (pathname === '/event') {
+      if (pathname === '/mcp') {
+        const statuses = Object.fromEntries(Object.keys(goConfig.mcp ?? {}).map(name => [name, {
+          status: name === 'sentry' && mode === 'go-mcp-failed' ? 'failed'
+            : name === 'sentry' && mode === 'go-mcp-auth' ? 'needs_auth' : 'connected',
+        }]));
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify(statuses));
+      } else if (pathname === '/event') {
         if (mode === 'disconnect-before-connect') {
           res.end();
           return;
@@ -956,6 +1047,20 @@ if (provider === 'claude') {
           res.writeHead(400).end();
           return;
         }
+        if (mode === 'go-mcp-oauth') {
+          const tool = Object.values(goConfig.mcp)[0];
+          const [command, ...args] = tool.command;
+          if (!callOAuthMcp({ command, args, env: tool.environment }, 'opencode fixture')) {
+            res.writeHead(500).end();
+            return;
+          }
+        }
+        if (mode === 'go-mcp-class-cap') {
+          const local = goConfig.mcp.docs;
+          const [command, ...args] = local.command;
+          const result = spawnSync(command, args, { env: { ...process.env, ...local.environment }, timeout: 3000 });
+          if (result.status !== 0) return res.writeHead(500).end();
+        }
         const reply = mode === 'inspect-context' ? inspectContext(parsed.parts?.[0]?.text ?? '') : 'ok';
         if (mode === 'inspect-context') writeFileSync(`${process.env.XDG_STATE_HOME}/inspect.json`, reply);
         else appendFileSync('go-turn', 'started\n');
@@ -965,7 +1070,7 @@ if (provider === 'claude') {
         }
         res.writeHead(204).end();
         event('session.status', { status: { type: 'busy' } });
-        if (mode === 'cap') {
+        if (mode === 'cap' || mode === 'go-mcp-class-cap') {
           event('session.status', { status: { type: 'retry', action: { reason: 'account_rate_limit' }, next: reset * 1000 } });
         } else if (mode === 'credits') {
           event('session.error', { error: { name: 'CreditsError', data: { statusCode: 401 } } });
