@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { uiHeaders } from './ui-access.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -429,16 +430,13 @@ test('Auto group in /api/usage orders capped Go member after member with quota',
     classes: [{ name: 'coding', routes: [{ group: 'go-pool', model: 'opencode-go/deepseek-v4.1-flash', effort: 'max' }] }],
   });
 
-  const { server, launchToken } = createUiServer();
+  const { server, connectKey } = createUiServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const session = await fetch(origin + '/api/session', {
-    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken },
-  });
-  const { token } = await session.json();
-  const res = await fetch(origin + '/api/usage', { headers: { Authorization: 'Bearer ' + token } });
+  const access = await uiHeaders(origin, connectKey);
+  const res = await fetch(origin + '/api/usage', { headers: access });
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.deepEqual(body.groups, [{ name: 'go-pool', order: ['go-ok', 'go-capped'], reason: 'only_one_with_quota' }]);

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync,
-  readFileSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync,
+  readFileSync, readSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -21,10 +21,11 @@ export function atomicJson(path: string, value: unknown, publish = renameSync): 
   }
 }
 
-export function readPrivate(path: string, { readOnly = false } = {}): string | undefined {
+export function readPrivate(path: string, { readOnly = false, maxBytes, requireMode = false }:
+  { readOnly?: boolean; maxBytes?: number; requireMode?: boolean } = {}): string | undefined {
   let fd: number;
   try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw error;
@@ -32,7 +33,22 @@ export function readPrivate(path: string, { readOnly = false } = {}): string | u
   try {
     const info = fstatSync(fd);
     if (!info.isFile() || info.uid !== process.getuid?.()) throw new Error('state file must be regular and owned by the current user');
-    if (!readOnly && (info.mode & 0o777) !== 0o600) fchmodSync(fd, 0o600);
+    if ((info.mode & 0o777) !== 0o600) {
+      if (requireMode) throw new Error('state file must have mode 0600');
+      if (!readOnly) fchmodSync(fd, 0o600);
+    }
+    if (maxBytes !== undefined) {
+      if (info.size > maxBytes) throw new Error('state file is too large');
+      const bytes = Buffer.alloc(maxBytes + 1);
+      let count = 0;
+      while (count < bytes.length) {
+        const read = readSync(fd, bytes, count, bytes.length - count, null);
+        if (!read) break;
+        count += read;
+      }
+      if (count > maxBytes) throw new Error('state file is too large');
+      return bytes.toString('utf8', 0, count);
+    }
     return readFileSync(fd, 'utf8');
   } finally {
     closeSync(fd);
@@ -58,13 +74,13 @@ function reapLock(lock: string): void {
   }
 }
 
-export async function withLock<T>(path: string, write: () => T): Promise<T> {
+export async function withLock<T>(path: string, write: () => T | Promise<T>, { timeoutMs = 5000 } = {}): Promise<T> {
   privateDirectory(dirname(path));
   const lock = `${path}.lock`;
   const marker = `${process.pid}-${randomUUID()}`;
   const candidate = `${lock}.${marker}`;
   mkdirSync(join(candidate, marker), { recursive: true, mode: 0o700 });
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + timeoutMs;
   try {
     for (;;) {
       try {
@@ -79,7 +95,7 @@ export async function withLock<T>(path: string, write: () => T): Promise<T> {
       }
     }
     try {
-      return write();
+      return await write();
     } finally {
       rmdirSync(join(lock, marker));
       try {
