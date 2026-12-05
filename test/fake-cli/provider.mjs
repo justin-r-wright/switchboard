@@ -1050,7 +1050,8 @@ if (provider === 'claude') {
         if (mode === 'go-mcp-oauth') {
           const tool = Object.values(goConfig.mcp)[0];
           const [command, ...args] = tool.command;
-          if (!callOAuthMcp({ command, args, env: tool.environment }, 'opencode fixture')) {
+          const env = { XDG_STATE_HOME: process.env.XDG_STATE_HOME, ...tool.environment };
+          if (!callOAuthMcp({ command, args, env }, 'opencode fixture')) {
             res.writeHead(500).end();
             return;
           }

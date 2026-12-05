@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { lstatSync, opendirSync, unlinkSync } from 'node:fs';
 import { userInfo } from 'node:os';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isRequiredTool } from './host-tools.js';
 import { claudeConfigServers, type McpConfig, type McpServer } from './mcp.js';
@@ -458,7 +459,8 @@ export function applyMcpSignIns(servers: McpServer[], index: McpAuthIndex, requi
       SWITCHBOARD_MCP_NAME: server.name,
       ...(headers && !Object.keys(headers).length ? {} : { SWITCHBOARD_MCP_HEADERS: JSON.stringify(headers ?? null) }),
       HOME: userInfo().homedir,
-      ...(process.env.XDG_STATE_HOME === undefined ? {} : { XDG_STATE_HOME: process.env.XDG_STATE_HOME }),
+      // Pin the state root before the provider applies its account environment and working directory.
+      XDG_STATE_HOME: dirname(resolve(statePath(''))),
       ...lockedNetworkEnv,
     };
     return [{ type: 'stdio', name: server.name, command: process.execPath, args: [proxyPath], env }];
