@@ -539,12 +539,12 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       };
     }
     // Router-added uncertainty means the provider or workspace could not be verified.
-    const handOff = gitCwd && !job.signal?.aborted && actions.length === uncertainActions.length &&
+    const handOff = !failure.watchdogTimeout && gitCwd && !job.signal?.aborted && actions.length === uncertainActions.length &&
       (actions.length > 0 || local);
     if (actions.length && !handOff) {
       if (pendingHandoff) return unfinished();
       const reason = { cap: 'Subscription usage cap', outage: 'Temporary provider outage', other: 'Provider execution failed' }[failure.outcome];
-      const detail = attempt.reason === 'Claude usage window rejected' ? `${attempt.reason}.` : `${reason}.`;
+      const detail = failure.watchdogTimeout || attempt.reason === 'Claude usage window rejected' ? `${attempt.reason}.` : `${reason}.`;
       return stopForReview(actions, `Switchboard stopped this run for review. ${detail} Actions with unknown effects: ${actions.join(', ')}. Nothing was retried. Inspect the original tool results and worktree for run ${log.run}, confirm any external changes, then resume with only the unfinished steps.`);
     }
     if (result.outcome === 'other' && !handOff) return unfinished();

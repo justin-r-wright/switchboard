@@ -954,6 +954,14 @@ if (provider === 'claude') {
       }
     } else {
       const step = fields => send({ event: 'step_update', step_update: { conversation_id, ...fields } });
+      if (mode.startsWith('watchdog-')) {
+        const shell = { step_index: 1, step_type: 'tool', tool_name: 'run_command' };
+        const tool_info = { parameters: { CommandLine: command } };
+        step({ ...shell, state: 'ACTIVE', tool_info });
+        await waitForRelease('watchdog-tool-complete');
+        step({ ...shell, state: 'DONE', tool_info });
+        if (mode === 'watchdog-idle') await waitForRelease('watchdog-run-complete');
+      }
       if (streamTools) {
         const shell = { step_index: 1, step_type: 'tool', tool_name: 'run_command' };
         step({ step_type: 'agent_response', text_delta: 'Working' });

@@ -190,6 +190,7 @@ async function withServer<T>(
         return Promise.race([request, disconnected.then(failure => { throw new ProviderError(failure); })]);
       },
       subscribe(handler) { notify = handler; },
+      reportTools: emit => toolEvents(emit, process),
       disconnected,
       observedCause: observed.current,
     };
@@ -201,6 +202,7 @@ async function withServer<T>(
     } finally {
       process.stop();
       await consume;
+      if (disconnectFailure?.watchdogTimeout) throw new ProviderError(disconnectFailure);
     }
   } finally {
     await prepared.cleanup?.();
@@ -208,6 +210,7 @@ async function withServer<T>(
 }
 
 type Server = {
+  reportTools: (emit: (event: NormEvent) => void) => ReturnType<typeof toolEvents>;
   request(method: string, params?: Fields, onError?: RpcErrorHandler): Promise<Fields>;
   subscribe(handler: Notify): void;
   disconnected: Promise<Failure>;
@@ -413,7 +416,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
       attempt.providerSession = threadId;
       attempt.modelRan = text(start.model) ?? route.model;
       attempt.effortRan = text(start.reasoningEffort) ?? route.effort ?? undefined;
-      const reportTool = toolEvents(emit);
+      const reportTool = server.reportTools(emit);
       const messages = new Map<unknown, string>();
       let turnId: string | undefined;
       let finished: (value: Failure | undefined) => void = () => {};

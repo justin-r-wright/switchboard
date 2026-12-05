@@ -3541,6 +3541,10 @@ test('Connect apps handles probe, capacity, platform, reach and sign-in errors',
     narrow: true, browserOpen: () => opened++,
     signInsFetch: async path => {
       if (path.endsWith('/sign-in')) return Response.json({ error: 'unsafe_environment', variable }, { status: 400 });
+      if (path.endsWith('/sign-out')) {
+        server.scope = 'renewed_scope';
+        return Response.json({ error: 'sign_out_conflict', status: 'signed-in', revoked: false }, { status: 409 });
+      }
       reads++;
       if (!view) await new Promise(resolve => { pending = resolve; });
       return failLoad ? Response.json({ error: 'PRIVATE_UPSTREAM_TEXT' }, { status: 500 }) : Response.json(view);
@@ -3592,6 +3596,14 @@ test('Connect apps handles probe, capacity, platform, reach and sign-in errors',
   assert.ok(segments.includes('drive.readonly'));
   button('Cancel').dispatch('click');
   assert.equal(ui.document.activeElement, button('Sign out'));
+
+  const beforeConflict = reads;
+  button('Sign out').dispatch('click');
+  button('Sign out', findNodes(panel, node => hasClass(node, 'reach'))[0]).dispatch('click');
+  await ui.flush();
+  assert.match(nodeText(panel), /A sign-in just finished\. Try signing out again\./);
+  assert.match(nodeText(panel), /Signed in.*renewed_scope/);
+  assert.equal(reads, beforeConflict + 1);
 
   view = { supported: false, probing: false, full: false, servers: [server] };
   await ui.evaluate('signIns.load(true)');
