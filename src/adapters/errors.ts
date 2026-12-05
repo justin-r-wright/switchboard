@@ -34,7 +34,8 @@ export function claudeFailure(event: Record<string, unknown>, message: string, m
   const error = text(event.error) ?? text(object(event.error).type) ?? text(event.code);
   const status = event.api_error_status ?? event.status ?? object(event.error).status;
   const explicitOther = ['authentication_failed', 'authentication_error', 'billing_error', 'invalid_request', 'invalid_request_error', 'model_not_found'];
-  if (error && explicitOther.includes(error) || status === 401 || status === 403) return failed(error ?? `Claude HTTP ${status}`);
+  if (error && explicitOther.includes(error)) return failed(error);
+  if (status === 401 || status === 403) return failed(`Claude HTTP ${status}`);
   if (error && ['usage_limit_reached', 'model_requires_usage_credits', 'credits_required'].includes(error)) {
     return cap(error, undefined, error === 'usage_limit_reached' ? '*' : model);
   }

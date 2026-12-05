@@ -392,6 +392,25 @@ if (provider === 'claude') {
       }
       if (message.type !== 'user') continue;
       trace('user');
+      const chatResponse = versionFile('chat-response', undefined);
+      if (chatResponse !== undefined) {
+        const session_id = 'fixture-chat-session';
+        if (existsSync(join(account, 'chat-wait'))) {
+          process.once('SIGTERM', () => {
+            writeFileSync(join(account, 'chat-stopped'), 'SIGTERM');
+            process.exit();
+          });
+        }
+        appendFileSync(join(account, 'chat-turns.jsonl'), JSON.stringify({
+          args, prompt: message.message.content, cwd: process.cwd(), cwdMode: statSync('.').mode & 0o777,
+          entries: readdirSync('.'),
+        }) + '\n');
+        if (existsSync(join(account, 'chat-wait'))) await waitForRelease(join(account, 'chat-release'));
+        send({ type: 'system', subtype: 'init', session_id, apiKeySource: 'none', model, tools: [] });
+        send({ type: 'assistant', session_id, message: { model, content: [{ type: 'text', text: chatResponse }] } });
+        send({ type: 'result', is_error: false, subtype: 'success', result: chatResponse, session_id });
+        continue;
+      }
       if (recovery) writeFileSync(join(account, 'usage-sent-a-turn'), '');
       if (mode === 'policy-clean') {
         const instructions = readFileSync('CLAUDE.md', 'utf8');

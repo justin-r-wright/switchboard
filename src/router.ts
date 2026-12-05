@@ -41,12 +41,17 @@ export function blockedReason(account: Account, caps = activeCaps()) {
 export function routeRestriction(
   selected: Pick<Class, 'requires'>, account: Account, route: Route, caps: Cap[],
   detection?: CapabilityDetection,
+  { noTools }: { noTools?: boolean } = {},
 ) {
   const blocked = blockedReason(account, caps);
   if (blocked) return { state: 'blocked' as const, reason: blocked.reason, cap: blocked };
   const capped = caps.find(cap => cap.account === account.id &&
     (cap.scope === '*' || cap.scope === capScope(account, route)));
   if (capped) return { state: 'capped' as const, reason: capped.reason, cap: capped };
+  if (noTools && account.provider !== 'claude') {
+    const capability = 'tool-free run';
+    return { state: 'skipped' as const, reason: `missing capability: ${capability}`, capability, missingCapabilities: [capability] };
+  }
   if (selected.requires?.length) {
     const effective = effectiveCapabilities(account, detection ?? detectCapabilities(account));
     const missingCapabilities = [...new Set(selected.requires)].filter(capability => !effective.has(capability));
@@ -75,7 +80,7 @@ async function preflightRoute(account: Account, route: Route, job: Job): Promise
 // A stored agy pool cap can outlive the provider's quota (JRWP-411). Check the live meter before skipping it.
 async function recheckPoolCap(config: Config, account: Account, route: Route, job: Job,
   restriction: ReturnType<typeof routeRestriction>): Promise<Preflight | undefined> {
-  if (restriction?.state !== 'capped' || account.provider !== 'agy') return;
+  if (job.noTools || restriction?.state !== 'capped' || account.provider !== 'agy') return;
   const live = await preflightRoute(account, route, job);
   if (!account.bin) return live;
   if (!live.ok) {
@@ -123,6 +128,11 @@ function prepareDefaultToolCwd(dir: string, workspace: string) {
 }
 
 export async function runClass(className: string, job: Job, hooks: Hooks = {}): Promise<RunResult> {
+  if (job.noTools) {
+    job = { ...job, mcpServers: undefined, hostMcpServers: undefined, classMcpServers: undefined,
+      classReplaced: undefined, originalMcpServers: undefined, hostMcpSkipped: undefined,
+      requiredHostTools: undefined, claudeArgs: undefined, claudeInput: undefined, resume: undefined };
+  }
   const run = job.runId ?? `r_${randomUUID()}`;
   const log: RunLog = {
     run, class: className, platform: job.platform, started: new Date().toISOString(), ended: '',
@@ -131,7 +141,7 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
   const checkpoint = startCheckpoint(log, job.cwd);
   const sessions = trackSessions();
   let redactValue = mcpRedactor(job.mcpServers);
-  const timeline = openTimeline(run, job.prompt, sessions, value => redactValue(value));
+  const timeline = openTimeline(run, job.prompt, sessions, value => redactValue(value), { omitContent: job.omitContent });
   timeline.record({ type: 'run_start', v: 2, run, class: className, platform: job.platform, origin: job.origin });
   let message = 'Switchboard run failed unexpectedly';
   const active = markRunActive(log);
@@ -143,7 +153,7 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
       return { log, message };
     }
     let routedJob = { ...job, runId: run };
-    const tools = selected.tools?.length ? resolveClassTools(config, selected) : [];
+    const tools = !job.noTools && selected.tools?.length ? resolveClassTools(config, selected) : [];
     if (tools.length || job.mcpServers?.length || job.hostMcpSkipped?.length) {
       const status = new Map((tools.length ? readMcpAuthIndex().servers : []).map(row => [row.resource, row.status]));
       const merged = mergeRunTools(job.mcpServers, job.hostMcpSkipped, tools, url => status.get(url));
@@ -168,10 +178,10 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
   } finally {
     log.outdatedBy ??= outdatedGatewayBuild();
     log.ended = new Date().toISOString();
-    if (log.attempts.some(attempt => attempt.provider === 'agy')) {
+    if (!job.omitContent && log.attempts.some(attempt => attempt.provider === 'agy')) {
       try { publishProviderLog(run, job.prompt, sessions); } catch { /* diagnostic logs never affect the run */ }
     }
-    timeline.record({ type: 'run_end', outcome: log.outcome, result: message });
+    timeline.record({ type: 'run_end', outcome: log.outcome, result: job.omitContent ? undefined : message });
     timeline.close();
     try {
       const hashSessionEchoes = (value: string) => sessions.hash(
@@ -183,8 +193,8 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
         claudeUsageDiagnostic: attempt.claudeUsageDiagnostic === undefined ? undefined
           : hashSessionEchoes(sanitize(attempt.claudeUsageDiagnostic, job.prompt)),
         apiKeySource: attempt.apiKeySource === undefined ? undefined : hashSessionEchoes(attempt.apiKeySource),
-        handoffText: attempt.handoffText === undefined ? undefined : hashSessionEchoes(attempt.handoffText),
-        uncertainActions: attempt.uncertainActions?.map(hashSessionEchoes),
+        handoffText: job.omitContent || attempt.handoffText === undefined ? undefined : hashSessionEchoes(attempt.handoffText),
+        uncertainActions: job.omitContent ? undefined : attempt.uncertainActions?.map(hashSessionEchoes),
       })) });
       retireCheckpoint(checkpoint);
     } finally {
@@ -205,7 +215,7 @@ async function waitForUpdate(provider: Account['provider'], signal?: AbortSignal
 async function routeClass(config: Config, selected: Class, job: Job, log: RunLog, hooks: Hooks,
   timeline: ReturnType<typeof openTimeline>, observeSession: (id: string) => void, active: ActiveRun,
   checkpoint: ReturnType<typeof startCheckpoint>, redactValue: (value: string) => string) {
-  const requiredHostTools = selected.requiredHostTools ?? job.requiredHostTools;
+  const requiredHostTools = job.noTools ? undefined : selected.requiredHostTools ?? job.requiredHostTools;
   const required = (name: string) => isRequiredTool(requiredHostTools, name);
   const missingClassSignIn = log.tools?.withheld?.find(tool => tool.cause === 'sign-in required' && required(tool.name));
   if (missingClassSignIn) {
@@ -215,9 +225,11 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     return { message: key ? keySignInAgain(missingClassSignIn.name)
       : `${missingClassSignIn.name} needs you to sign in in Switchboard → Connect apps` };
   }
-  const initialAuth = await recordMcpServers(job.hostMcpServers ?? job.mcpServers ?? [], job.platform);
-  const missingSignIn = applyMcpSignIns(job.mcpServers ?? [], initialAuth, requiredHostTools).withheld.find(tool => tool.required);
-  if (missingSignIn) return { message: signInAgain(missingSignIn.name, missingSignIn.auth) };
+  if (!job.noTools) {
+    const initialAuth = await recordMcpServers(job.hostMcpServers ?? job.mcpServers ?? [], job.platform);
+    const missingSignIn = applyMcpSignIns(job.mcpServers ?? [], initialAuth, requiredHostTools).withheld.find(tool => tool.required);
+    if (missingSignIn) return { message: signInAgain(missingSignIn.name, missingSignIn.auth) };
+  }
   const configuredAccounts = new Map(config.accounts.map(account => [account.id, absoluteAccount(account)]));
   const accounts = new Map([...configuredAccounts].map(([id, account]) =>
     [id, { ...account, bin: resolveExecutable(account.bin ?? defaultBins[account.provider], job.cwd), checkout: job.cwd }]));
@@ -254,7 +266,8 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     let probe: Preflight | undefined;
     if (group && autoGroups.has(group) && slot !== routes[i - 1]?.slot &&
         !mcpUnsupported(accounts.get(routes[i].account)!, job) &&
-        !(requiredClassTools && accounts.get(routes[i].account)!.provider === 'agy')) {
+        !(requiredClassTools && accounts.get(routes[i].account)!.provider === 'agy') &&
+        (!job.noTools || accounts.get(routes[i].account)!.provider === 'claude')) {
       // Auto groups probe all members before choosing a route. Members share a provider.
       const first = accounts.get(routes[i].account)!;
       markAttempt(active, first);
@@ -265,7 +278,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       const caps = activeCaps();
       const candidates = routes.slice(i, end).map(route => {
         const account = accounts.get(route.account)!;
-        const restriction = routeRestriction(selected, account, route, caps);
+        const restriction = routeRestriction(selected, account, route, caps, undefined, { noTools: job.noTools });
         return { route, account, restriction };
       });
       const missing = candidates.find(({ account, restriction }) => !account.bin &&
@@ -297,7 +310,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     }
     const route = routes[i];
     const account = accounts.get(route.account)!;
-    const oauth = account.provider === 'codex' || account.provider === 'opencode-go'
+    const oauth = !job.noTools && (account.provider === 'codex' || account.provider === 'opencode-go')
       ? applyMcpSignIns(job.mcpServers ?? [], readMcpAuthIndex(), requiredHostTools) : undefined;
     const requiredSignIn = oauth?.withheld.find(tool => tool.required);
     if (requiredSignIn) return unfinished(signInAgain(requiredSignIn.name, requiredSignIn.auth));
@@ -358,16 +371,16 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       finish();
       continue;
     }
-    await waitForUpdate(account.provider, job.signal);
+    if (!job.noTools || account.provider === 'claude') await waitForUpdate(account.provider, job.signal);
     if (job.signal?.aborted) {
       attempt.reason = 'Switchboard run aborted';
       finish();
       return unfinished(attempt.reason);
     }
-    let restriction = routeRestriction(selected, account, route, activeCaps());
+    let restriction = routeRestriction(selected, account, route, activeCaps(), undefined, { noTools: job.noTools });
     if (!probe && restriction?.state === 'capped') {
       probe = await recheckPoolCap(config, account, route, job, restriction);
-      restriction = routeRestriction(selected, account, route, activeCaps());
+      restriction = routeRestriction(selected, account, route, activeCaps(), undefined, { noTools: job.noTools });
     }
     if (restriction && !(probe?.ok === false && !account.bin)) {
       attempt.reason = restriction.reason;

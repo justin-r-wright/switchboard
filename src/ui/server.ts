@@ -17,6 +17,7 @@ import { unsafeNetworkEnv } from '../mcp-network.js';
 import { SecretStoreError } from '../secret-store.js';
 import { applyToolAdd, checkToolAdd, chooseToolAdd, dismissToolAdd, listToolAdds, prepareToolAdd, setSavedToolKey,
   setToolAddKey, sweepStagedCredentials, ToolAddError } from '../tool-adds.js';
+import { toolChat } from '../tool-chat.js';
 import { readClaudePreflights, withConfigWrite } from '../state.js';
 import { hasProviderLog, readProviderLog, readTimeline, runIdPattern } from '../timeline.js';
 import type { UsageFailure } from '../types.js';
@@ -400,6 +401,27 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
         const { input, name, targets, note } = await body(request);
         if (typeof input !== 'string') throw new ToolAddError(400, 'invalid_input');
         return json(response, 200, await prepareToolAdd(input, { origin: 'ui', name, targets, note }, mcpAuth));
+      }
+      case 'POST /api/tool-chat': {
+        const controller = new AbortController();
+        const requestClosed = () => { if (!request.complete) controller.abort(); };
+        const responseClosed = () => { if (!response.writableFinished) controller.abort(); };
+        request.once('close', requestClosed);
+        // IncomingMessage also closes after a complete upload. A later client disconnect closes the response.
+        response.once('close', responseClosed);
+        try {
+          const { message, class: className } = await body(request, 16 * 1024);
+          if (typeof message !== 'string' || message.length > 2000) {
+            throw new HttpError(400, 'Expected a message of at most 2000 characters.');
+          }
+          if (className !== undefined && typeof className !== 'string') throw new HttpError(400, 'Expected a class name.');
+          const result = await toolChat(message, className, mcpAuth, controller.signal);
+          if (!controller.signal.aborted && !response.destroyed) return json(response, 200, result);
+          return;
+        } finally {
+          request.off('close', requestClosed);
+          response.off('close', responseClosed);
+        }
       }
       case 'POST /api/mcp-auth/key':
         return json(response, 200, await setSavedToolKey(await body(request), mcpAuth));

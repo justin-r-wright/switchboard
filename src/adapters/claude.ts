@@ -239,6 +239,12 @@ export function claudeTurnArgs(route: Route, policy: ClaudeLaunch, session?: str
   return args;
 }
 
+export function claudeNoToolsTurnArgs(route: Route, policy: ClaudeLaunch): string[] {
+  const args = [...claudeProbeArgs(policy), '--model', route.model];
+  if (route.effort) args.push('--effort', route.effort);
+  return args;
+}
+
 function input(job: Job) {
   const original = object(job.claudeInput?.message);
   let content: unknown = job.prompt;
@@ -267,7 +273,8 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
   let sent = false;
   try {
     return await binding.policy.use(job.signal, async policy => {
-      const process = launch(policy.account, claudeTurnArgs(route, policy, resumeId(job, account)), {
+      const args = job.noTools ? claudeNoToolsTurnArgs(route, policy) : claudeTurnArgs(route, policy, resumeId(job, account));
+      const process = launch(policy.account, args, {
         cwd: policy.cwd, env: policy.env, signal: job.signal,
       });
       const lines = process.lines[Symbol.asyncIterator]();
