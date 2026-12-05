@@ -1,6 +1,6 @@
 import { object } from '../config.js';
 import type { Account, Failure, Job, Model, NormEvent, Preflight, Route, ToolEvent, ToolResult } from '../types.js';
-import { ProviderError } from './process.js';
+import { ProviderError, type Process } from './process.js';
 
 export function text(value: unknown): string | undefined {
   return typeof value === 'string' && value.length ? value : undefined;
@@ -15,9 +15,13 @@ export function records(value: unknown): Record<string, unknown>[] {
 }
 
 // A terminal snapshot may be the first update, and providers can repeat it.
-export function toolEvents(emit: (event: NormEvent) => void) {
+export function toolEvents(emit: (event: NormEvent) => void, watchdog: Pick<Process, 'toolStarted' | 'toolFinished'>) {
   const calls = new Map<string, 'started' | 'finished'>();
-  return (id: string | undefined, tool: () => ToolEvent, result?: Omit<ToolResult, 'id'>) => {
+  return (id: string | undefined, tool: () => ToolEvent, result?: Omit<ToolResult, 'id'>, active = true) => {
+    if (id && calls.get(id) !== 'finished') {
+      if (result) watchdog.toolFinished(id);
+      else if (active) watchdog.toolStarted(id);
+    }
     if (!id || !calls.has(id)) {
       emit({ type: 'tool', tool: { ...tool(), id } });
       if (id) calls.set(id, 'started');
