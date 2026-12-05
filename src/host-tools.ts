@@ -1,5 +1,9 @@
 import type { RunLog } from './state.js';
 
+export function isRequiredTool(required: readonly string[] | undefined, name: string): boolean {
+  return required?.includes('*') === true || required?.includes(name) === true;
+}
+
 export type HostToolStatus = {
   name: string;
   host?: string;

@@ -5760,7 +5760,7 @@ function hostUnavailableTools(host) {
   const reconnect = host.id === 'openbot' ? 'OpenBot → Marketplace → Apps' : host.id === 'orca-chat' ? 'Orca' : host.name;
   return el('section', { class: 'host-section host-tools', 'aria-labelledby': 'host-tools-title' },
     el('h3', { id: 'host-tools-title' }, 'Unavailable tools', el('span', { class: 'help', 'aria-hidden': 'true',
-      title: `${host.name}'s MCP servers that didn't start in its latest Codex runs. Each one clears after a later run starts it.`,
+      title: `${host.name}'s MCP servers that didn't start in recent runs. Each one clears after a later run starts it.`,
     }, '?')),
     el('div', { class: 'htools' },
       el('ul', { role: 'list' }, rows.map(({ tool, time }) =>
@@ -5771,7 +5771,7 @@ function hostUnavailableTools(host) {
           Number.isFinite(time) && el('time', { datetime: tool.lastFailed, title: `Last failed ${nowLabel(tool.lastFailed, true)}` },
             el('span', { class: 'sr-only' }, 'Last failed '), ageLabel(time)),
           el('span', { class: 'why' }, el('span', { class: 'cause' }, tool.cause), ' · ',
-            tool.required ? el('span', { class: 'stop' }, 'Codex could not start the turn') : 'Codex continued without it'),
+            tool.required ? el('span', { class: 'stop' }, 'The route could not start the turn') : 'The route continued without it'),
           runs.some(run => run.run === tool.run) && button('Open run →', () => openHostToolRun(tool.run), {
             class: 'lnk', 'aria-label': `Open the run where ${tool.name} failed`,
           })))),

@@ -17,10 +17,19 @@ export function missingExecutableReason(account: Pick<Account, 'provider' | 'id'
   return `cannot start ${account.provider} CLI: no trusted executable found. Install it outside the workspace or set an absolute "bin" for account ${account.id}.`;
 }
 
-export function environment(account: Account): NodeJS.ProcessEnv {
+export function gitLookupEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
+  for (const key of ['HOME', 'USER', 'PATH', 'LANG', 'TMPDIR']) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
+
+export function environment(account: Account): NodeJS.ProcessEnv {
+  const env = gitLookupEnv();
   for (const [key, value] of Object.entries(process.env)) {
-    if (['HOME', 'USER', 'PATH', 'LANG', 'TMPDIR'].includes(key) || key.startsWith('MULTICA_')) env[key] = value;
+    if (key.startsWith('MULTICA_')) env[key] = value;
   }
   env.USER ||= userInfo().username;
   switch (account.provider) {

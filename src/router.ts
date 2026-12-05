@@ -101,7 +101,7 @@ function routeLine(attempt: RouteLog): string {
 
 function mcpUnsupported(account: Account, job: Job) {
   // agy loads MCP from the account's persistent mcp_config.json.
-  return Boolean(job.mcpServers?.length) && account.provider === 'agy';
+  return job.platform === 'acp' && Boolean(job.mcpServers?.length) && account.provider === 'agy';
 }
 
 export async function runClass(className: string, job: Job, hooks: Hooks = {}): Promise<RunResult> {
@@ -248,6 +248,15 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     const resume = resumeId(job, account);
     if (resume) observeSession(resume);
     const attempt: RouteLog = { provider: account.provider, account: account.id, model: route.model, effort: route.effort, outcome: 'skipped', reason: '' };
+    if (account.provider !== 'claude') {
+      const skipped = [...job.hostMcpSkipped ?? []];
+      if (account.provider === 'agy' && job.platform === 'multica') {
+        skipped.push(...job.mcpServers?.map(server => server.name) ?? []);
+      }
+      if (skipped.length) {
+        attempt.hostTools = { forwarded: [], unavailable: skipped.map(name => ({ name, cause: 'unsupported by this provider' })) };
+      }
+    }
     const index = log.attempts.length;
     const prior = log.attempts.at(-1);
     if (prior) timeline.record({ type: 'failover', attempt: index, from: prior.account, to: account.id,
@@ -425,7 +434,10 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       claudeRefusalKind: failure?.claudeRefusalKind,
       claudeSettingsRefusal: failure?.claudeSettingsRefusal,
       claudeUsageDiagnostic: failure?.claudeUsageDiagnostic,
-      hostTools: result.hostTools,
+      hostTools: result.hostTools && attempt.hostTools ? {
+        forwarded: result.hostTools.forwarded,
+        unavailable: [...result.hostTools.unavailable ?? [], ...attempt.hostTools.unavailable ?? []],
+      } : result.hostTools ?? attempt.hostTools,
       sideEffects: actions.length ? 'uncertain' : local ? 'local' : 'none',
       uncertainActions: actions.length ? actions : undefined,
     });

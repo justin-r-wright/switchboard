@@ -28,7 +28,7 @@ export function fakeOpenCodeV2(args, mode) {
   let checked = false;
   const mcpNames = [];
   let mcpListed = 0;
-  const captureMcp = ['go-v2-mcp-capture', 'go-v2-mcp-failed', 'go-v2-mcp-disconnect'].includes(mode);
+  const captureMcp = mode.startsWith('go-v2-mcp-');
   const event = (type, data = {}, created = 100) =>
     stream.write(`event: ${type}\ndata: ${JSON.stringify({ type, data, created })}\n\n`);
   const server = createServer(async (req, res) => {
@@ -53,8 +53,8 @@ export function fakeOpenCodeV2(args, mode) {
       const status = mcpListed++ === 0 ? 'pending' : 'connected';
       return send(mcpNames.map(name => ({
         name,
-        status: mode === 'go-v2-mcp-failed' && name === 'sentry' && status === 'connected'
-          ? { status: 'failed', error: 'fixture-private-startup-error' }
+        status: name === 'sentry' && status === 'connected' && ['go-v2-mcp-failed', 'go-v2-mcp-auth'].includes(mode)
+          ? { status: mode.endsWith('-auth') ? 'needs_client_registration' : 'failed', error: 'fixture-private-startup-error' }
           : { status },
       })));
     }
@@ -74,7 +74,6 @@ export function fakeOpenCodeV2(args, mode) {
     }
     if (req.url === '/api/session' && req.method === 'POST') {
       if (captureMcp) {
-        assert.notEqual(mode, 'go-v2-mcp-failed', 'MCP setup failed before session creation');
         assert.equal(mcpListed, 2);
       }
       assert.deepEqual(await read(), { model });
@@ -94,7 +93,9 @@ export function fakeOpenCodeV2(args, mode) {
       assert.ok(selected && stream);
       const { text } = await read();
       const resumed = text === 'resume here';
-      assert.ok(resumed || text === 'start here');
+      const multicaPrompt = captureMcp && text.startsWith('Your operating instructions are in ./CLAUDE.md ') &&
+        text.endsWith('\n\nstart here');
+      assert.ok(resumed || text === 'start here' || multicaPrompt);
       current = resumed ? 'resumed answer' : 'fresh answer';
       writeFileSync(location, '');
       send({ id: 'msg_current' });

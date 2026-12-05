@@ -5,9 +5,10 @@ import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { object, goModel } from '../config.js';
+import { isRequiredTool } from '../host-tools.js';
 import { stdioCommand, type McpServer } from '../mcp.js';
 import { readPrivate } from '../storage.js';
-import type { Account, Adapter, Attempt, Failure, Job, Model, NormEvent, Preflight, Route, TokenCounts, Window } from '../types.js';
+import type { Account, Adapter, Attempt, Failure, HostToolCause, HostTools, Job, Model, NormEvent, Preflight, Route, TokenCounts, Window } from '../types.js';
 import { counts, sessionHash, totalCounts } from '../usage.js';
 import { cap, goFailure, outage } from './errors.js';
 import { collect, launch, probeMs, processFailure, ProviderError, requireSuccess } from './process.js';
@@ -301,30 +302,55 @@ function v2Failure(value: unknown) {
   });
 }
 
+async function prepareHostTools(major: GoMajor, job: Job, emit: (event: NormEvent) => void,
+  server: ReturnType<typeof startGoServer>, attempt: Attempt) {
+  const hosts = job.mcpServers;
+  if (!hosts?.length) return;
+  const { process, request } = server;
+  const hostTools: HostTools = { forwarded: hosts.map(host => host.name) };
+  attempt.hostTools = hostTools;
+  if (major === 2) {
+    for (const host of hosts) {
+      const response = await request(`/experimental/mcp/${encodeURIComponent(host.name)}`, 'PUT', { config: goMcpConfig(host, 2) });
+      await response.body?.cancel();
+    }
+  }
+
+  // OpenCode v1 reports a name-keyed map. V2 reports rows and can list a pending handshake.
+  const deadline = Date.now() + probeMs;
+  let pending = hostTools.forwarded;
+  do {
+    const payload = object(await (await request('/mcp')).json());
+    const statuses = major === 1 ? new Map(Object.entries(payload))
+      : new Map(records(payload.data).map(server => [server.name, server.status]));
+    const next: string[] = [];
+    for (const name of pending) {
+      const status = object(statuses.get(name)).status;
+      if (status === 'connected') continue;
+      if (status === 'pending' && Date.now() < deadline) {
+        next.push(name);
+        continue;
+      }
+      const cause: HostToolCause = status === 'needs_auth' || status === 'needs_client_registration'
+        ? 'sign-in required' : 'failed to start';
+      const required = isRequiredTool(job.requiredHostTools, name);
+      (hostTools.unavailable ??= []).push({ name, cause, ...(required ? { required: true } : {}) });
+      emit({ type: 'host_tool_unavailable', name, cause, required });
+    }
+    const failure = hostTools.unavailable?.find(tool => tool.required);
+    if (failure) {
+      // No prompt has been sent, so the router can try the next route.
+      throw new ProviderError(outage(`OpenCode Go could not connect host MCP server "${failure.name}" (${failure.cause})`));
+    }
+    pending = next;
+    if (pending.length) await delay(100, undefined, { signal: process.signal });
+  } while (pending.length);
+}
+
 async function runV2(account: Account, route: Route, job: Job, emit: (event: NormEvent) => void,
   observeSession: ((id: string) => void) | undefined, server: ReturnType<typeof startGoServer>,
   attempt: Attempt, steps: Map<string, TokenCounts>, exportedSteps: Set<string>) {
   const { process, request } = server;
-  if (job.mcpServers?.length) {
-    for (const host of job.mcpServers) {
-      await request(`/experimental/mcp/${encodeURIComponent(host.name)}`, 'PUT', { config: goMcpConfig(host, 2) });
-    }
-    // Registration can return while the MCP handshake is still pending.
-    const deadline = Date.now() + probeMs;
-    for (;;) {
-      const configured = records(object(await (await request('/mcp')).json()).data);
-      const statuses = new Map(configured.map(server => [server.name, object(server.status).status]));
-      const expected = job.mcpServers.map(({ name }) => ({ name, status: statuses.get(name) }));
-      if (expected.every(({ status }) => status === 'connected')) break;
-      const unavailable = expected.find(({ status }) => status !== 'pending' && status !== 'connected');
-      if (unavailable) {
-        const status = unavailable.status === 'failed' ? 'failed' : 'unavailable';
-        throw new ProviderError(outage(`OpenCode Go could not connect host MCP server "${unavailable.name}" (${status})`));
-      }
-      if (Date.now() >= deadline) throw new ProviderError(outage('OpenCode Go host MCP setup timed out'));
-      await delay(100, undefined, { signal: process.signal });
-    }
-  }
   const model = { providerID: 'opencode-go', id: route.model.split('/')[1], variant: route.effort ?? undefined };
   const resume = resumeId(job, account);
   const created = resume ? await request(`/session/${encodeURIComponent(resume)}`)
@@ -612,6 +638,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
     }
   }
   try {
+    await prepareHostTools(major, job, emit, server, attempt);
     if (major === 2) await runV2(account, route, job, emit, observeSession, server, attempt, steps, exportedSteps);
     else await runV1();
   } catch (error) {

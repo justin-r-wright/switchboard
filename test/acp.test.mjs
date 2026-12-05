@@ -510,11 +510,11 @@ for (const major of [1, 2]) {
   });
 }
 
-function spawnResearchAcp(t, mode) {
+function spawnResearchAcp(t, mode, requiredHostTools) {
   const env = setupEnv(t, [
     { ...account('go', 'opencode-go', mode), overageOffConfirmed: true },
     account('codex', 'codex'),
-  ], [{ name: 'research', routes: [
+  ], [{ name: 'research', requiredHostTools, routes: [
     { account: 'go', model: 'opencode-go/deepseek-v4.1-flash', effort: 'max' },
     { account: 'codex', model: 'gpt-6.2-sol', effort: 'xhigh' },
   ] }]);
@@ -522,15 +522,15 @@ function spawnResearchAcp(t, mode) {
   return { env, acp: spawnAcp(env, 'research', {}, ['--import', goUsageStub]) };
 }
 
-test('acp: research falls back from OpenCode Go to Codex when a host MCP server fails to start', async t => {
-  const { env, acp } = spawnResearchAcp(t, 'go-v2-mcp-failed');
+test('acp: research falls back from OpenCode Go to Codex when a required host MCP server fails to start', async t => {
+  const { env, acp } = spawnResearchAcp(t, 'go-v2-mcp-failed', ['sentry']);
   const session = await acp.request('session/new', { cwd: env.cwd, mcpServers: [hostMcp[0], { ...hostMcp[1], name: 'sentry' }] });
   const response = await sendPrompt(acp, session.result.sessionId, 'start here');
   assert.equal(response.result?.stopReason, 'end_turn', JSON.stringify(response.error));
   assert.ok(messageChunks(acp).includes('ok'));
 
   const run = readRuns(1)[0];
-  const reason = 'OpenCode Go could not connect host MCP server "sentry" (failed)';
+  const reason = 'OpenCode Go could not connect host MCP server "sentry" (failed to start)';
   assert.equal(run.outcome, 'ok');
   assert.deepEqual(run.attempts.map(attempt => [attempt.provider, attempt.outcome, attempt.reason, attempt.sideEffects]), [
     ['opencode-go', 'outage', reason, 'none'],

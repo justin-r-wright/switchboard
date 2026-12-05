@@ -202,14 +202,25 @@ export function redactEnvSecrets(value: string, marker = redacted): string {
 
 export function mcpRedactor(servers: readonly McpServer[] = []): (value: string) => string {
   const literals = new Set<string>();
+  function collect(secret: string) {
+    if (!secret) return;
+    literals.add(secret);
+    literals.add(JSON.stringify(secret).slice(1, -1));
+  }
   for (const server of servers) {
     const values = server.type === 'http' ? server.headers : server.env;
     for (const value of Object.values(values)) {
+      collect(value);
       const authToken = /^(?:Bearer|Basic)\s+(\S+)$/i.exec(value)?.[1];
-      for (const secret of [value, authToken]) {
-        if (!secret || secret.length < minimumSecretLength) continue;
-        literals.add(secret);
-        literals.add(JSON.stringify(secret).slice(1, -1));
+      if (authToken) collect(authToken);
+    }
+    if (server.type === 'http') {
+      collect(server.url);
+    } else {
+      for (const arg of server.args) {
+        if (arg.length >= minimumSecretLength && !/^--?[A-Za-z][\w-]*$/.test(arg)) collect(arg);
+        const value = /^--[\w-]+=([\s\S]*)$/.exec(arg)?.[1];
+        if (value && value.length >= minimumSecretLength) collect(value);
       }
     }
   }
