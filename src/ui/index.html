@@ -898,6 +898,7 @@ details.undo[open] summary{margin-bottom:var(--s3)}
 .srv>.mk{grid-area:mk;justify-self:center;margin-top:4px}
 .srv .t{grid-area:title;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);min-height:22px;min-width:0}
 .srv .t b{min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.srv.unsupported .t b{color:var(--muted)}
 .srv .meta{grid-area:meta;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);font-size:var(--fs-1);color:var(--muted);min-width:0}
 .srv .mcp-issuer{min-width:0;overflow-wrap:anywhere}
 .srv .act{grid-area:act;align-self:center;display:flex;gap:var(--s2)}
@@ -908,7 +909,7 @@ details.undo[open] summary{margin-bottom:var(--s3)}
 .srv:hover{background:var(--surface-2)}
 .srv.open{background:color-mix(in srgb,var(--accent) 4%,var(--surface));box-shadow:inset 3px 0 0 var(--accent)}
 .mk.mcp-ring{background:transparent;box-shadow:inset 0 0 0 1.5px var(--warn)}
-.meta .scopes{display:inline-flex;flex-wrap:wrap;gap:var(--s1)}
+.srv .meta .scopes{display:inline-flex;flex-wrap:wrap;gap:var(--s1);margin-top:0}
 .scope{display:inline-flex;align-items:center;min-width:0;min-height:20px;max-width:100%;padding:0 6px;border-radius:var(--r1);font:500 var(--fs-1) var(--font-mono);background:var(--accent-soft);color:var(--accent)}
 
 /* signed-in "Used by" one-line strip: apps split by ·, class/set chips grouped after Classes */
@@ -918,6 +919,7 @@ details.undo[open] summary{margin-bottom:var(--s3)}
 .uses .plug::after{content:"";position:absolute;right:0;top:0;width:10px;height:10px;box-sizing:border-box;border-radius:50%;border:2px solid var(--accent);background:var(--surface)}
 .uses .app{font-weight:600;color:var(--fg)}
 .uses .grp{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--s1)}
+.mcp-set-label{font-family:var(--font-sans);font-size:var(--fs-1);font-weight:500;color:var(--muted)}
 
 /* The reach diagram follows its container so the full URLs fit alongside the navigation. */
 .reach{container:reach/inline-size;display:grid;gap:var(--s4);min-width:0;padding:var(--s4);border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));border-radius:var(--r2);background:var(--surface);box-shadow:var(--shadow-1);animation:mcp-open calc(var(--dur) * 1.5) var(--ease)}
@@ -993,7 +995,7 @@ details.undo[open] summary{margin-bottom:var(--s3)}
 .mcp-detail .help{color:var(--muted)}
 .mcp-detail .skeleton{margin:0}
 .mcp-detail .srv .act:empty{display:none}
-.mcp-detail button.chip{cursor:pointer}
+.mcp-detail button.chip{border:0;font:inherit;cursor:pointer}
 .mcp-detail .uses .grp{min-width:0}
 .mcp-detail .mcp-more{flex-basis:100%;overflow-wrap:anywhere}
 .mcp-detail .mcp-note:not(.warn,.risk){background:var(--surface-2);color:var(--fg)}
@@ -1003,7 +1005,9 @@ details.undo[open] summary{margin-bottom:var(--s3)}
 .mcp-wait .bar::-webkit-progress-value{background:var(--accent)}
 .mcp-wait .bar::-moz-progress-bar{background:var(--accent)}
 @media (max-width:640px){
-  .mcp-detail :is(.btn,.back,button.chip){min-height:44px;height:auto}
+  .mcp-detail :is(.btn,.back){min-height:44px;height:auto}
+  .mcp-detail button.chip{position:relative}
+  .mcp-detail button.chip::before{content:"";display:block;position:absolute;inset:50% auto auto 50%;width:100%;min-width:44px;height:44px;background:transparent;transform:translate(-50%,-50%)}
   .mcp-detail .ib{width:44px;height:44px}
   .mcp-detail .help{position:relative}
   .mcp-detail .help::before{content:"";position:absolute;inset:-15px}
@@ -1011,8 +1015,8 @@ details.undo[open] summary{margin-bottom:var(--s3)}
   .srv{grid-template-columns:22px minmax(0,1fr);grid-template-areas:"mk title" ". meta" ". x" ". act"}
   .srv.open{grid-template-areas:"mk title" ". meta" "x x"}
   .srv .act{margin-top:var(--s2)}
-  .srv .meta .scopes{flex-basis:100%}
-  .srv .meta .mcp-dot.pre{display:none}
+  .srv .meta :is(.scopes,.mcp-issuer){flex-basis:100%}
+  .srv .meta :is(.mcp-dot.pre,.mcp-dot.iss){display:none}
   .reach{padding:var(--s3)}
   .reach .acts{flex-wrap:nowrap}
   .reach .acts .btn{justify-content:center;text-align:center}
@@ -6347,7 +6351,9 @@ const signIns = (() => {
   }
 
   function useChips(items) {
-    return items.map(({ name, set }) => chip(set ? 'SET ' + name : name, 'tag mono'));
+    return items.map(({ name, set }) => set
+      ? chip([el('span', { class: 'mcp-set-label' }, 'SET'), ' ', name], 'tag mono', 'Set ' + name)
+      : chip(name, 'tag mono'));
   }
 
   function usesStrip(server) {
@@ -6453,12 +6459,12 @@ const signIns = (() => {
         'Signed in ' + nowLabel(server.signedInAt, true),
         server.refreshedAt && 'refreshed ' + nowLabel(server.refreshedAt, true),
       ].filter(Boolean).join(' · ') }, ageLabel(time)),
-      issuer && issuer !== host && [el('span', { class: 'mcp-dot', 'aria-hidden': 'true' }, '·'),
+      issuer && issuer !== host && [el('span', { class: 'mcp-dot iss', 'aria-hidden': 'true' }, '·'),
         el('span', { class: 'mcp-issuer' }, 'by ' + issuer)],
       el('span', { class: 'mcp-dot pre', 'aria-hidden': 'true' }, '·'), scopes(server.scope),
     ] : [errorDetail, canSignIn && appChips];
     const labelIn = status === 'sign-in-again' ? 'Sign in again' : 'Sign in';
-    return el('li', { class: `srv${card ? ' open' : ''}`, id: rowId(server),
+    return el('li', { class: `srv${status === 'unsupported' ? ' unsupported' : ''}${card ? ' open' : ''}`, id: rowId(server),
       'aria-busy': checking ? 'true' : undefined },
     marker(mark, glyph), el('div', { class: 't' },
       el('b', { id: rowId(server, '-title'), title: host, tabindex: 0 }, host),
