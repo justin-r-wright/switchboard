@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { uiHeaders } from './ui-access.mjs';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -168,17 +169,14 @@ test('hostStatuses reads OpenBot custom-agents.json read-only without leaking se
     classes: [{ name: 'coding', routes: [{ account: 'claude-a', model: 'sonnet', effort: null }] }],
   });
 
-  const { server, launchToken } = createUiServer();
+  const { server, connectKey } = createUiServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const { token } = await (await fetch(`${origin}/api/session`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${launchToken}` },
-  })).json();
+  const access = await uiHeaders(origin, connectKey);
 
-  const res = await fetch(`${origin}/api/hosts`, { headers: { Authorization: `Bearer ${token}` } });
+  const res = await fetch(`${origin}/api/hosts`, { headers: access });
   assert.equal(res.status, 200);
   const rawBody = await res.text();
   assert.equal(rawBody.includes('SENTINEL-SECRET'), false);
@@ -268,7 +266,7 @@ test('hostStatuses reports unavailable MCP tools for the ACP host that forwarded
   assert.ok(!Object.hasOwn(statuses.multica, 'unavailableTools'));
 });
 
-test('GET /api/hosts requires a session token and returns binaries, path, classes, and ordered hosts', async t => {
+test('GET /api/hosts requires the settings cookie and returns binaries, path, classes, and ordered hosts', async t => {
   isolate(t);
   saveConfig({
     version: 1,
@@ -279,7 +277,7 @@ test('GET /api/hosts requires a session token and returns binaries, path, classe
     ],
   });
 
-  const { server, launchToken } = createUiServer();
+  const { server, connectKey } = createUiServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -287,11 +285,8 @@ test('GET /api/hosts requires a session token and returns binaries, path, classe
 
   assert.equal((await fetch(`${origin}/api/hosts`)).status, 401);
 
-  const { token } = await (await fetch(`${origin}/api/session`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${launchToken}` },
-  })).json();
-  const res = await fetch(`${origin}/api/hosts`, { headers: { Authorization: `Bearer ${token}` } });
+  const access = await uiHeaders(origin, connectKey);
+  const res = await fetch(`${origin}/api/hosts`, { headers: access });
   assert.equal(res.status, 200);
   const data = await res.json();
 
