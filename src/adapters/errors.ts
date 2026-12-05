@@ -71,6 +71,8 @@ function classifyCodexFailure(error: Record<string, unknown>, message: string): 
 }
 
 const codexMessageLimit = 512;
+// Codex can report new error kinds. Only show plain, bounded identifiers.
+const codexKind = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
 
 function codexMessageExcerpt(message: string, redactMessage?: (value: string) => string) {
   if (!message) return;
@@ -96,12 +98,21 @@ export function codexFailure(error: Record<string, unknown> | undefined,
 
   const subject = method ? `Codex ${method} failed` : 'Codex turn failed';
   const where = code === undefined ? subject : `${subject} (${method ? 'JSON-RPC' : 'code'} ${code})`;
-  const detail = messageCause(message, method, code, errorInfo, context?.hostMcpNames)
-    ?? messageCause(text(error.additionalDetails) ?? '', method, code, errorInfo, context?.hostMcpNames)
-    ?? (!method && !classification ? codexMessageExcerpt(message, context?.redactMessage) : undefined)
-    ?? (!classification && (!message || !method) ? context?.observedCause : undefined);
+  const primary = messageCause(message, method, code, errorInfo, context?.hostMcpNames);
+  const additional = messageCause(text(error.additionalDetails) ?? '', method, code, errorInfo, context?.hostMcpNames);
+  const classifiedTurn = classification && (classification.outcome !== 'other' || classification.alarm === true);
+  // Preserve the existing reason for RPC errors, caps, outages and billing alarms.
+  const detail = method || classifiedTurn
+    ? primary ?? additional ?? (!message && !classification ? context?.observedCause : undefined)
+    : [...new Set([
+      primary ?? codexMessageExcerpt(message, context?.redactMessage),
+      additional,
+      context?.observedCause,
+    ].filter(part => part !== undefined))].join('; ');
   if (classification && !method && !detail) return classification;
-  const label = classification ? `${where} (${classification.reason})` : where;
+  const kind = !method && !classification && errorInfo && errorInfo !== 'other' && codexKind.test(errorInfo)
+    && codexMessageExcerpt(errorInfo, context?.redactMessage) === errorInfo ? errorInfo : undefined;
+  const label = classification ? `${where} (${classification.reason})` : kind ? `${where} (${kind})` : where;
   const reason = detail ? `${label}: ${detail}` : label;
   if (classification) return { ...classification, reason };
   if (method && context?.hostMcpNames?.size) {

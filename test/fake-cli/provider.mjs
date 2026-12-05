@@ -606,6 +606,10 @@ if (provider === 'claude') {
     switch (request.method) {
       case 'initialize':
         if (mode === 'mcp-capture') appendFileSync('codex-argv.jsonl', JSON.stringify(process.argv) + '\n');
+        if (mode === 'turn-replay') {
+          const { stderr } = JSON.parse(readFileSync(join(account, 'config.json'), 'utf8'));
+          if (stderr) await new Promise(resolve => process.stderr.write(stderr + '\n', resolve));
+        }
         if (mode === 'turn-unknown-error-with-stderr') {
           await new Promise(resolve => process.stderr.write('fatal: cannot parse auth.json: synthetic diagnostic\n', resolve));
         }
@@ -713,6 +717,12 @@ if (provider === 'claude') {
         } else if (unknownTurnError) {
           const message = `Unexpected response ✦\nAuthorization: Bearer synthetic-turn-token\nDetails: synthetic-host-value synthetic-env-value ${request.params.input[0].text} ${'extra '.repeat(300)}end of long detail`;
           notify('turn/completed', { turn: { id: 't1', status: 'failed', error: { message, codexErrorInfo: 'other' } } });
+        } else if (mode === 'turn-replay') {
+          // Replays one turn error through the delivery path named by the fixture.
+          const { error, via } = JSON.parse(readFileSync(join(account, 'config.json'), 'utf8'));
+          if (via === 'retried') notify('error', { error: { message: 'Reconnecting... 1/5', additionalDetails: error.message }, willRetry: true });
+          if (via === 'notification') notify('error', { error, willRetry: false });
+          notify('turn/completed', { turn: { id: 't1', status: 'failed', error } });
         } else if (mode === 'turn-no-error') {
           notify('turn/completed', { turn: { id: 't1', status: 'failed' } });
         } else if (mode === 'usage-private') {
