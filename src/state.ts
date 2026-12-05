@@ -51,6 +51,11 @@ export function statePath(name: string): string {
   return join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'switchboard', name);
 }
 
+// The config write lock is outermost. Never acquire it under a server or index lock.
+export function withConfigWrite<T>(write: () => T | Promise<T>): Promise<T> {
+  return withLock(statePath('config-write'), write);
+}
+
 export const runIdPattern = /^r_[a-z0-9-]{1,64}$/;
 
 type RunCheckpoint = Pick<RunLog, 'run' | 'class' | 'platform' | 'started' | 'build'> & {

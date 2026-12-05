@@ -3,7 +3,7 @@ import {
   authEntry, canonicalUrl, deleteTokens, loadSignedIn, readTokens, sha256, updateAuthEntry,
   withServerLock, writeTokens, type ClientAuth, type McpAuthEntry, type McpAuthError, type Tokens,
 } from './mcp-auth.js';
-import { bearerChallenge, boundedJson, endpointUrl, loopbackHostname, record, unsafeNetworkEnv, validScope, validToken } from './mcp-network.js';
+import { bearerChallenge, boundedJson, endpointUrl, loopbackHostname, McpNetworkError, record, unsafeNetworkEnv, validScope, validToken } from './mcp-network.js';
 import type { SecretStore } from './secret-store.js';
 
 export { unsafeNetworkEnv } from './mcp-network.js';
@@ -24,14 +24,16 @@ function oauthFetch(fetcher: typeof fetch, url: string, init?: RequestInit, time
   return fetcher(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeout) });
 }
 
+export const initializeMessage = {
+  jsonrpc: '2.0', id: 1, method: 'initialize',
+  params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'Switchboard', version: '1' } },
+};
+
 async function initialize(fetcher: typeof fetch, resource: string, timeout?: number) {
   const response = await oauthFetch(fetcher, resource, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
-    body: JSON.stringify({
-      jsonrpc: '2.0', id: 1, method: 'initialize',
-      params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'Switchboard', version: '1' } },
-    }),
+    body: JSON.stringify(initializeMessage),
   }, timeout);
   void response.body?.cancel().catch(() => {});
   return response;
@@ -43,7 +45,7 @@ export async function probeAuth(resource: string, fetcher: typeof fetch) {
   const stepUp = response.status === 403 && challenge?.get('error') === 'insufficient_scope';
   const scope = stepUp ? challenge?.get('scope') : undefined;
   await updateAuthEntry(resource, row => {
-    if (!['unknown', 'needs-sign-in', 'open'].includes(row.status)) return;
+    if (row.auth === 'key' || row.staged || !['unknown', 'needs-sign-in', 'open'].includes(row.status)) return;
     row.status = challenge && (response.status === 401 || stepUp) ? 'needs-sign-in' : 'open';
     row.probedAt = timestamp();
     if (validScope(scope)) row.stepUpScope = scope;
@@ -55,7 +57,7 @@ async function metadata(fetcher: typeof fetch, urls: string[]) {
     let response: Response;
     try { response = await oauthFetch(fetcher, url, { headers: { accept: 'application/json' } }); }
     catch (error) {
-      if (error instanceof OAuthError) throw error;
+      if (error instanceof OAuthError || error instanceof McpNetworkError) throw error;
       continue;
     }
     if (!response.ok) {
@@ -74,10 +76,10 @@ function requiredEndpoint(value: unknown, loopback: boolean, noQuery = false) {
   return url;
 }
 
-async function discover(fetcher: typeof fetch, resource: string) {
+export async function discover(fetcher: typeof fetch, resource: string, initial?: Response) {
   const target = new URL(resource);
   const loopback = loopbackHostname(target.hostname);
-  const response = await initialize(fetcher, resource);
+  const response = initial ?? await initialize(fetcher, resource);
   const challenge = bearerChallenge(response.headers.get('www-authenticate'));
   if (!challenge || (response.status !== 401 && !(response.status === 403 && challenge.get('error') === 'insufficient_scope'))) {
     throw new OAuthError('no_metadata');
@@ -147,7 +149,7 @@ async function register(fetcher: typeof fetch, endpoint: string, redirectUri: st
       }
     }
   } catch (error) {
-    if (error instanceof OAuthError) throw error;
+    if (error instanceof OAuthError || error instanceof McpNetworkError) throw error;
   }
   throw new OAuthError('registration_failed');
 }
@@ -226,7 +228,7 @@ export async function exchangeCode(pending: Pending, code: string, fetcher: type
     const data = await boundedJson(response, jsonLimit).catch(() => { throw new OAuthError('invalid_token_response'); });
     return { ...binding, v: 1, ...grant(data, scope) };
   } catch (error) {
-    throw error instanceof OAuthError ? error : new OAuthError('token_exchange_failed');
+    throw error instanceof OAuthError || error instanceof McpNetworkError ? error : new OAuthError('token_exchange_failed');
   }
 }
 
@@ -302,31 +304,34 @@ export async function signOut(resource: string, store: SecretStore, fetcher: typ
   await updateAuthEntry(resource, row => Object.assign(row, {
     status: 'needs-sign-in', signedInAt: undefined, refreshedAt: undefined, lastError: undefined, probedAt: timestamp(),
   }));
-  return withServerLock(resource, async () => {
-    if (authEntry(resource)?.status === 'signed-in') return { status: 'signed-in', revoked: false } as const;
-    let revoked = false;
-    try {
-      const key = await store.getKey(sha256(resource));
-      const tokens = key && readTokens(resource, key);
-      if (tokens?.revocationEndpoint) {
-        const results = [];
-        const toRevoke = [
-          ...(tokens.refreshToken ? [['refresh_token', tokens.refreshToken]] : []),
-          ['access_token', tokens.accessToken],
-        ];
-        for (const [kind, token] of toRevoke) {
-          try {
-            const response = await oauthFetch(fetcher, tokens.revocationEndpoint, clientForm({
-              token, token_type_hint: kind,
-            }, tokens), 5000);
-            void response.body?.cancel().catch(() => {});
-            results.push(response.status === 200);
-          } catch { results.push(false); }
-        }
-        revoked = results.every(Boolean);
+  return withServerLock(resource, () => deleteOAuthSignIn(resource, store, fetcher));
+}
+
+// The caller holds the per-server lock. Staged cleanup already proved that the grant is unused.
+export async function deleteOAuthSignIn(resource: string, store: SecretStore, fetcher: typeof fetch, staged = false) {
+  if (!staged && authEntry(resource)?.status === 'signed-in') return { status: 'signed-in', revoked: false } as const;
+  let revoked = false;
+  try {
+    const key = await store.getKey(sha256(resource));
+    const tokens = key && readTokens(resource, key);
+    if (tokens?.revocationEndpoint) {
+      const results = [];
+      const toRevoke = [
+        ...(tokens.refreshToken ? [['refresh_token', tokens.refreshToken]] : []),
+        ['access_token', tokens.accessToken],
+      ];
+      for (const [kind, token] of toRevoke) {
+        try {
+          const response = await oauthFetch(fetcher, tokens.revocationEndpoint, clientForm({
+            token, token_type_hint: kind,
+          }, tokens), 5000);
+          void response.body?.cancel().catch(() => {});
+          results.push(response.status === 200);
+        } catch { results.push(false); }
       }
-    } catch { /* Unreadable credentials cannot be revoked. */ }
-    await deleteTokens(resource, store);
-    return { status: 'needs-sign-in', revoked } as const;
-  });
+      revoked = results.every(Boolean);
+    }
+  } catch { /* Unreadable credentials cannot be revoked. */ }
+  await deleteTokens(resource, store);
+  return { status: 'needs-sign-in', revoked } as const;
 }

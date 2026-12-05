@@ -60,7 +60,13 @@ Add servers to the optional top-level `toolServers` list. A class can reference 
 
 Sets expand in listed order. If a server is listed more than once, its first position is used. Editing a set affects every class that references it. The limits are 30 servers, 20 sets, 30 servers per set and 30 references per class. Server and set names share a namespace.
 
-HTTP tool URLs require HTTPS or loopback HTTP, without a query, fragment or credentials. Save the configuration before starting an OAuth sign-in from Connect apps. A single sign-in is shared by classes using the same canonical URL. Keep servers that require custom headers or environment secrets in the host app.
+HTTP tool URLs require HTTPS or loopback HTTP, without a query, fragment or credentials. In Switchboard, paste an MCP URL into Add a tool and use Check to detect OAuth, key, or open access. Sign in or enter the key when prompted, review the tool list, then confirm the classes or sets. The same canonical URL shares one credential across classes.
+
+On macOS, a saved API key supports Bearer, another single-word scheme, or one raw custom header. Switchboard encrypts it with AES-256-GCM in `<state>/mcp-auth/keys/*.json` and stores the encryption key in the `switchboard.mcp-key` Keychain service. A process running as your user can read both while Keychain is unlocked. Sign-out removes the local key. Revoke it at the vendor to invalidate it.
+
+URLs you paste, and those copied from host settings or Switchboard, can reach private and loopback addresses after **Check anyway**. Agent-pasted URLs and registry results require public addresses. Link-local, cloud metadata and other blocked addresses are refused.
+
+Review and trust the exact argv before confirming any new local command. Switchboard inserts `--` before an accepted npx or uvx package or its entry point. Agents can prepare pinned packages as `npx -y <package>@<version>` or `uvx <package>==<version>`. The CLI and MCP prepare-only rule is a product control. A process running as your user can access the settings secret and call the local API.
 
 For command tools, use an absolute executable path or a bare command name. Bare names resolve through the same restricted `PATH` used by provider launches. Specify an absolute `cwd` to choose the working directory. Otherwise the tool runs in Switchboard's private `mcp-tools` state directory, outside the job workspace. Arguments are saved in plain text in `config.json` and passed to each provider's MCP settings. Keep credentials out of arguments.
 

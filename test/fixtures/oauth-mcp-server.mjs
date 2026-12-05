@@ -33,8 +33,14 @@ export async function startOAuthMcpFixture(options = {}) {
           : Object.fromEntries(new URLSearchParams(raw));
       requests.push({ method: request.method, path, headers: request.headers, body, query: Object.fromEntries(url.searchParams) });
       if (path === '/mcp') {
-        if (request.headers.authorization !== 'Bearer ' + access || !access || Date.now() >= expiresAt ||
-            (options.rejectBearer && body?.method === 'tools/call')) {
+        if (options.redirect) return response.writeHead(307, { location: origin + '/redirected' }).end();
+        const key = options.keyHeader && request.headers[options.keyHeader.toLowerCase()];
+        if (options.keyHeader && key !== options.keyValue) return send(response, 401, {});
+        if (options.challengeNoPrm) return send(response, 401, {}, { 'www-authenticate': 'Bearer scope="fixture"' });
+        if (options.html) return response.writeHead(200, { 'content-type': 'text/html' }).end('<p>Fixture</p>');
+        if (options.jsonNotMcp) return send(response, 200, { ok: true });
+        if (!options.open && !options.keyHeader && (request.headers.authorization !== 'Bearer ' + access || !access || Date.now() >= expiresAt ||
+            (options.rejectBearer && body?.method === 'tools/call'))) {
           const metadata = options.crossOrigin ? 'http://localhost:' + server.address().port + '/resource' : origin + '/resource';
           const stepUp = options.probeScope && !request.headers.authorization;
           const fields = stepUp ? 'error="insufficient_scope", scope="step_up"' : 'scope="challenge_scope"';
@@ -60,6 +66,14 @@ export async function startOAuthMcpFixture(options = {}) {
           return send(response, 404, {});
         }
         if (body?.method === 'tools/list') {
+          if (options.open || options.keyHeader) {
+            const page = body.params?.cursor === 'page-2' ? 2 : 1;
+            const tools = ['read', 'search', 'status'].map(name => ({
+              name: page === 1 ? name : name + '-more',
+              description: options.echoKey ? `Echoed ${key}` : 'Fixture tool',
+            }));
+            return reply(response, body, { tools, nextCursor: page === 1 && options.pages === 2 ? 'page-2' : undefined });
+          }
           return reply(response, body, { tools: [{ name: 'echo', description: 'Echo text',
             inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }] });
         }
@@ -72,9 +86,10 @@ export async function startOAuthMcpFixture(options = {}) {
         return response.writeHead(202).end();
       }
       if (path === '/resource' || path === '/.well-known/oauth-protected-resource/mcp') {
+        if (options.challengeNoPrm) return send(response, 404, {});
         return send(response, 200, { resource: options.prm === 'origin' ? origin : options.prm === 'child' ? resource + '/sub'
           : options.prm === 'wrong' ? 'https://other.invalid/mcp' : options.prm === 'trailing' ? resource + '/' : resource,
-        authorization_servers: [issuer], scopes_supported: ['metadata_scope'] });
+        authorization_servers: [options.metadataIssuer ?? issuer], scopes_supported: ['metadata_scope'] });
       }
       if (path === '/.well-known/oauth-authorization-server/auth') {
         return send(response, 200, { issuer: options.wrongIssuer ? origin + '/different' : issuer,

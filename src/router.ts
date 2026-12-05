@@ -13,7 +13,7 @@ import { gitMarkerRoot, resolveExecutable } from './executables.js';
 import { gatewayBuild, outdatedGatewayBuild } from './gateway.js';
 import { changed, handoff, insideWorktree, snapshot, unverified } from './handoff.js';
 import { isRequiredTool } from './host-tools.js';
-import { applyMcpSignIns, readMcpAuthIndex, recordMcpServers, signInAgain } from './mcp-auth.js';
+import { applyMcpSignIns, canonicalUrl, keySignInAgain, readMcpAuthIndex, recordMcpServers, signInAgain } from './mcp-auth.js';
 import { mcpRedactor, redact } from './redact.js';
 import { reviewAction, sideEffect } from './sidefx.js';
 import {
@@ -208,10 +208,16 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
   const requiredHostTools = selected.requiredHostTools ?? job.requiredHostTools;
   const required = (name: string) => isRequiredTool(requiredHostTools, name);
   const missingClassSignIn = log.tools?.withheld?.find(tool => tool.cause === 'sign-in required' && required(tool.name));
-  if (missingClassSignIn) return { message: `${missingClassSignIn.name} needs you to sign in in Switchboard → Connect apps` };
+  if (missingClassSignIn) {
+    const server = config.toolServers?.find(tool => tool.name === missingClassSignIn.name);
+    const key = server?.type === 'http' && readMcpAuthIndex().servers.some(row =>
+      row.auth === 'key' && row.resource === canonicalUrl(server.url));
+    return { message: key ? keySignInAgain(missingClassSignIn.name)
+      : `${missingClassSignIn.name} needs you to sign in in Switchboard → Connect apps` };
+  }
   const initialAuth = await recordMcpServers(job.hostMcpServers ?? job.mcpServers ?? [], job.platform);
   const missingSignIn = applyMcpSignIns(job.mcpServers ?? [], initialAuth, requiredHostTools).withheld.find(tool => tool.required);
-  if (missingSignIn) return { message: signInAgain(missingSignIn.name) };
+  if (missingSignIn) return { message: signInAgain(missingSignIn.name, missingSignIn.auth) };
   const configuredAccounts = new Map(config.accounts.map(account => [account.id, absoluteAccount(account)]));
   const accounts = new Map([...configuredAccounts].map(([id, account]) =>
     [id, { ...account, bin: resolveExecutable(account.bin ?? defaultBins[account.provider], job.cwd), checkout: job.cwd }]));
@@ -294,7 +300,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     const oauth = account.provider === 'codex' || account.provider === 'opencode-go'
       ? applyMcpSignIns(job.mcpServers ?? [], readMcpAuthIndex(), requiredHostTools) : undefined;
     const requiredSignIn = oauth?.withheld.find(tool => tool.required);
-    if (requiredSignIn) return unfinished(signInAgain(requiredSignIn.name));
+    if (requiredSignIn) return unfinished(signInAgain(requiredSignIn.name, requiredSignIn.auth));
     const resume = resumeId(job, account);
     if (resume) observeSession(resume);
     const attempt: RouteLog = { provider: account.provider, account: account.id, model: route.model, effort: route.effort, outcome: 'skipped', reason: '' };

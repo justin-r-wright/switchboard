@@ -23,6 +23,19 @@ const keyValuePatternSource = `\\b((?:[\\w-]*[-_]?)?(?:token|password|passwd|sec
 const cliFlagPatternSource = `(--(?:token|password|secret|api-key)[ \\t]+)(?:${dqValue}|${sqValue}|\\S+)`;
 const tokenPrefixPatternSource = '\\b(?:(?:sk-|sk_live_|rk_live_|oc_sk_|gh[pousr]_|github_pat_|mat_|xox[baprs]-|AIza)[a-z0-9_-]{8,}|npm_(?!(?:config|package|lifecycle)_|(?:execpath|node_execpath)\\b)[a-z0-9_-]{8,}|glpat-[a-z0-9_-]{8,}(?:\\.[a-z0-9_-]+)*|eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+)';
 
+const intakeTokenPattern = new RegExp(tokenPrefixPatternSource +
+  '|\\b(?:pypi-|hf_|SG\\.|whsec_)[a-z0-9_-]{8,}|\\b(?:AKIA[0-9A-Z]{16}|bearer\\s+\\S{8,}|eyJ[\\w-]+\\.[\\w-]+)', 'i');
+
+export function looksLikeSecret(text: string): boolean {
+  if (text.search(privateKeyBeginPattern) !== -1 || intakeTokenPattern.test(text)) return true;
+  for (const match of text.matchAll(/[A-Za-z0-9_-]{32,}/g)) {
+    const before = text.slice(Math.max(0, match.index - 7), match.index);
+    if (/sha(?:256|512):$/i.test(before) && /^[a-f0-9]+$/i.test(match[0])) continue;
+    if (/[a-z]/i.test(match[0]) && /\d/.test(match[0])) return true;
+  }
+  return false;
+}
+
 const privateKeyPattern = new RegExp(privateKeyPatternSource, 'g');
 const authHeaderPattern = new RegExp(authHeaderPatternSource, 'gi');
 const urlCredentialPattern = new RegExp(urlCredentialPatternSource, 'gi');
