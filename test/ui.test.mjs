@@ -4016,8 +4016,10 @@ test('Classes explains route, collision and command status and confirms each com
   for (const name of ['collision', 'missing']) {
     assert.ok(findNodes(row(name), node => hasClass(node, 'rstrip'))[0].getAttribute('aria-label').includes(`agy routes run without ${name}`));
   }
-  const source = findNodes(row('missing'), node => hasClass(node, 'chip') && nodeText(node) === 'SET bundle')[0];
-  assert.ok(hasClass(source, 'mono'));
+  const bundle = find('class-set-0-toggle');
+  assert.match(nodeText(bundle), /SET bundle/);
+  assert.equal(bundle.getAttribute('aria-expanded'), 'true');
+  assert.equal(bundle.getAttribute('aria-disabled'), 'true');
   const commandPieces = node => findNodes(node, part => hasClass(part, 'url-piece')).map(nodeText);
   const expectedCommand = ['this-command-does-not-exist', '--output-dir', '/', 'tmp/', 'report-file.json', 'mcp-server-fetch'];
   assert.deepEqual(commandPieces(findNodes(row('missing'), node => hasClass(node, 'target'))[0]), expectedCommand);
@@ -4040,7 +4042,7 @@ test('Classes explains route, collision and command status and confirms each com
   const search = find('tool-search');
   assert.equal(search.getAttribute('role'), 'combobox');
   assert.ok(findNodes(search.parent, node => node.tag === 'svg' && node.getAttribute('aria-hidden') === 'true').length);
-  const missingOption = findNodes(find('tool-picker-list'), node => hasClass(node, 'pk-opt') && nodeText(node).includes('missing'))[0];
+  const missingOption = findNodes(find('tool-picker-list'), node => hasClass(node, 'pk-opt') && !hasClass(node, 'set') && nodeText(node).includes('missing'))[0];
   assert.deepEqual(commandPieces(missingOption), expectedCommand);
   click('tool-picker-command');
   fill('tool-form-name', 'echo');
@@ -4074,4 +4076,255 @@ test('Classes explains route, collision and command status and confirms each com
   assert.ok(hasClass(changeChip('Args changed'), 'acc') && hasClass(changeChip('Args changed'), 'nodot'));
   findNodes(saveArea, node => node.id === 'tool-save-heading')[0].parent.dispatch('keydown', { key: 'Escape' });
   assert.equal((await (await api('/api/config')).json()).config.toolServers.at(-1).args[0], 'first');
+});
+
+test('Tool set assignment explains the class limit only for a full class', async t => {
+  const toolServers = Array.from({ length: 30 }, (_, index) => ({
+    name: 'tool-' + index, type: 'stdio', command: 'echo',
+  }));
+  const refs = toolServers.map(({ name }) => ({ server: name }));
+  const config = {
+    version: 1,
+    accounts: [],
+    classes: [
+      { name: 'review', routes: [], tools: refs.slice(0, 29) },
+      { name: 'research', routes: [], tools: refs },
+    ],
+    toolServers,
+    toolSets: [{ name: 'marketing', servers: ['tool-0'] }],
+  };
+  const ui = connectUiHarness(t, { classToolsFetch: async path => Response.json(path === '/api/config'
+    ? { revision: 'r1', config }
+    : { oauthSupported: false, catalog: [], classes: [] }) });
+  const { find, click } = classToolsHarness(ui);
+  await ui.evaluate('connect()');
+  click('set-select-0');
+  click('set-add-class');
+
+  const menu = find('set-add-class').parent;
+  const choice = name => findNodes(menu, node => node.tag === 'button' && nodeText(node) === name)[0];
+  const limit = 'A class can list up to 30 tools and sets.';
+  assert.equal(choice('review').getAttribute('disabled'), null);
+  assert.equal(choice('review').getAttribute('title'), null);
+  assert.equal(choice('research').getAttribute('disabled'), '');
+  assert.equal(choice('research').getAttribute('title'), limit);
+  assert.deepEqual(findNodes(menu, node => hasClass(node, 'disabled-reason')).map(nodeText), [limit]);
+});
+
+test('Tool sets preview shared changes, preserve direct assignments and reuse sign-in', async t => {
+  const root = isolate(t);
+  const fixture = await startOAuthMcpFixture({ closeConnections: true });
+  t.after(fixture.close);
+  const keys = new Map();
+  const { server, connectKey } = createUiServer({ mcpAuth: { store: {
+    async getKey(id) { return keys.get(id); },
+    async setKey(id, key) { keys.set(id, key); },
+    async deleteKey(id) { keys.delete(id); },
+  } } });
+  server.maxRequestsPerSocket = 1;
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const headers = await uiHeaders(origin, connectKey);
+  const api = (path, options) => fetch(origin + path, { ...options, headers: { ...options?.headers, ...headers } });
+  const configFile = join(root, 'config', 'switchboard', 'config.json');
+  const config = () => JSON.parse(readFileSync(configFile, 'utf8'));
+  saveConfig({ version: 1,
+    accounts: [{ id: 'claude-a', provider: 'claude', home: 'fixture' },
+      { id: 'agy-a', provider: 'agy', home: 'agy-fixture', riskAccepted: true }],
+    classes: ['review', 'research', 'design'].map(name => ({ name,
+      routes: [{ account: 'claude-a', model: 'haiku', effort: null },
+        ...(name === 'review' ? [{ account: 'agy-a', model: 'gemini-test', effort: null }] : [])] })),
+    toolServers: [
+      { name: 'openseo', type: 'http', url: fixture.resource },
+      { name: 'posthog', type: 'stdio', command: 'echo' },
+      { name: 'github', type: 'stdio', command: 'echo' },
+    ],
+  });
+
+  let browserResponse;
+  const authorization = [];
+  const storage = [];
+  const ui = connectUiHarness(t, {
+    mockClock: false, narrow: true, classToolsFetch: api,
+    signInsFetch: async (path, options) => {
+      const response = await api(path, options);
+      if (path.endsWith('/sign-in') && response.ok) authorization.push((await response.clone().json()).authorizeUrl);
+      return response;
+    },
+    browserOpen: url => { browserResponse = fetch(url); },
+    extra: { localStorage: { getItem: () => null, setItem: (...values) => storage.push(values) },
+      sessionStorage: { getItem: () => null, setItem: (...values) => storage.push(values) } },
+  });
+  const h = classToolsHarness(ui);
+  const { find, click, fill, clickLabel, waitFor, row } = h;
+  const panel = ui.byId('panel');
+  const sheet = ui.byId('tool-save-check');
+  const reviewRows = () => findNodes(sheet, node => hasClass(node, 'cx-row')).map(node => nodeText(findNodes(node,
+    child => hasClass(child, 'sr-only'))[0]));
+  const sheetClick = label => findNodes(sheet, node => node.tag === 'button' && nodeText(node) === label)[0].dispatch('click');
+  const add = (trigger, search) => {
+    click(trigger);
+    fill('tool-search', search);
+    find('tool-search').dispatch('keydown', { key: 'Enter' });
+  };
+  const removeMember = name => {
+    const id = 'set-tool-' + name + '-actions';
+    click(id);
+    findNodes(find(id).parent, node => node.tag === 'button' && nodeText(node) === 'Remove from set')[0].dispatch('click');
+  };
+
+  await ui.evaluate('connect()');
+  assert.match(nodeText(panel), /Tool sets.*None yet/);
+  click('new-tool-set');
+  assert.match(nodeText(find('tool-set-editor')), /Not in any class yet.*0 \/ 30.*No tools yet/);
+  fill('set-name', 'openseo');
+  assert.equal(find('set-name').getAttribute('aria-invalid'), 'true');
+  assert.match(nodeText(find('set-name-message')), /Another tool or set is already called openseo/);
+  await ui.evaluate('persist()');
+  assert.match(nodeText(ui.byId('savebar')), /1 problem/);
+  assert.equal(config().toolSets, undefined);
+  fill('set-name', 'marketing');
+  add('add-set-tool', 'openseo');
+  add('add-set-tool', 'posthog');
+  find('set-tool-posthog-handle').dispatch('keydown', { key: 'ArrowUp', altKey: true });
+  assert.match(nodeText(ui.byId('announcer')), /posthog moved to 1 of 2/);
+  find('set-tool-posthog-handle').dispatch('keydown', { key: 'ArrowDown', altKey: true });
+
+  click('set-add-class');
+  clickLabel('review');
+  click('back-sets');
+  click('class-select-1');
+  add('add-class-tool', 'marketing');
+  await ui.evaluate('persist()');
+  assert.deepEqual(reviewRows().map(text => text.match(/^\w+ gains openseo, .*posthog, command\.$/)?.[0].split(' ')[0]),
+    ['review', 'research']);
+  assert.equal(config().toolSets, undefined);
+  sheetClick('Save');
+  await waitFor(() => config().toolSets?.length === 1);
+  assert.deepEqual(config().toolSets, [{ name: 'marketing', servers: ['openseo', 'posthog'] }]);
+  assert.deepEqual(config().classes.slice(0, 2).map(cls => cls.tools), [[{ set: 'marketing' }], [{ set: 'marketing' }]]);
+  click('set-select-0');
+  await waitFor(() => find('set-tool-openseo-action'));
+  click('set-tool-openseo-action');
+  await waitFor(() => find('set-tool-openseo-confirm'));
+  click('set-tool-openseo-confirm');
+  assert.equal((await browserResponse).status, 200);
+  await waitFor(() => /Signed in/.test(nodeText(find('set-tool-openseo'))));
+
+  click('class-select-2');
+  add('add-class-tool', 'marketing');
+  click('set-select-0');
+  click('set-tool-posthog-actions');
+  findNodes(find('set-tool-posthog-actions').parent, node => node.tag === 'button' && nodeText(node) === 'Edit…')[0].dispatch('click');
+  fill('tool-form-args', '--fixture');
+  await waitFor(() => !find('tool-form-submit').disabled);
+  find('tool-form-submit').parent.parent.dispatch('submit');
+  await ui.evaluate('persist()');
+  assert.deepEqual(reviewRows(), ['design gains openseo, signed in. posthog, command.']);
+  assert.match(nodeText(sheet), /Classes that change.*Commands.*Args changed.*plain text/);
+  sheetClick('Save');
+  await waitFor(() => config().classes[2].tools?.length === 1);
+  click('class-select-2');
+  const bundle = () => find('class-set-0-toggle');
+  await waitFor(() => bundle()?.getAttribute('aria-expanded') === 'false');
+  click('class-set-0-toggle');
+  assert.match(nodeText(row('openseo')), /Signed in/);
+
+  click('class-select-1');
+  add('add-class-tool', 'openseo');
+  if (bundle().getAttribute('aria-expanded') !== 'true') click('class-set-0-toggle');
+  assert.equal(findNodes(panel, node => node.id === 'class-tool-openseo').length, 1);
+  assert.match(nodeText(row('openseo')), /SET marketing.*Direct/);
+  const tie = findNodes(panel, node => hasClass(node, 'go'))[0];
+  assert.match(tie.getAttribute('aria-label'), /from set marketing above/);
+  tie.dispatch('click');
+  assert.equal(ui.document.activeElement.id, 'class-tool-openseo-title');
+  await ui.evaluate('persist()');
+  assert.deepEqual(config().classes[1].tools, [{ set: 'marketing' }, { server: 'openseo' }]);
+
+  click('set-select-0');
+  assert.equal(nodeText(find('set-feeds-heading').parent), 'Feeds 3 classes');
+  click('set-actions');
+  openDelete();
+  const researchChip = findNodes(find('tool-set-editor'), node => hasClass(node, 'lose') && nodeText(node) === 'research −1')[0];
+  assert.equal(researchChip.getAttribute('title'), 'research loses posthog. Keeps openseo (listed directly).');
+  assert.equal(researchChip.getAttribute('aria-label'), researchChip.getAttribute('title'));
+  click('set-delete-cancel');
+  removeMember('openseo');
+  assert.equal(ui.document.activeElement.id, 'set-tool-openseo-undo');
+  assert.match(nodeText(find('tool-set-editor')), /1 \/ 30.*openseo.*Leaves when you save/);
+  assert.doesNotMatch(find('set-feed-1').getAttribute('aria-label'), /loses/);
+  click('set-tool-openseo-undo');
+  assert.equal(ui.document.activeElement.id, 'set-tool-openseo-actions');
+  removeMember('openseo');
+  add('add-set-tool', 'github');
+  assert.equal(find('set-feed-0').getAttribute('aria-label'),
+    "review: gains github, loses openseo. agy-a runs without this set's tools. Open review.");
+  const beforeMixedReview = readFileSync(configFile, 'utf8');
+  await ui.evaluate('persist()');
+  assert.deepEqual(reviewRows(), [
+    'review gains github, command. Loses openseo.',
+    'research gains github, command.',
+    'design gains github, command. Loses openseo.',
+  ]);
+  sheetClick('Cancel');
+  assert.equal(readFileSync(configFile, 'utf8'), beforeMixedReview);
+  removeMember('github');
+  click('class-select-1');
+  assert.match(h.text(), /Leaves the set · still runs from Direct/);
+  assert.match(nodeText(row('openseo')), /Direct/);
+
+  const unchanged = readFileSync(configFile, 'utf8');
+  await ui.evaluate('persist()');
+  assert.deepEqual(reviewRows(), ['review loses openseo.', 'design loses openseo.']);
+  sheetClick('Cancel');
+  assert.equal(readFileSync(configFile, 'utf8'), unchanged);
+  assert.match(h.text(), /Leaves the set/);
+  await ui.evaluate('persist()');
+  sheetClick('Save');
+  await waitFor(() => config().toolSets[0].servers.length === 1);
+  assert.match(nodeText(row('openseo')), /Direct/);
+  assert.doesNotMatch(h.text(), /Leaves the set/);
+
+  click('set-select-0');
+  click('set-actions');
+  openDelete();
+  assert.equal(ui.document.activeElement.id, 'set-delete-cancel');
+  assert.deepEqual(findNodes(find('tool-set-editor'), node => hasClass(node, 'lose')).map(nodeText),
+    ['review −1', 'research −1', 'design −1']);
+  click('set-delete-confirm');
+  await ui.evaluate('persist()');
+  assert.deepEqual(reviewRows(), ['review loses posthog.', 'research loses posthog.', 'design loses posthog.']);
+  sheetClick('Save');
+  await waitFor(() => config().toolSets.length === 0);
+  assert.deepEqual(config().classes.map(cls => cls.tools), [[], [{ server: 'openseo' }], []]);
+  const dom = JSON.stringify(findNodes(panel, () => true).map(node => [node.attrs, nodeText(node)]));
+  for (const secret of [...fixture.secrets, ...authorization, ...authorization.map(url => new URL(url).searchParams.get('state'))]) {
+    assert.ok(!dom.includes(secret));
+    assert.ok(!JSON.stringify(storage).includes(secret));
+  }
+
+  click('class-select-0');
+  add('add-class-tool', 'openseo');
+  add('add-class-tool', 'posthog');
+  await ui.evaluate('persist()');
+  click('make-class-tool-set');
+  find('make-set-confirm').parent.parent.dispatch('submit');
+  await ui.evaluate('persist()');
+  assert.equal(reviewRows().length, 0);
+  assert.deepEqual(config().classes[0].tools, [{ set: 'review-tools' }]);
+  assert.deepEqual(config().toolSets[0].servers, ['openseo', 'posthog']);
+  click('set-select-0');
+  fill('set-name', 'engineering');
+  await ui.evaluate('persist()');
+  assert.equal(reviewRows().length, 0);
+  assert.deepEqual(config().classes[0].tools, [{ set: 'engineering' }]);
+  assert.equal(config().toolSets[0].name, 'engineering');
+
+  function openDelete() {
+    const menu = find('set-actions').parent;
+    findNodes(menu, node => node.tag === 'button' && nodeText(node) === 'Delete set')[0].dispatch('click');
+  }
 });
