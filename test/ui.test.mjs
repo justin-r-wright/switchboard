@@ -3966,7 +3966,8 @@ test('Classes explains route, collision and command status and confirms each com
       { id: 'claude-a', provider: 'claude', home: 'fixture' },
     ],
     toolServers: [{ name: 'collision', type: 'http', url: 'https://class.example.test/mcp' },
-      { name: 'missing', type: 'stdio', command: 'this-command-does-not-exist', cwd: checkout }],
+      { name: 'missing', type: 'stdio', command: 'this-command-does-not-exist', cwd: checkout,
+        args: ['--output-dir', '/tmp/report-file.json', 'mcp-server-fetch'] }],
     toolSets: [{ name: 'bundle', servers: ['missing'] }],
     classes: [{ name: 'coding', tools: [{ set: 'bundle' }, { server: 'collision' }],
       routes: [
@@ -4017,6 +4018,9 @@ test('Classes explains route, collision and command status and confirms each com
   }
   const source = findNodes(row('missing'), node => hasClass(node, 'chip') && nodeText(node) === 'SET bundle')[0];
   assert.ok(hasClass(source, 'mono'));
+  const commandPieces = node => findNodes(node, part => hasClass(part, 'url-piece')).map(nodeText);
+  const expectedCommand = ['this-command-does-not-exist', '--output-dir', '/', 'tmp/', 'report-file.json', 'mcp-server-fetch'];
+  assert.deepEqual(commandPieces(findNodes(row('missing'), node => hasClass(node, 'target'))[0]), expectedCommand);
   const folder = findNodes(row('missing'), node => hasClass(node, 'cmdline'))[0];
   assert.equal(nodeText(folder).replaceAll(' ', ''), checkout);
   assert.match(nodeText(row('missing')), /Switchboard can't find this command.*In a Git checkout/);
@@ -4036,6 +4040,8 @@ test('Classes explains route, collision and command status and confirms each com
   const search = find('tool-search');
   assert.equal(search.getAttribute('role'), 'combobox');
   assert.ok(findNodes(search.parent, node => node.tag === 'svg' && node.getAttribute('aria-hidden') === 'true').length);
+  const missingOption = findNodes(find('tool-picker-list'), node => hasClass(node, 'pk-opt') && nodeText(node).includes('missing'))[0];
+  assert.deepEqual(commandPieces(missingOption), expectedCommand);
   click('tool-picker-command');
   fill('tool-form-name', 'echo');
   fill('tool-form-command', 'echo');

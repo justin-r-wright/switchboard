@@ -926,7 +926,7 @@ details.undo[open] summary{margin-bottom:var(--s3)}
 @keyframes mcp-open{from{opacity:0;transform:translateY(-4px)}}
 .reach h3{font-size:var(--fs-3)}
 .reach h3 .url{font-family:var(--font-mono);font-weight:600}
-/* Keep each URL piece together unless it is wider than the available line. */
+/* Keep each URL or command segment together unless it is wider than the available line. */
 .url{overflow-wrap:normal;word-break:normal}
 .url .url-piece{display:inline-block;max-width:100%;overflow-wrap:anywhere}
 .patch{--rail:12px;margin:0;display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"iss" "srv" "used"}
@@ -1197,11 +1197,11 @@ code.arg{display:inline-block;max-width:100%;overflow-wrap:anywhere;padding:0 5p
 .banner.note{background:var(--surface-2);color:var(--fg)}
 
 @media (max-width:640px){
-  /* Fixed slots on every row. Line 1: marker · name · source (pinned right) · ⋯. Source slot = fit-content(50%): it narrows to its longest
-     word first (so Direct and SET x stack), then the name wraps inside its own 1fr slot. Neither ever drops under the other.
+  /* Fixed slots on every row. Line 1: marker · name · source (pinned right) · ⋯. The source slot fits short set chips on one line
+     and caps their width at 65%. Long chips and tool names wrap inside their own slots.
      Line 2: status · route strip (pinned to the row's right edge). Then target, hint, extras, action. */
   .srv.tool{grid-template-columns:22px minmax(0,1fr) auto 44px;grid-template-areas:"mk title title more" ". stat strip strip" ". tgt tgt tgt" ". hint hint hint" ". x x x" ". act act act";column-gap:var(--s2);row-gap:2px}
-  .srv.tool .t{display:grid;grid-template-columns:minmax(0,1fr) fit-content(50%);align-items:start;column-gap:var(--s2)}
+  .srv.tool .t{display:grid;grid-template-columns:minmax(0,1fr) fit-content(65%);align-items:start;column-gap:var(--s2)}
   .srv.tool .srcs{justify-self:end;justify-content:flex-end;min-height:22px;text-align:right}
   .srv.tool .meta{display:contents}
   .srv.tool .meta>.mcp-status{grid-area:stat;align-self:start;padding-top:3px;line-height:18px}
@@ -1397,6 +1397,11 @@ function input(value, attrs, change) {
 
 function chip(text, tone = '', title = '') {
   return el('span', { class: `chip ${tone}`, title: title || text }, el('span', {}, text));
+}
+
+function wrappedTarget(parts) {
+  return el('span', { class: 'url' }, parts.filter(Boolean).map(piece => piece.startsWith(' ')
+    ? piece : [el('span', { class: 'url-piece' }, piece), el('wbr')]));
 }
 
 const providerGlyphs = {
@@ -6596,8 +6601,7 @@ const signIns = (() => {
     const cut = text.search(/(?<!\/)\/(?!\/)/);
     const host = cut < 0 ? text : text.slice(0, cut + 1);
     const path = cut < 0 ? '' : text.slice(cut + 1);
-    const parts = [...host.split(/(?<=[./])(?!\/)/), ...path.split(/(?<=\/)/)].filter(Boolean);
-    return el('span', { class: 'url' }, parts.map(piece => [el('span', { class: 'url-piece' }, piece), el('wbr')]));
+    return wrappedTarget([...host.split(/(?<=[./])(?!\/)/), ...path.split(/(?<=\/)/)]);
   }
 
   function scopes(scope, label) {
@@ -7085,7 +7089,15 @@ const classTools = (() => {
     return server.cwdDefault || !server.cwd ? 'Private Switchboard folder' : server.cwd;
   }
   function sourceChip(name) {
-    return chip([el('span', { class: 'mcp-set-label' }, 'SET'), ' ', name], 'tag mono', 'Set ' + name);
+    return chip([el('span', { class: 'mcp-set-label' }, 'SET'), '\u00a0', name], 'tag mono', 'Set ' + name);
+  }
+
+  function serverTarget(server) {
+    if (server.type !== 'stdio') return target(server.url);
+    const command = server.resolvedCommand ?? server.command;
+    const args = (server.args ?? []).map(arg => arg || '""');
+    const parts = [command, ...args].join(' ').split(/( +)|(?<=\/)/);
+    return el('span', { class: 'break' }, wrappedTarget(parts));
   }
 
   function toolRow(cls, tool, status, routes, run, issue) {
@@ -7097,8 +7109,6 @@ const classTools = (() => {
     const direct = from.some(source => source.kind === 'direct');
     const removals = direct ? [{ server: name }] : from.map(source => ({ set: source.set }));
     const command = server.type === 'stdio';
-    const address = command ? el('span', { class: 'break' }, target(server.resolvedCommand ?? server.command),
-      server.args?.length ? ' ' + server.args.map(arg => arg || '""').join(' ') : '') : target(server.url);
     const action = tool.conflict ? button('Rename', () => openForm(cls, 'rename', server), { id: id + '-rename' }) : signIn.action;
     const textStatus = signIn.phase === 'waiting' ? 'Signing in…' : label;
     const extras = [
@@ -7116,7 +7126,7 @@ const classTools = (() => {
       el('span', { class: 'srcs' }, from.map(source => source.kind === 'direct'
         ? el('span', { class: 'src' }, 'Direct') : sourceChip(source.set)))),
     el('div', { class: 'meta' }, el('strong', { class: 'mcp-status ' + (tone === 'held' ? 'warn' : tone === 'unk' ? 'muted' : tone) }, textStatus),
-      !tool.conflict && [dot(), el('span', { class: 'target' }, address, checkout(server.inCheckout?.command))],
+      !tool.conflict && [dot(), el('span', { class: 'target' }, serverTarget(server), checkout(server.inCheckout?.command))],
       hint && [dot(), el('span', { class: 'hint' }, hint)]),
     el('div', { class: 'act' }, action),
     routeTiles(routes, tool, tone, misses),
@@ -7419,7 +7429,7 @@ const classTools = (() => {
       marker(tone, glyph),
       el('span', { class: 'n' }, typed ? ['Add by URL: ', target(typed)] : server.name,
         seen && el('span', { class: 'seen' }, ' · ' + detail)),
-      server && el('span', { class: 'u' }, target(server.url ?? server.resolvedCommand ?? server.command)),
+      server && el('span', { class: 'u' }, serverTarget(server)),
       server && el('span', { class: 'side' }, disabled ? 'In this class' : seen ? '' : detail)),
       safeToDelete(server) && icon('×', 'Delete unused server ' + server.name, () => deleteUnused(server), { class: 'ib pk-delete' }));
   }
