@@ -309,9 +309,9 @@ export function loadConfig({ settingsDraft = false, readOnly = false } = {}): Co
   }
 }
 
-export function settingsSnapshot() {
+export function settingsSnapshot({ readOnly = false } = {}) {
   try {
-    const config: Config = loadConfig({ settingsDraft: true }) ?? { version: 1 as const, accounts: [], classes: [] };
+    const config: Config = loadConfig({ settingsDraft: true, readOnly }) ?? { version: 1 as const, accounts: [], classes: [] };
     return { config, revision: sha256(JSON.stringify(config)) };
   } catch (error) {
     throw new ConfigError(configPath(), error instanceof ConfigError ? error.message : 'Could not read config.json');

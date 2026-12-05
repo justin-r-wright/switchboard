@@ -2,6 +2,10 @@ import type { McpServer } from './mcp.js';
 
 export const redacted = '[redacted]';
 
+export function displayText(value: string, max: number): string {
+  return value.normalize('NFC').replace(/[\p{Cc}\p{Cf}]/gu, '').replace(/\s+/gu, ' ').trim().slice(0, max);
+}
+
 const minimumSecretLength = 8;
 const streamTailLimit = 2048;
 

@@ -3,7 +3,9 @@ import { resolve } from 'node:path';
 import { doctor, listModels, readRuns } from './index.js';
 import { runClass, runSignal } from './router.js';
 import { recoverRuns } from './state.js';
+import { toolsUsage } from './tool-cli.js';
 
+const version = '0.1.0';
 const usage = `Usage:
   switchboard run <class> [--cwd DIR] -- "<prompt>"
   switchboard acp [class]
@@ -11,7 +13,9 @@ const usage = `Usage:
   switchboard doctor [--json]
   switchboard log [--last N] [--json]
   switchboard recover [<run-id>] --json
-  switchboard models <account> [--json]`;
+  switchboard models <account> [--json]
+  ${toolsUsage}
+  switchboard mcp`;
 
 function parsePort(value: string): number {
   if (!/^[1-9]\d*$/.test(value)) {
@@ -31,7 +35,17 @@ async function main(args: string[]) {
     return;
   }
   if (command === '--version') {
-    console.log('switchboard 0.1.0');
+    console.log(`switchboard ${version}`);
+    return;
+  }
+  if (command === 'tools') {
+    const { runToolsCli } = await import('./tool-cli.js');
+    process.exitCode = await runToolsCli(rest);
+    return;
+  }
+  if (command === 'mcp' && !rest.length) {
+    const { serveToolMcp } = await import('./tool-mcp.js');
+    await serveToolMcp(version);
     return;
   }
   if (command === 'ui') {

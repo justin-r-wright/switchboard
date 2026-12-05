@@ -157,6 +157,10 @@ test('Address policy covers origins, embedded IPv4, confirmation, metadata and u
 
   for (const host of ['meta.test', '169.254.169.254', 'mixed.test', 'zone.test', 'teredo.test', 'local-nat64.test', '[fe80::1]']) {
     for (const origin of ['ui', 'cli', 'mcp', 'chat']) {
+      if (['cli', 'mcp'].includes(origin) && ['169.254.169.254', '[fe80::1]'].includes(host)) {
+        await assert.rejects(prepareToolAdd(`https://${host}/mcp`, { origin }, e.deps), { code: 'private_address' });
+        continue;
+      }
       const add = await prepareToolAdd(`https://${host}/mcp`, { origin }, e.deps);
       const checked = add.status === 'failed' ? add : await checkToolAdd(add.id, true, e.deps);
       assert.equal(checked.error, 'private_address', `${origin} ${host}`);
@@ -166,6 +170,10 @@ test('Address policy covers origins, embedded IPv4, confirmation, metadata and u
   }
   for (const host of ['localhost', '[::1]', 'internal.test', '10.0.0.1']) {
     for (const origin of ['cli', 'mcp']) {
+      if (host !== 'internal.test') {
+        await assert.rejects(prepareToolAdd(`https://${host}/mcp`, { origin }, e.deps), { code: 'private_address' });
+        continue;
+      }
       const add = await prepareToolAdd(`https://${host}/mcp`, { origin }, e.deps);
       assert.equal((add.status === 'failed' ? add : await checkToolAdd(add.id, true, e.deps)).error, 'private_address');
     }

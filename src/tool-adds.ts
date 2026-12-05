@@ -16,14 +16,16 @@ import { bearerChallenge, guardedFetch, literalAddress, McpNetworkError, record,
   type AddressClass, type NetworkDeps } from './mcp-network.js';
 import { deleteOAuthSignIn, discover, initializeMessage, OAuthError } from './mcp-oauth.js';
 import { responseMessages, runProxy } from './mcp-proxy.js';
-import { looksLikeSecret, redact } from './redact.js';
+import { displayText, looksLikeSecret, redact } from './redact.js';
 import { keychainStore, type SecretStore } from './secret-store.js';
 import { statePath, withConfigWrite } from './state.js';
 import { atomicJson, readPrivate, withLock } from './storage.js';
+import { readHostToolConfigs, registryRemoteUrl, resolveToolName, type HostTool, type ResolvedTool } from './tool-resolve.js';
 import { classifyCommand, parsePackageRunner, splitCommand, type Runner } from './tool-runners.js';
 import type { Config, ToolServer } from './types.js';
 
 export { packageSpec, parsePackageRunner } from './tool-runners.js';
+export { displayText } from './redact.js';
 
 type Command = { command: string; args: string[]; cwd?: string };
 export type ToolAddInput = { kind: 'url'; url: string } | ({ kind: 'command' } & Command) | { kind: 'name'; name: string };
@@ -34,7 +36,7 @@ export type ToolAddSource = {
   label: string; publisher?: string; registryName?: string; website?: string;
 };
 type Choice = { candidate: ToolAddCandidate; source: ToolAddSource };
-type Resolved = Choice & { keyHint?: KeyHint; needsEnv?: boolean };
+type Resolved = Choice & { keyHint?: KeyHint };
 type Targets = { classes: string[]; sets: string[] };
 const origins = ['ui', 'cli', 'mcp', 'chat'] as const;
 const statuses = ['needs-choice', 'not-found', 'needs-check', 'needs-sign-in', 'needs-key', 'ready', 'added', 'dismissed', 'failed'] as const;
@@ -55,11 +57,12 @@ type StoredAdd = {
 export type ToolAdd = Omit<StoredAdd, 'requestedName' | 'choiceHints'> & { digest: string };
 export type ToolAddDeps = NetworkDeps & {
   store?: SecretStore; keys?: SecretStore; now?: () => number;
-  resolveName?: (name: string) => Promise<{ candidates: Resolved[] }> | { candidates: Resolved[] };
+  signal?: AbortSignal;
+  resolveName?: (name: string) => Promise<{ candidates: ResolvedTool[] }> | { candidates: ResolvedTool[] };
 };
 
 export class ToolAddError extends Error {
-  constructor(readonly status: number, readonly code: ErrorCode | 'unknown_server',
+  constructor(readonly status: number, readonly code: ErrorCode | 'unknown_server' | 'unknown_class',
     readonly details: { reason?: string; message?: string } = {}) { super(code); }
 }
 
@@ -77,10 +80,6 @@ const goodName = (s: unknown): s is string => typeof s === 'string' && mcpName.t
   !['__proto__', 'prototype', 'constructor'].includes(s.toLowerCase()) && !looksLikeSecret(s);
 const oneOf = <T extends string>(s: unknown, values: readonly T[]): s is T => values.some(value => value === s);
 const date = (s: unknown): s is string => goodText(s, 24) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(s) && Number.isFinite(Date.parse(s));
-
-export function displayText(value: string, max: number): string {
-  return value.normalize('NFC').replace(/[\p{Cc}\p{Cf}]/gu, '').replace(/\s+/gu, ' ').trim().slice(0, max);
-}
 
 function commandShape(value: Record<string, unknown>): Command | undefined {
   const { command, args, cwd } = value;
@@ -115,7 +114,9 @@ function sourceShape(value: unknown): ToolAddSource | undefined {
 }
 
 function hintShape(value: unknown): KeyHint | undefined {
-  return record(value) && typeof value.header === 'string' && value.scheme !== undefined ? keyHint(value.header, value.scheme) : undefined;
+  if (!record(value) || typeof value.header !== 'string' || looksLikeSecret(value.header) || value.scheme === undefined) return;
+  const hint = keyHint(value.header, value.scheme);
+  return hint && { ...hint, header: value.header };
 }
 
 function targetsShape(value: unknown, config?: Config): Targets | undefined {
@@ -252,13 +253,14 @@ function sameServer(a: ToolAddCandidate | ToolServer, b: ToolAddCandidate | Tool
     JSON.stringify(a.args ?? []) === JSON.stringify(b.args ?? []);
 }
 
-export function usedNames(config = settingsSnapshot().config) {
+export function usedNames(config: Config, hosts: HostTool[]) {
   return [
     ...(config.toolServers ?? []).map(server => ({ name: server.name, target: server, source: 'Switchboard server' })),
     ...(config.toolSets ?? []).map(set => ({ name: set.name, target: undefined, source: 'Switchboard tool set' })),
     ...readMcpAuthIndex().servers.flatMap(row => row.names.map(name => ({
       name, target: { name, type: 'http' as const, url: row.resource }, source: 'Connect apps',
     }))),
+    ...hosts.map(({ name, candidate, source }) => ({ name, target: candidate, source: source.label })),
   ];
 }
 
@@ -266,7 +268,16 @@ const asAgent = (origin: StoredAdd['origin']) => origin === 'cli' || origin === 
 const normalizeName = (value: string) => value.toLowerCase().replace(/[^a-z\d_-]/g, '-').slice(0, 64);
 const fail = (add: StoredAdd, error: ErrorCode): StoredAdd => ({ ...add, status: 'failed', error });
 
-function selectCandidate(add: StoredAdd, choice: Resolved, config: Config, waiting: StoredAdd[]) {
+function namesWithWaiting(config: Config, hosts: HostTool[], waiting: StoredAdd[], except?: string) {
+  return [...usedNames(config, hosts), ...waiting.flatMap(row => row.id !== except && !terminal(row) && row.candidate
+    ? [{ name: row.candidate.name, target: row.candidate, source: 'Waiting to add' }] : [])];
+}
+
+function refuseAgentName(name: string, source: string): never {
+  throw new ToolAddError(409, 'name_taken', { message: `${name} is already used by ${source} for a different server` });
+}
+
+function selectCandidate(add: StoredAdd, choice: Resolved, config: Config, waiting: StoredAdd[], hosts: HostTool[]) {
   const { source } = choice;
   let { candidate } = choice;
   const raw = candidate;
@@ -279,13 +290,20 @@ function selectCandidate(add: StoredAdd, choice: Resolved, config: Config, waiti
     runner = command.runner;
     derived = add.input.kind === 'command' ? command.basename : derived;
     const resolvedCommand = resolveExecutable(candidate.command);
-    candidate = { ...candidate, args: command.args, resolvedCommand };
+    candidate = { ...candidate, args: source.kind === 'host-config' ? candidate.args : command.args, resolvedCommand };
   } else {
     const address = literalAddress(new URL(candidate.url).hostname);
     if (address === 'blocked' || (address === 'private' && !privateSource({ ...add, source }))) {
       return fail({ ...add, candidate, source }, 'private_address');
     }
     network = address;
+  }
+  const names = namesWithWaiting(config, hosts, waiting, add.id);
+  const clash = (name: string) => names.find(entry => entry.name === name &&
+    (!entry.target || (!sameServer(candidate, entry.target) && !sameServer(raw, entry.target))));
+  if (add.requestedName && asAgent(add.origin)) {
+    const taken = clash(add.requestedName);
+    if (taken) refuseAgentName(add.requestedName, taken.source);
   }
   const reused = config.toolServers?.find(server => sameServer(server, candidate) || sameServer(server, raw));
   if (reused) {
@@ -295,9 +313,6 @@ function selectCandidate(add: StoredAdd, choice: Resolved, config: Config, waiti
     return { ...add, candidate: from, network, runner: undefined,
       source: { kind: 'switchboard', label: 'Already in Switchboard' }, status: 'ready', auth: from.type === 'stdio' ? 'local' : undefined } satisfies StoredAdd;
   }
-  const names = [...usedNames(config), ...waiting.filter(row => row.id !== add.id && !terminal(row) && row.candidate)
-    .map(row => ({ name: row.candidate!.name, target: row.candidate, source: 'Waiting to add' }))];
-  const clash = (name: string) => names.find(entry => entry.name === name && (!entry.target || !sameServer(candidate, entry.target)));
   const defaultName = normalizeName(derived);
   const original = add.requestedName ?? (goodName(defaultName) ? defaultName : 'tool');
   let name = original;
@@ -305,7 +320,6 @@ function selectCandidate(add: StoredAdd, choice: Resolved, config: Config, waiti
   const taken = clash(original);
   if (taken) {
     if (add.requestedName) {
-      if (asAgent(add.origin)) throw new ToolAddError(409, 'name_taken', { message: `${name} is already used by ${taken.source} for a different server` });
       shadows = { name, source: taken.source };
     } else {
       for (let i = 2; i <= 9; i++) {
@@ -336,6 +350,13 @@ function inputSecrets(input: unknown) {
   return parts.some(part => typeof part === 'string' && looksLikeSecret(part));
 }
 
+function pinnedRegistryCommand({ command, args, cwd }: Command) {
+  const parsed = parsePackageRunner([command, ...args]);
+  if (!parsed?.pinned || cwd !== undefined) return false;
+  return command === 'npx' && args.length === 3 && args[0] === '-y' && args[1] === '--' ||
+    command === 'uvx' && args.length === 2 && args[0] === '--';
+}
+
 export async function prepareToolAdd(raw: unknown, options: { origin: StoredAdd['origin']; name?: unknown; targets?: unknown; note?: unknown },
   deps: ToolAddDeps = {}) {
   const { origin, name, note } = options;
@@ -347,51 +368,79 @@ export async function prepareToolAdd(raw: unknown, options: { origin: StoredAdd[
   if ((typeof raw === 'string' && !goodText(raw, 8192)) || (name !== undefined && !goodName(name))) throw new ToolAddError(400, 'invalid_input');
   const input = inputShape(typeof raw === 'string' ? parseInput(raw) : raw);
   if (!input) throw new ToolAddError(400, 'invalid_input');
-  const config = settingsSnapshot().config;
-  const targets = targetsShape(options.targets ?? { classes: [], sets: [] }, config);
+  const config = settingsSnapshot({ readOnly: asAgent(origin) }).config;
+  const inputTargets = options.targets ?? { classes: [], sets: [] };
+  if (asAgent(origin) && record(inputTargets) && Array.isArray(inputTargets.classes) &&
+      inputTargets.classes.length <= 10 && inputTargets.classes.every(cls => goodText(cls, 128) && !looksLikeSecret(cls)) &&
+      inputTargets.classes.some(cls => !config.classes.some(option => option.name === cls))) {
+    const valid = config.classes.map(cls => cls.name).filter(name => !looksLikeSecret(name));
+    throw new ToolAddError(400, 'unknown_class', {
+      message: valid.length ? `Unknown class. Valid classes: ${valid.join(', ')}.` : 'Unknown class. No classes are configured.',
+    });
+  }
+  const targets = targetsShape(inputTargets, config);
   if (!targets) throw new ToolAddError(400, 'invalid_input');
   const optionsFound: Resolved[] = [];
   const flags: ErrorCode[] = [];
   const source = { kind: 'pasted', label: 'Pasted' } as const;
+  let hosts: ReturnType<typeof readHostToolConfigs> | undefined;
+  const hostConfigs = () => hosts ??= readHostToolConfigs(config, deps.signal);
   if (input.kind === 'url') {
     const host = new URL(input.url).hostname;
+    const address = literalAddress(host);
+    if (asAgent(origin) && address && address !== 'public') throw new ToolAddError(400, 'private_address');
     const name = normalizeName(host.split('.').find(part => !['mcp', 'api', 'www'].includes(part)) ?? host);
     optionsFound.push({ candidate: { type: 'http', name, url: input.url }, source });
   } else if (input.kind === 'command') {
     const { command, args, cwd } = input;
+    if (asAgent(origin)) {
+      const { reason } = classifyCommand([command, ...args], true);
+      if (reason) throw new ToolAddError(400, 'invalid_input', { reason });
+    }
     optionsFound.push({ candidate: { type: 'stdio', name: 'tool', command, args, cwd }, source });
   } else {
-    if (!deps.resolveName) throw new ToolAddError(400, 'invalid_input', {
-      message: 'Paste a server URL or a command. To add a program with no arguments, use its full path.',
-    });
-    for (const option of (await deps.resolveName(input.name)).candidates) {
+    const result = await (deps.resolveName?.(input.name) ?? resolveToolName(input.name, { ...deps, config, hostConfigs }));
+    for (const option of result.candidates) {
       const candidate = candidateShape(option.candidate);
       const source = sourceShape(option.source);
       if (option.needsEnv) flags.push('needs_env');
-      else if (!candidate || !source || (candidate.type === 'stdio' && source.kind === 'registry' &&
-          !parsePackageRunner([candidate.command, ...candidate.args])?.pinned)) flags.push('unsupported');
+      else if (option.unsupported || !candidate || !source ||
+          (candidate.type === 'stdio' && source.kind === 'registry' && !pinnedRegistryCommand(candidate)) ||
+          (candidate.type === 'http' && source.kind === 'registry' &&
+            !registryRemoteUrl(option.candidate?.type === 'http' ? option.candidate.url : undefined))) flags.push('unsupported');
       else optionsFound.push({ candidate, source, keyHint: hintShape(option.keyHint) });
       if (optionsFound.length === 5) break;
     }
   }
 
+  const explicitAgentName = asAgent(origin) ? name : undefined;
+  const hostNames = optionsFound.length === 1 || explicitAgentName ? (await hostConfigs()).candidates : [];
+  deps.signal?.throwIfAborted();
   const now = at(deps);
   const add = await writeAdds(now, adds => {
     if (adds.filter(add => !terminal(add)).length >= 20) throw new ToolAddError(400, 'limit');
     const time = new Date(now).toISOString();
     let add: StoredAdd = { id: randomBytes(16).toString('hex'), createdAt: time, updatedAt: time, origin, input, targets,
       requestedName: name, note: note === undefined ? undefined : displayText(note, 280), status: 'not-found' };
-    if (optionsFound.length === 1) add = selectCandidate(add, optionsFound[0], settingsSnapshot().config, adds);
-    else if (optionsFound.length > 1) add = { ...add, status: 'needs-choice',
+    if (optionsFound.length === 1 || explicitAgentName) {
+      const latest = settingsSnapshot({ readOnly: asAgent(origin) }).config;
+      if (optionsFound.length === 1) add = selectCandidate(add, optionsFound[0], latest, adds, hostNames);
+      else if (explicitAgentName) {
+        const taken = namesWithWaiting(latest, hostNames, adds).find(({ name, target }) => name === explicitAgentName &&
+          (!target || !optionsFound.length || optionsFound.some(({ candidate }) => !sameServer(candidate, target))));
+        if (taken) refuseAgentName(explicitAgentName, taken.source);
+      }
+    }
+    if (optionsFound.length > 1) add = { ...add, status: 'needs-choice',
       choices: optionsFound.map(({ candidate, source }) => ({ candidate, source })),
       choiceHints: optionsFound.map(option => option.keyHint ?? null) };
-    else if (flags.length) add = fail(add, flags[0]);
+    else if (optionsFound.length === 0 && flags.length) add = fail(add, flags[0]);
     const accepted = addShape(add);
     if (!accepted) throw new ToolAddError(400, 'invalid_input');
     adds.push(accepted);
     return view(accepted);
   });
-  if (add.status === 'failed') await sweepStagedCredentials(now, deps);
+  if (add.status === 'failed' && !asAgent(origin)) await sweepStagedCredentials(now, deps);
   return add;
 }
 
@@ -412,11 +461,12 @@ async function mutateAdd(id: string, deps: ToolAddDeps, change: (add: StoredAdd)
 }
 
 export async function chooseToolAdd(id: string, choice: unknown, deps: ToolAddDeps = {}) {
+  const hosts = await readHostToolConfigs(settingsSnapshot().config);
   const add = await mutateAdd(id, deps, add => {
     const selected = typeof choice === 'number' && Number.isInteger(choice) && add.choices?.[choice];
     if (add.status !== 'needs-choice' || !selected) throw new ToolAddError(400, 'invalid_input');
     return selectCandidate({ ...add, choices: undefined, choiceHints: undefined },
-      { ...selected, keyHint: add.choiceHints?.[choice as number] ?? undefined }, settingsSnapshot().config, readAdds());
+      { ...selected, keyHint: add.choiceHints?.[choice as number] ?? undefined }, settingsSnapshot().config, readAdds(), hosts.candidates);
   });
   if (add.status === 'failed') await sweepStagedCredentials(at(deps), deps);
   return add;
@@ -683,6 +733,7 @@ function parseKey(resource: string, options: Record<string, unknown>, hint?: Key
 }
 
 export async function applyToolAdd(id: string, options: Record<string, unknown>, deps: ToolAddDeps = {}) {
+  const hosts = options.allowShadow === true ? [] : (await readHostToolConfigs(settingsSnapshot().config)).candidates;
   return withConfigWrite(async () => {
     let revision: string | undefined;
     const add = await mutateAdd(id, deps, async add => {
@@ -699,10 +750,12 @@ export async function applyToolAdd(id: string, options: Record<string, unknown>,
       const servers = config.toolServers ??= [];
       const sets = config.toolSets ??= [];
       const reused = servers.find(server => sameServer(server, candidate) || sameServer(server, raw));
-      if (!reused && add.source?.kind === 'switchboard') throw new ToolAddError(409, 'add_changed');
+      if (!reused && add.source?.kind === 'switchboard' && add.source.label === 'Already in Switchboard') {
+        throw new ToolAddError(409, 'add_changed');
+      }
       const name = reused?.name ?? options.name;
       if (sets.some(set => set.name === name) || (!reused && servers.some(server => server.name === name))) throw new ToolAddError(409, 'name_taken');
-      if (options.allowShadow !== true && usedNames(config).some(entry =>
+      if (options.allowShadow !== true && usedNames(config, hosts).some(entry =>
         entry.name === name && (!entry.target || !sameServer(entry.target, candidate)))) throw new ToolAddError(409, 'name_taken');
       if (!reused) {
         servers.push(candidate.type === 'http' ? { type: 'http', name, url: candidate.url }

@@ -81,7 +81,8 @@ export async function resolveAddress(input: string | URL, deps: NetworkDeps = {}
   } finally { deadline.removeEventListener('abort', onAbort); }
 }
 
-export function guardedFetch({ allowPrivate }: { allowPrivate: boolean }, deps: NetworkDeps = {}): typeof fetch {
+export function guardedFetch({ allowPrivate, redirect = 'manual' }: { allowPrivate: boolean; redirect?: 'manual' | 'error' },
+  deps: NetworkDeps = {}): typeof fetch {
   return async (input, init) => {
     const url = input instanceof Request ? input.url : input;
     const target = endpointUrl(String(url), true);
@@ -92,7 +93,7 @@ export function guardedFetch({ allowPrivate }: { allowPrivate: boolean }, deps: 
       throw new McpNetworkError('private_address', address);
     }
     // Manual exposes the status for classification without ever following Location.
-    const response = await (deps.fetch ?? globalThis.fetch)(input, { ...init, redirect: 'manual' });
+    const response = await (deps.fetch ?? globalThis.fetch)(input, { ...init, redirect });
     if (response.status >= 300 && response.status < 400) {
       void response.body?.cancel().catch(() => {});
       throw new McpNetworkError('redirect');
