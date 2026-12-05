@@ -19,6 +19,7 @@ const { chromium } = await import(process.env.SWITCHBOARD_PLAYWRIGHT_MODULE ?? '
 const role = (where, name) => where.getByRole('button', { name, exact: true });
 const displayed = (where, text) => where.getByText(text, { exact: true }).waitFor();
 const heading = (where, name) => where.getByRole('heading', { name, exact: true });
+const focused = control => control.evaluate(node => node === document.activeElement);
 const markup = '<img src=x onerror=alert(1)>';
 const key = 'fixture-key-value-01';
 
@@ -32,7 +33,10 @@ test('Add a tool in the settings browser', async t => {
     return { getKey: async id => entries.get(id), setKey: async (id, value) => entries.set(id, value),
       deleteKey: async id => entries.delete(id) };
   };
-  const deps = { store: memoryStore(), keys: memoryStore() };
+  const deps = { store: memoryStore(), keys: memoryStore(), lookup: async hostname => {
+    assert.equal(hostname, 'private.test');
+    return [{ address: '127.0.0.1' }];
+  } };
   const fixture = async options => {
     const server = await startOAuthMcpFixture(options);
     t.after(server.close);
@@ -87,10 +91,12 @@ test('Add a tool in the settings browser', async t => {
     };
     const checkPrivate = async (card, fixture) => {
       const before = fixture.requests.length;
-      await role(card, 'Check').click();
-      await role(card, 'Check anyway').waitFor();
+      await card.getByText('On your private network', { exact: true }).waitFor();
+      assert.equal(await role(card, 'Check').count(), 0);
+      const button = role(card, 'Check anyway');
+      assert.equal(await button.evaluate(node => node.classList.contains('pri')), false);
       assert.equal(fixture.requests.length, before);
-      await role(card, 'Check anyway').click();
+      await button.click();
     };
     const assessWidth = async card => {
       assert.deepEqual(await card.evaluate(node => ({
@@ -132,14 +138,42 @@ test('Add a tool in the settings browser', async t => {
     assert.equal(await page.getByLabel('Server URL or command').inputValue(), '');
     assert.ok(!(await page.content()).includes(secretPaste));
 
+    const beforeCheck = oauth.requests.length;
     let card = await paste(oauth.resource);
+    assert.equal(oauth.requests.length, beforeCheck);
+    assert.equal(await focused(role(card, 'Check anyway')), true);
+    await maybeScreenshot('add-tool-private-1280');
+    const live = card.locator('.sr-only[role=status]');
+    const liveRegion = await live.elementHandle();
+    const name = await card.locator('h3').textContent();
+    assert.equal(await live.textContent(), `${name}: Needs a check`);
     await checkPrivate(card, oauth);
+    await role(card, 'Sign in ↗').waitFor();
+    assert.equal(await live.textContent(), `${name}: Not signed in`);
+    assert.equal(await liveRegion.evaluate(node => node.isConnected), true);
+
+    const pasteField = page.getByLabel('Server URL or command');
+    const pasteForm = page.locator('.paste');
+    const pasteKind = pasteForm.locator('.sr-only[role=status]');
+    assert.equal(await pasteKind.textContent(), '');
+    await pasteField.fill('https://example.test/mcp');
+    assert.equal(await pasteKind.textContent(), 'URL');
+    assert.equal(await pasteForm.locator('.paste-field .chip').getAttribute('aria-hidden'), 'true');
+    assert.equal(await role(pasteForm, 'Continue').evaluate(node => node.classList.contains('pri')), false);
+    await pasteField.fill(program);
+    assert.equal(await pasteKind.textContent(), 'Command');
+    await pasteField.clear();
+    assert.equal(await pasteKind.textContent(), '');
+
     await role(card, 'Sign in ↗').click();
     await displayed(card, 'Signs you in');
     const [popup] = await Promise.all([context.waitForEvent('page'), role(card, 'Continue in browser ↗').click()]);
     await popup.getByText(/signed in|complete/i).first().waitFor();
     await popup.close();
     await role(card, 'Add').waitFor();
+    const coding = card.getByLabel('coding', { exact: true });
+    await role(card, 'Add').press('Enter');
+    assert.equal(await focused(coding), true);
     await card.getByLabel('coding', { exact: true }).check();
     await role(card, 'Add').click();
     await heading(page, 'Recently added').waitFor();
@@ -169,6 +203,13 @@ test('Add a tool in the settings browser', async t => {
     await role(card, 'Check anyway').waitFor();
     await role(card, 'Dismiss').click();
 
+    card = await paste('https://private.test/mcp');
+    assert.equal(await role(card, 'Check anyway').count(), 0);
+    await role(card, 'Check').click();
+    await role(card, 'Check anyway').waitFor();
+    await displayed(card, 'On your private network');
+    await role(card, 'Dismiss').click();
+
     card = await paste(requireKey.resource);
     await checkPrivate(card, requireKey);
     await displayed(card, 'Sends Authorization: Bearer ••••');
@@ -187,6 +228,10 @@ test('Add a tool in the settings browser', async t => {
     await role(card, 'Save key').click();
     await displayed(card, 'The server refused that key');
     assert.equal(await field.inputValue(), '');
+    assert.deepEqual(await field.evaluate(node =>
+      node.getAttribute('aria-describedby').split(/\s+/).map(id => document.getElementById(id)?.textContent)), [
+      'Sends X-Api-Key: ••••', 'The server refused that key',
+    ]);
     for (const width of [1280, 375, 320]) {
       await page.setViewportSize({ width, height: 960 });
       await assessWidth(card);
@@ -235,8 +280,12 @@ test('Add a tool in the settings browser', async t => {
     ]) {
       card = await paste(command);
       await card.getByText(warning, { exact: false }).first().waitFor();
+      assert.equal(await focused(card.getByRole('group', { name: 'Exact command and trust' })), true);
+      const trust = card.getByLabel(tick, { exact: true });
       await card.getByLabel('coding', { exact: true }).check();
       assert.equal(await role(card, 'Add').isDisabled(), true);
+      await role(card, 'Add').press('Enter');
+      assert.equal(await focused(trust), true);
       if (tick === 'I trust this package') {
         const [add] = (await (await call('tool-adds')).json()).adds.filter(row => row.status === 'ready');
         const check = await call(`tool-adds/${add.id}/apply`, { name: add.candidate.name, targets: { classes: ['coding'], sets: [] },
@@ -250,7 +299,7 @@ test('Add a tool in the settings browser', async t => {
         assert.equal(await card.locator('.cmd-prev .run').textContent(), program);
         assert.deepEqual(await card.locator('.cmd-prev .arg').allTextContents(), ['--stdio']);
       }
-      await card.getByLabel(tick, { exact: true }).check();
+      await trust.check();
       assert.equal(await role(card, 'Add').isDisabled(), false);
       if (command.startsWith('docker ')) await maybeScreenshot('add-tool-command-1280');
       await role(card, 'Dismiss').click();
@@ -293,6 +342,16 @@ test('Add a tool in the settings browser', async t => {
     const shadowCard = page.locator('#tool-add-' + shadow.id);
     await shadowCard.getByRole('button').click();
     assert.equal(await role(shadowCard, 'Add').isDisabled(), true);
+    await role(shadowCard, 'Add').press('Enter');
+    assert.equal(await focused(shadowCard.getByLabel('Use this name anyway', { exact: true })), true);
+    await role(shadowCard, 'Rename tool').click();
+    const toolName = shadowCard.getByRole('textbox', { name: 'Tool name' });
+    await toolName.fill('invalid name');
+    await toolName.press('Enter');
+    await role(shadowCard, 'Add').press('Enter');
+    assert.equal(await focused(toolName), true);
+    await toolName.fill(shadow.candidate.name);
+    await toolName.press('Enter');
     await shadowCard.getByLabel('Use this name anyway', { exact: true }).check();
     assert.equal(await role(shadowCard, 'Add').isDisabled(), false);
     updateState(add => add.id === shadow.id ? { ...add, input: { kind: 'url', url: open.resource },

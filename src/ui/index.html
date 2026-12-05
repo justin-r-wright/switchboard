@@ -9189,7 +9189,7 @@ const toolAdds = (() => {
       value: hint?.scheme === undefined && header.value.toLowerCase() === 'authorization' ? 'Bearer' : hint?.scheme ?? '',
       autocomplete: 'off', spellcheck: 'false' });
     const key = el('input', { id, type: 'password', autocomplete: 'off', spellcheck: 'false',
-      placeholder: 'Paste the key', 'aria-describedby': id + '-error' });
+      placeholder: 'Paste the key', 'aria-describedby': `${id}-sends ${id}-error` });
     const error = el('p', { id: id + '-error', class: 'ferr', role: 'alert', hidden: true });
     const preview = el('span', {});
     const updatePreview = () => preview.replaceChildren(...sends(header.value, scheme.value));
@@ -9229,7 +9229,7 @@ const toolAdds = (() => {
     } }, title && el('strong', {}, title),
     el('label', { class: 'lbl', for: id }, 'API key'),
     el('div', { class: 'kf-row' }, key, error, el('div', { class: 'kf-acts' }, close, submit)),
-    el('p', { class: 'kf-send' }, signIns.keyIcon(), preview),
+    el('p', { id: id + '-sends', class: 'kf-send' }, signIns.keyIcon(), preview),
     el('details', { class: 'kf-adv' }, el('summary', {}, 'Advanced'),
       el('div', { class: 'kf-grid' },
         el('div', {}, el('label', { class: 'lbl', for: header.id }, 'Header'), header),
@@ -9253,16 +9253,12 @@ const toolAdds = (() => {
     return add.input.name;
   }
 
-  function statusChip(add, state) {
-    const [label, tone] = add.status === 'ready' && add.runner && !state?.trusted ? ['Review command', 'warn'] : statuses[add.status] ?? [];
-    return label && chip(label, tone);
-  }
-
   function stateFor(add) {
     let state = states.get(add.id);
     if (!state) {
-      state = { add, name: nameOf(add), targets: structuredClone(add.targets), revision,
-        root: el('article', { id: 'tool-add-' + add.id, class: 'tc' }) };
+      const live = el('span', { class: 'sr-only', role: 'status' });
+      state = { add, name: nameOf(add), targets: structuredClone(add.targets), revision, live, flat: false,
+        root: el('article', { id: 'tool-add-' + add.id, class: 'tc' }, live) };
       states.set(add.id, state);
     }
     return state;
@@ -9393,17 +9389,20 @@ const toolAdds = (() => {
       value: initial, 'aria-describedby': id + '-error' });
     const kind = chip('', 'nodot');
     kind.removeAttribute('title');
-    const submit = el('button', { class: 'btn pri', type: 'submit' }, 'Continue');
+    kind.setAttribute('aria-hidden', 'true');
+    const live = el('span', { class: 'sr-only', role: 'status' });
+    const submit = el('button', { class: 'btn', type: 'submit' }, 'Continue');
     const error = el('p', { id: id + '-error', class: 'ferr', role: 'alert', hidden: true });
     let preparing = false;
     function update() {
       const value = field.value.trim();
       const url = /^https?:\/\//i.test(value);
+      const label = !value ? '' : url ? 'URL' : 'Command';
       kind.hidden = !value;
       kind.className = 'chip nodot ' + (url ? 'acc' : 'tag');
-      kind.firstChild.textContent = url ? 'URL' : 'Command';
+      kind.firstChild.textContent = label;
+      if (live.textContent !== label) announce(label, live);
       submit.disabled = preparing || !value;
-      submit.classList.toggle('pri', !submit.disabled);
     }
     field.addEventListener('input', () => { error.hidden = true; field.removeAttribute('aria-invalid'); update(); });
     field.placeholder = pasteHint();
@@ -9418,7 +9417,6 @@ const toolAdds = (() => {
         const add = await post('tool-adds', { input: field.value, targets });
         if (expired) return;
         const state = stateFor(add);
-        state.privateChecked = false;
         state.typed = add.input.kind === 'url' ? field.value.trim().replace(/[\p{Cc}\p{Cf}]/gu, '') : undefined;
         field.value = '';
         field.removeAttribute('value');
@@ -9443,7 +9441,7 @@ const toolAdds = (() => {
         update();
       }
     } }, el('label', { class: 'lbl', for: id }, 'Server URL or command'),
-    el('div', { class: 'paste-row' }, el('div', { class: 'paste-field' }, field, kind), submit), error,
+    el('div', { class: 'paste-row' }, el('div', { class: 'paste-field' }, field, kind, live), submit), error,
     el('p', { class: 'paste-eg' }, 'For example', code('https://mcp.deepwiki.com/mcp'), code('npx -y @acme/mcp-server@1.2.0')));
     update();
     return { form, next };
@@ -9493,7 +9491,7 @@ const toolAdds = (() => {
 
   function card(add, flat = false) {
     const state = stateFor(add);
-    if (!state.root.hasChildNodes() || state.flat !== flat) {
+    if (!state.live.nextElementSibling || state.flat !== flat) {
       state.flat = flat;
       drawCard(state);
     }
@@ -9604,12 +9602,9 @@ const toolAdds = (() => {
     const { add } = state;
     const pending = add.status === 'needs-check';
     const problem = add.status === 'failed' || add.status === 'not-found';
-    const privateNetwork = add.network === 'private' && state.privateChecked !== false;
-    const check = () => change(state, async () => {
-      const checked = await action(add.id, 'check', pending && privateNetwork ? { allowPrivate: true } : {});
-      state.privateChecked = true;
-      return checked;
-    }, { after: () => expandNext(state) });
+    const privateNetwork = add.network === 'private';
+    const check = () => change(state, () => action(add.id, 'check', pending && privateNetwork ? { allowPrivate: true } : {}),
+      { after: () => expandNext(state) });
     const choices = add.status === 'needs-choice' && el('ul', { class: 'tc-choices' },
       add.choices.map(({ source, candidate }, index) => el('li', {},
         button([el('b', {}, source.publisher ?? source.label),
@@ -9755,7 +9750,7 @@ const toolAdds = (() => {
     const trusted = !runner || state.trusted;
     return node('Command', add.status === 'failed' ? 'risk' : trusted ? 'done' : 'cur',
       add.status === 'failed' ? 'Failed' : !runner ? 'Found' : trusted ? 'Trusted' : 'Next', [
-        el('div', { class: 'cmdb' + (kind === 'container' ? ' risk' : ''), role: 'group',
+        el('div', { id: idFor(state, 'command'), class: 'cmdb' + (kind === 'container' ? ' risk' : ''), role: 'group',
           'aria-label': 'Exact command and trust', tabindex: 0 }, classTools.commandPreview(candidate, false, true),
           runner && el('div', { class: 'trust' + (kind === 'container' ? ' risk' : '') },
             el('p', { class: 'trust-say' }, el('span', { class: 'glyph', 'aria-hidden': 'true' }, '⚠'), el('span', {}, warn[kind])),
@@ -9797,20 +9792,36 @@ const toolAdds = (() => {
       group('Classes', classes), group('Sets', [...new Set([...sets, ...state.targets.sets])], sets)));
   }
 
-  function blockReason(state) {
-    if (isDirty() || saving) return 'Save or discard your class changes first';
-    if (!validName.test(state.name) || state.error?.error === 'name_taken') return 'Pick another name';
-    if (state.add.runner && !state.trusted) return `Tick “${trustLabel(state.add.runner)}” first`;
-    if (state.add.shadows && state.name === state.add.shadows.name && !state.shadow) return 'Tick “Use this name anyway” or rename it';
-    if (!Object.values(state.targets).some(items => items.length)) return 'Pick at least one class or set';
-    return '';
+  function blocker(state) {
+    if (isDirty() || saving) return { text: 'Save or discard your class changes first', target: 'classes-link' };
+    if (!validName.test(state.name) || state.error?.error === 'name_taken') return { text: 'Pick another name', target: 'name' };
+    if (state.add.runner && !state.trusted) return { text: `Tick “${trustLabel(state.add.runner)}” first`, target: 'trust' };
+    if (state.add.shadows && state.name === state.add.shadows.name && !state.shadow) {
+      return { text: 'Tick “Use this name anyway” or rename it', target: 'shadow' };
+    }
+    if (!Object.values(state.targets).some(items => items.length)) return { text: 'Pick at least one class or set', target: 'where' };
+  }
+
+  function editName(state) {
+    if (!state.nameEdit) {
+      state.nameEdit = true;
+      drawCard(state);
+    }
+    byId(idFor(state, 'name'))?.focus();
+  }
+
+  function focusBlocker(state, target) {
+    if (target === 'name') return editName(state);
+    if (target === 'where') return state.root.querySelector('.tc-where input')?.focus();
+    if (target === 'classes-link' && !addToolView) return byId('save-config')?.focus();
+    byId(idFor(state, target))?.focus();
   }
 
   function updateButtons() {
     for (const state of states.values()) {
       const add = byId(idFor(state, 'apply'));
       if (!add) continue;
-      const blocked = blockReason(state);
+      const blocked = blocker(state)?.text ?? '';
       add.setAttribute('aria-disabled', String(Boolean(blocked || state.busy)));
       add.classList.toggle('pri', !blocked && !state.busy);
       byId(idFor(state, 'reason')).textContent = blocked;
@@ -9819,7 +9830,9 @@ const toolAdds = (() => {
   }
 
   function apply(state) {
-    if (blockReason(state) || state.busy || expired) return;
+    if (state.busy || expired) return;
+    const blocked = blocker(state);
+    if (blocked) return focusBlocker(state, blocked.target);
     state.applying = true;
     return change(state, () => action(state.add.id, 'apply', {
       name: state.name, targets: state.targets, revision: state.revision, digest: state.add.digest, confirmed: true,
@@ -9842,7 +9855,7 @@ const toolAdds = (() => {
   function footer(state) {
     const ready = state.add.status === 'ready';
     const reload = state.error?.error === 'config_changed';
-    const blocked = blockReason(state);
+    const blocked = blocker(state)?.text ?? '';
     return el('div', { class: 'tc-foot' },
       ready && !reload && el('p', { class: 'tc-why' },
         el('span', { id: idFor(state, 'reason'), role: 'status' }, blocked),
@@ -9866,16 +9879,22 @@ const toolAdds = (() => {
   }
 
   function drawCard(state) {
-    const { root, add } = state;
+    const { root, add, live } = state;
     root.className = 'tc' + (state.open ? ' open' : ' min') + (state.flat ? ' flat' : '');
-    if (terminal(add)) { root.replaceChildren(); return; }
+    // Preserve the mounted live region when card controls are redrawn.
+    while (live.nextSibling) live.nextSibling.remove();
+    if (terminal(add)) return;
+    const [label, tone] = add.status === 'ready' && add.runner && !state.trusted ? ['Review command', 'warn'] : statuses[add.status];
+    const status = chip(label, tone);
+    const spoken = `${state.name}: ${label}`;
+    if (live.textContent !== spoken) announce(spoken, live);
     if (!state.open) {
       const dots = (add.candidate?.type === 'stdio' ? [!add.runner || state.trusted ? 'd' : 'c', ''] :
         ({ 'needs-choice': ['c', '', '', ''], 'needs-check': [add.network === 'private' ? 'w' : 'c', '', '', ''],
           'needs-sign-in': ['d', 'c', '', ''], 'needs-key': ['d', 'c', '', ''], ready: ['d', 'd', 'd', 'c'] })[add.status] ??
         ['r', '', '', '']).map(tone => el('i', { class: tone }));
-      root.replaceChildren(button([el('span', { class: 'tc-dots', 'aria-hidden': 'true' }, dots),
-        el('b', {}, state.name), statusChip(add, state), el('span', { class: 'tc-chevron', 'aria-hidden': 'true' }, '⌄'),
+      root.append(button([el('span', { class: 'tc-dots', 'aria-hidden': 'true' }, dots),
+        el('b', {}, state.name), status, el('span', { class: 'tc-chevron', 'aria-hidden': 'true' }, '⌄'),
         el('span', { class: 'tgt' }, receiver(add), ' · ', el('span', { class: 'org' }, origin(add)))],
       () => expand(state), { id: idFor(state, 'expand'), class: 'tc-min', 'aria-expanded': 'false' }));
       return;
@@ -9908,16 +9927,14 @@ const toolAdds = (() => {
     }) : el('h3', { tabindex: -1 }, state.name);
     const rename = icon(state.nameEdit ? '✓' : '✎', state.nameEdit ? 'Done renaming' : 'Rename tool', () => {
       if (state.nameEdit) return endRename();
-      state.nameEdit = true;
-      drawCard(state);
-      byId(idFor(state, 'name'))?.focus();
+      editName(state);
     }, { id: idFor(state, 'rename'), class: 'ib xs', disabled: Boolean(state.busy) });
     const shadow = add.shadows && el('div', { id: idFor(state, 'shadow-tip'), class: 'mcp-note warn',
       hidden: state.name !== add.shadows.name }, [code(add.shadows.name), ' is already used by ', add.shadows.source, ' for a different server.'],
       checkbox(state, 'shadow', 'Use this name anyway', state.shadow, checked => { state.shadow = checked; updateButtons(); }));
-    root.replaceChildren(el('header', { class: 'tc-head' },
+    root.append(el('header', { class: 'tc-head' },
       el('div', { class: 'tc-name' }, name, rename),
-      el('div', { class: 'tc-side' }, statusChip(add, state), !state.flat &&
+      el('div', { class: 'tc-side' }, status, !state.flat &&
         icon('⌃', 'Collapse ' + state.name, () => collapse(state), { class: 'ib xs', 'aria-expanded': 'true', disabled: Boolean(state.busy) })),
       el('div', { class: 'tc-sub' }, authLabels[add.auth] && chip(authLabels[add.auth], 'tag muted'),
         el('span', {}, origin(add)), add.source?.label && add.source.label !== 'Pasted' && el('span', {}, add.source.label),
