@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { uiHeaders } from './ui-access.mjs';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -49,18 +50,16 @@ function isolate(t) {
 }
 
 async function serve(t, latest) {
-  const { server, launchToken } = createUiServer({ latest });
+  const { server, connectKey } = createUiServer({ latest });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const session = await fetch(origin + '/api/session', { method: 'POST', headers: { Authorization: 'Bearer ' + launchToken } });
-  assert.equal(session.status, 200);
-  const { token } = await session.json();
+  const access = await uiHeaders(origin, connectKey);
   function request(route, method = 'GET', body, authorized = true) {
     return fetch(origin + '/api/' + route, {
       method,
-      headers: { ...(authorized && { Authorization: 'Bearer ' + token }), ...(body && { 'Content-Type': 'application/json' }) },
+      headers: { ...(authorized ? access : { Origin: access.Origin }), ...(body && { 'Content-Type': 'application/json' }) },
       body: JSON.stringify(body),
     });
   }

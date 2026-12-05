@@ -3,7 +3,7 @@
 import { object } from '../config.js';
 import { redact, redactEnvSecrets } from '../redact.js';
 import type { Failure } from '../types.js';
-import { isThreadSetupError, messageCause } from './codex-causes.js';
+import { isThreadSetupError, messageCause, threadHostToolFailure } from './codex-causes.js';
 import { date, failed, text } from './shared.js';
 
 export function retryHeaderMs(value: unknown): number | undefined {
@@ -103,7 +103,12 @@ export function codexFailure(error: Record<string, unknown> | undefined,
   if (classification && !method && !detail) return classification;
   const label = classification ? `${where} (${classification.reason})` : where;
   const reason = detail ? `${label}: ${detail}` : label;
-  return classification ? { ...classification, reason } : failed(reason);
+  if (classification) return { ...classification, reason };
+  if (method && context?.hostMcpNames?.size) {
+    const hostTool = threadHostToolFailure(error, method);
+    if (hostTool && context.hostMcpNames.has(hostTool.name)) return outage(reason);
+  }
+  return failed(reason);
 }
 
 export function goFailure(value: unknown): Failure | undefined {
