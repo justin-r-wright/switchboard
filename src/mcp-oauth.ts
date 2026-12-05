@@ -303,7 +303,7 @@ export async function signOut(resource: string, store: SecretStore, fetcher: typ
     status: 'needs-sign-in', signedInAt: undefined, refreshedAt: undefined, lastError: undefined, probedAt: timestamp(),
   }));
   return withServerLock(resource, async () => {
-    if (authEntry(resource)?.status === 'signed-in') return false;
+    if (authEntry(resource)?.status === 'signed-in') return { status: 'signed-in', revoked: false } as const;
     let revoked = false;
     try {
       const key = await store.getKey(sha256(resource));
@@ -327,6 +327,6 @@ export async function signOut(resource: string, store: SecretStore, fetcher: typ
       }
     } catch { /* Unreadable credentials cannot be revoked. */ }
     await deleteTokens(resource, store);
-    return revoked;
+    return { status: 'needs-sign-in', revoked } as const;
   });
 }

@@ -7,7 +7,7 @@ import { claudeConfigServers, type McpConfig, type McpServer } from './mcp.js';
 import { endpointUrl, lockedNetworkEnv, loopbackHostname, record, validScope, validToken } from './mcp-network.js';
 import type { SecretStore } from './secret-store.js';
 import { statePath } from './state.js';
-import { atomicJson, readPrivate, withLock } from './storage.js';
+import { atomicJson, InvalidPrivateFileError, readPrivate, withLock } from './storage.js';
 
 const statuses = ['unknown', 'needs-sign-in', 'open', 'signed-in', 'sign-in-again', 'unsupported'] as const;
 export const authErrors = [
@@ -189,7 +189,7 @@ function privateAuthDirectory(path: string): boolean {
   const info = lstatSync(path, { throwIfNoEntry: false });
   if (!info) return false;
   if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) {
-    throw new Error('MCP sign-ins require private state directories');
+    throw new InvalidPrivateFileError('MCP sign-ins require private state directories');
   }
   return true;
 }
@@ -222,13 +222,17 @@ function validTokens(value: unknown, resource: string): value is Tokens {
     (value.expiresAt === undefined || (typeof value.expiresAt === 'number' && Number.isFinite(value.expiresAt)));
 }
 
-function readEnvelope(resource: string) {
+function readEnvelope(path: string) {
   if (!privateAuthDirectory(statePath('mcp-auth')) || !privateAuthDirectory(tokenDir())) return;
-  const raw = readPrivate(tokenPath(resource), tokenReadOptions);
+  const raw = readPrivate(path, tokenReadOptions);
   if (raw === undefined) return;
-  const envelope: unknown = JSON.parse(raw);
-  if (!record(envelope) || envelope.v !== 1 || !ciphertext(envelope.iv, 12) ||
-      !ciphertext(envelope.tag, 16) || !ciphertext(envelope.data)) throw new Error('Invalid token file');
+  let envelope: unknown;
+  try { envelope = JSON.parse(raw); }
+  catch { throw new InvalidPrivateFileError('Invalid token file'); }
+  if (!record(envelope) || envelope.v !== 1 || typeof envelope.resource !== 'string' ||
+      !ciphertext(envelope.iv, 12) || !ciphertext(envelope.tag, 16) || !ciphertext(envelope.data)) {
+    throw new InvalidPrivateFileError('Invalid token file');
+  }
   return { resource: envelope.resource, iv: envelope.iv, tag: envelope.tag, data: envelope.data };
 }
 
@@ -242,7 +246,7 @@ function decryptTokens(resource: string, key: Buffer, envelope: NonNullable<Retu
 }
 
 export function readTokens(resource: string, key: Buffer): Tokens | undefined {
-  const envelope = readEnvelope(resource);
+  const envelope = readEnvelope(tokenPath(resource));
   return envelope && decryptTokens(resource, key, envelope);
 }
 
@@ -302,8 +306,12 @@ export async function storeSignIn(tokens: Tokens, store: SecretStore, signal?: A
 export async function loadSignedIn(resource: string, store: SecretStore) {
   if (authEntry(resource)?.status !== 'signed-in') return;
   let envelope;
-  try { envelope = readEnvelope(resource); }
-  catch { await invalidateTokens(resource, store); return; }
+  try { envelope = readEnvelope(tokenPath(resource)); }
+  catch (error) {
+    if (!(error instanceof InvalidPrivateFileError)) throw error;
+    await invalidateTokens(resource, store);
+    return;
+  }
   if (!envelope) return;
   const key = await store.getKey(sha256(resource));
   if (!key) {
@@ -348,17 +356,18 @@ export async function recoverOrphanTokens(store: SecretStore): Promise<void> {
     await withLock(statePath(`mcp-auth/locks/${id}`), async () => {
       if (readMcpAuthIndex().servers.some(row => indexed(row, id))) return;
       const path = statePath(`mcp-auth/tokens/${file}`);
-      let resource: string | undefined;
-      try {
-        const value: unknown = JSON.parse(readPrivate(path, tokenReadOptions) ?? 'null');
-        if (record(value) && typeof value.resource === 'string' &&
-            canonicalUrl(value.resource) === value.resource && sha256(value.resource) === id) resource = value.resource;
-      } catch { /* Invalid envelopes are removed below. */ }
-      if (resource) {
+      let envelope;
+      try { envelope = readEnvelope(path); }
+      catch (error) {
+        // Leave an unreadable credential available for the next recovery pass.
+        if (!(error instanceof InvalidPrivateFileError)) return;
+      }
+      if (envelope && canonicalUrl(envelope.resource) === envelope.resource && sha256(envelope.resource) === id) {
+        const { resource } = envelope;
         const key = await store.getKey(id);
         let tokens: Tokens | undefined;
         if (key) {
-          try { tokens = readTokens(resource, key); } catch { /* Invalid envelope. */ }
+          try { tokens = decryptTokens(resource, key, envelope); } catch { /* Invalid envelope. */ }
         }
         if (tokens) {
           const { issuer, scope } = tokens;

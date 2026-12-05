@@ -3,8 +3,9 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createCipheriv, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { request } from 'node:http';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
   renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -407,6 +408,41 @@ test('mcp auth signs out while a refresh is rotating credentials', async t => {
   assert.equal(authEntry(f.resource).status, 'needs-sign-in');
 });
 
+test('mcp auth sign-out reports a conflict when a sign-in finishes first', async t => {
+  const f = await setup(t);
+  await f.signIn();
+  const { callback } = await f.pair();
+  const storing = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const setKey = f.store.setKey;
+  t.mock.method(f.store, 'setKey', async (id, key) => {
+    storing.resolve();
+    await finish.promise;
+    await setKey(id, key);
+  });
+  const signIn = get(callback);
+  await Promise.race([storing.promise, signIn.then(() => assert.fail('Callback finished before writing its key'))]);
+
+  let signOut;
+  try {
+    signOut = f.api('/sign-out', { resource: f.resource });
+    for (let i = 0; i < 50 && authEntry(f.resource)?.status === 'signed-in'; i++) await delay(10);
+    assert.equal(authEntry(f.resource).status, 'needs-sign-in');
+  } finally { finish.resolve(); }
+
+  assert.equal((await signIn).status, 200);
+  const result = await signOut;
+  assert.equal(result.status, 409);
+  assert.deepEqual(await result.json(), { error: 'sign_out_conflict', status: 'signed-in', revoked: false });
+  assert.equal((await (await f.api('')).json()).servers[0].status, 'signed-in');
+  assert.equal(readTokens(f.resource, f.key()).accessToken, f.access);
+  assert.equal(f.requests.some(req => req.path === '/revoke'), false);
+
+  const retry = await f.api('/sign-out', { resource: f.resource });
+  assert.equal(retry.status, 200);
+  assert.deepEqual(await retry.json(), { status: 'needs-sign-in', revoked: true });
+});
+
 test('mcp proxy backs off a transient refresh and records a valid step-up challenge', async t => {
   await t.test('refresh backoff', async t => {
     const f = await setup(t, { refreshFail: 'transient', rejectBearer: true });
@@ -433,14 +469,72 @@ test('mcp proxy backs off a transient refresh and records a valid step-up challe
   });
 });
 
-test('mcp proxy rejects symlinked and transplanted token envelopes', async t => {
-  for (const variant of ['symlink', 'moved', 'inner']) await t.test(variant, async t => {
+test('mcp auth preserves credentials when reading the token file fails temporarily', async t => {
+  const f = await setup(t);
+  await f.signIn();
+  const path = tokenPath(f.resource);
+  const saved = readFileSync(path);
+  const key = f.key();
+  const open = fs.openSync;
+  let failure = 'EMFILE';
+  const stub = t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (file === path && failure) throw Object.assign(new Error('fixture token read failed'), { code: failure });
+    return open(file, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { stub.mock.restore(); syncBuiltinESMExports(); });
+
+  const proxy = launchProxy(t, f);
+  // Each upstream request fails while the same saved credentials remain available for retry.
+  for (const code of ['EMFILE', 'EIO', 'EACCES']) {
+    failure = code;
+    const result = await proxy.send('initialize');
+    failure = undefined;
+    assert.equal(existsSync(path), true, code);
+    assert.deepEqual(f.key(), key);
+    assert.equal(authEntry(f.resource).status, 'signed-in');
+    assert.deepEqual(readFileSync(path), saved);
+    assert.equal(result.error?.code, -32000, code);
+  }
+  await ready(proxy);
+  echoed(await proxy.echo());
+
+  atomicJson(indexPath(), { v: 1, servers: [] });
+  failure = 'EIO';
+  const list = await f.api('');
+  failure = undefined;
+  assert.equal(list.status, 200);
+  assert.deepEqual((await list.json()).servers, []);
+  assert.deepEqual(readFileSync(path), saved);
+  assert.deepEqual(f.key(), key);
+  assert.equal((await (await f.api('')).json()).servers[0].status, 'signed-in');
+});
+
+test('mcp proxy invalidates unsafe and tampered token envelopes', async t => {
+  for (const variant of ['symlink', 'mode', 'unreadable wrong owner', 'json', 'moved', 'inner']) await t.test(variant, async t => {
     const f = await setup(t);
     await f.signIn();
     const path = tokenPath(f.resource);
     if (variant === 'symlink') {
       renameSync(path, path + '.good');
       symlinkSync(path + '.good', path);
+    } else if (variant === 'mode') {
+      chmodSync(path, 0o644);
+    } else if (variant === 'unreadable wrong owner') {
+      const { openSync, lstatSync } = fs;
+      const open = t.mock.method(fs, 'openSync', (file, ...args) => {
+        if (file === path) throw Object.assign(new Error('fixture access denied'), { code: 'EACCES' });
+        return openSync(file, ...args);
+      });
+      const stat = t.mock.method(fs, 'lstatSync', (file, ...args) => {
+        const info = lstatSync(file, ...args);
+        if (file === path && info) info.uid = process.getuid() + 1;
+        return info;
+      });
+      syncBuiltinESMExports();
+      t.after(() => { open.mock.restore(); stat.mock.restore(); syncBuiltinESMExports(); });
+    } else if (variant === 'json') {
+      writeFileSync(path, 'invalid json');
     } else if (variant === 'moved') {
       const other = f.origin + '/other';
       await recordMcpServers([http(other, {}, 'other')], 'acp');
