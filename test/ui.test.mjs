@@ -21,7 +21,7 @@ import { routeStatus, saveConfig, validateConfig } from '../dist/index.js';
 import { claudeAllowance } from '../dist/adapters/claude.js';
 import { runClass } from '../dist/router.js';
 import { appendRun, readRuns, recordCap, statePath } from '../dist/state.js';
-import { recordMcpServers } from '../dist/mcp-auth.js';
+import { recordMcpServers, updateAuthEntry } from '../dist/mcp-auth.js';
 import { openTimeline, publishProviderLog, readTimeline, retention } from '../dist/timeline.js';
 
 const goUsageStub = fileURLToPath(new URL('./go-usage-stub.mjs', import.meta.url));
@@ -715,6 +715,11 @@ function loadUi({ fetch, timers, globals } = {}) {
       for (const child of this.children) if (child instanceof FakeNode) child.parent = undefined;
       this.children = items;
       for (const child of items) if (child instanceof FakeNode) child.parent = this;
+    },
+    replaceWith(node) {
+      if (!this.parent) return;
+      const parent = this.parent;
+      parent.replaceChildren(...parent.children.map(child => child === this ? node : child));
     },
     append(...items) {
       this.children.push(...items);
@@ -3166,7 +3171,7 @@ function hasClass(node, name) {
 }
 
 function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, clipboardReject = false,
-  signInsFetch, browserOpen, extra = {}, mockClock = true } = {}) {
+  signInsFetch, classToolsFetch, browserOpen, extra = {}, mockClock = true } = {}) {
   if (mockClock) t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.parse('2026-11-30T20:00:00Z') });
   const copied = [];
   const selectedNodes = [];
@@ -3207,6 +3212,7 @@ function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, cl
     },
     fetch: async (url, options) => {
       if (url.startsWith('/api/mcp-auth') && signInsFetch) return signInsFetch(url, options);
+      if (['/api/config', '/api/class-tools'].includes(url) && classToolsFetch) return classToolsFetch(url, options);
       if (url === '/api/hosts') {
         hostsCallCount++;
         const res = await hostsHandler(hostsCallCount);
@@ -3222,6 +3228,7 @@ function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, cl
         '/api/cli-versions': { tools: [], checkedAt: '2026-11-30T20:00:00.000Z' },
         '/api/usage': { revision: 'r1', accounts: [] },
         '/api/mcp-auth': { supported: false, probing: false, full: false, servers: [] },
+        '/api/class-tools': { oauthSupported: false, catalog: [], classes: [] },
       };
       return { ok: true, status: 200, json: async () => payloads[url] ?? {} };
     },
@@ -3263,7 +3270,7 @@ function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, cl
     for (const timer of intervals) clearInterval(timer);
   });
   ui.byId('tab-classes').setAttribute('data-tab', 'classes');
-  ui.evaluate('setupPage = () => el("div"); checkRoutes = () => {};');
+  ui.evaluate('setupPage = () => el("div"); checkRoutes = () => {}; updateRouteCard = () => {};');
   return {
     ...ui,
     copied,
@@ -3762,4 +3769,250 @@ test('Connect apps handles copy failure fallback, edge states, and narrow-width 
     narrowUi.byId('connect-button').dispatch('click');
     assert.equal(narrowUi.document.activeElement?.id, 'connect-button');
   });
+});
+
+test('Classes shares fixture OAuth sign-in, validates URLs and keeps credentials out of settings', async t => {
+  isolate(t);
+  const fixture = await startOAuthMcpFixture();
+  t.after(fixture.close);
+  const keys = new Map();
+  const { server, connectKey } = createUiServer({ mcpAuth: { store: {
+    async getKey(id) { return keys.get(id); },
+    async setKey(id, key) { keys.set(id, key); },
+    async deleteKey(id) { keys.delete(id); },
+  } } });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const headers = await uiHeaders(origin, connectKey);
+  const api = (path, options) => fetch(origin + path, { ...options, headers: { ...options?.headers, ...headers } });
+  saveConfig({
+    version: 1,
+    accounts: [{ id: 'claude-a', provider: 'claude', home: 'fixture' }],
+    classes: ['first', 'second'].map(name => ({ name, routes: [{ account: 'claude-a', model: 'haiku', effort: null }] })),
+  });
+  const seen = { name: 'host-tool', type: 'http', url: 'https://host.example.test/mcp' };
+  await recordMcpServers([seen], 'multica');
+  await updateAuthEntry(seen.url, row => { row.status = 'unsupported'; });
+
+  const authorizations = [], opened = [], storage = [], logs = [];
+  let browserResponse;
+  const ui = connectUiHarness(t, {
+    mockClock: false, narrow: true, classToolsFetch: api,
+    signInsFetch: async (path, options) => {
+      const response = await api(path, options);
+      if (path.endsWith('/sign-in') && response.ok) authorizations.push((await response.clone().json()).authorizeUrl);
+      return response;
+    },
+    browserOpen: (...args) => { opened.push(args); browserResponse = fetch(args[0]); },
+    extra: {
+      localStorage: { getItem: () => null, setItem: (...values) => storage.push(values) },
+      sessionStorage: { getItem: () => null, setItem: (...values) => storage.push(values) },
+      console: { log: (...args) => logs.push(args), warn: (...args) => logs.push(args), error: (...args) => logs.push(args) },
+    },
+  });
+  const harness = classToolsHarness(ui);
+  const { click, fill, waitFor, text, row, find } = harness;
+  const privateValuesAbsent = () => {
+    const dom = JSON.stringify(findNodes(ui.byId('panel'), () => true).map(node => [node.attrs, nodeText(node)]));
+    for (const secret of [...fixture.secrets, ...authorizations, ...authorizations.map(url => new URL(url).searchParams.get('state'))]) {
+      assert.equal(dom.includes(secret), false);
+      assert.equal(JSON.stringify([storage, logs]).includes(secret), false);
+    }
+  };
+
+  await ui.evaluate('connect()');
+  click('class-select-0');
+  assert.equal(find('class-tools').getAttribute('aria-busy'), 'true');
+  await waitFor(() => /No tools yet/.test(text()));
+  click('add-class-tool');
+  assert.match(text(), /Seen in Multica as host-tool/);
+  assert.equal(ui.document.activeElement.id, 'tool-search');
+  ui.byId('tool-search').dispatch('keydown', { key: 'Enter' });
+  assert.match(nodeText(row('host-tool')), /Not saved yet/);
+  assert.equal(ui.evaluate('draft.classes[0].tools[0].server'), seen.name);
+
+  click('add-class-tool');
+  click('tool-picker-url');
+  fill('tool-form-name', 'fixture');
+  fill('tool-form-url', fixture.resource + '?q=synthetic');
+  await waitFor(() => find('tool-form-url').getAttribute('aria-invalid') === 'true');
+  assert.match(nodeText(find('tool-form-url-error')), /no \?query/);
+  await ui.evaluate('persist()');
+  assert.match(nodeText(ui.byId('savebar')), /Use an https address/);
+  assert.deepEqual((await (await api('/api/config')).json()).config.toolServers, undefined);
+  assert.deepEqual(fixture.requests, []);
+
+  fill('tool-form-url', fixture.resource + '/');
+  await waitFor(() => !find('tool-form-submit').disabled);
+  find('tool-form-submit').parent.parent.dispatch('submit');
+  await waitFor(() => /Check the address/.test(text()));
+  assert.equal(ui.document.activeElement.id, 'tool-picker-heading');
+  assert.match(text(), /trailing \/ dropped/);
+  assert.ok(findNodes(find('class-tools'), node => hasClass(node, 'canon-dd'))
+    .some(node => nodeText(node).replaceAll(' ', '') === fixture.resource));
+  harness.clickLabel('Cancel');
+  assert.equal(ui.evaluate('draft.toolServers.length'), 1);
+  await waitFor(() => !find('tool-form-submit').disabled);
+  find('tool-form-submit').parent.parent.dispatch('submit');
+  harness.clickLabel('Add to first');
+  assert.match(nodeText(row('fixture')), /Not saved yet.*Save to sign in/);
+  assert.deepEqual(fixture.requests, []);
+
+  await ui.evaluate('persist()');
+  await waitFor(() => find('class-tool-fixture-action'));
+  click('class-tool-fixture-action');
+  await waitFor(() => find('class-tool-fixture-reach'));
+  const reach = findNodes(row('fixture'), node => hasClass(node, 'reach'))[0];
+  const reachText = nodeText(reach).replaceAll(' ', '');
+  assert.ok(reachText.includes(fixture.resource));
+  assert.ok(reachText.includes(fixture.issuer));
+  assert.ok(reachText.includes('challenge_scope'));
+  assert.match(nodeText(reach), /Used by.*Classes.*first/);
+  assert.equal(opened.length, 0);
+  privateValuesAbsent();
+  click('class-tool-fixture-confirm');
+  assert.deepEqual(opened, [[authorizations[0], '_blank', 'noopener,noreferrer']]);
+  assert.equal((await browserResponse).status, 200);
+  await waitFor(() => /Signed in/.test(nodeText(row('fixture'))));
+  privateValuesAbsent();
+
+  click('class-select-1');
+  click('add-class-tool');
+  fill('tool-search', 'fixture');
+  ui.byId('tool-search').dispatch('keydown', { key: 'Enter' });
+  assert.match(nodeText(row('fixture')), /Signed in/);
+  assert.equal(opened.length, 1);
+
+  click('class-tool-fixture-actions');
+  harness.clickLabel('Remove from second');
+  assert.equal(row('fixture'), undefined);
+  assert.match(nodeText(ui.byId('toast')), /Removed fixture. Its sign-in stays/);
+  assert.equal((await (await api('/api/mcp-auth')).json()).servers.find(server =>
+    server.resource === fixture.resource).status, 'signed-in');
+  privateValuesAbsent();
+});
+
+function classToolsHarness(ui) {
+  const panel = ui.byId('panel');
+  const find = id => findNodes(panel, node => node.id === id)[0];
+  const waitFor = async (condition, description = 'Expected class tools state') => {
+    for (let attempt = 0; attempt < 650; attempt++) {
+      if (condition()) return;
+      await delay(10);
+    }
+    assert.fail(description + ': ' + nodeText(panel));
+  };
+  return {
+    find, waitFor, text: () => nodeText(find('class-tools')), row: name => find('class-tool-' + name),
+    click(id) { assert.ok(find(id), 'missing ' + id); find(id).dispatch('click'); },
+    clickLabel(label) {
+      const button = findNodes(panel, node => node.tag === 'button' && nodeText(node) === label)[0];
+      assert.ok(button, 'missing ' + label);
+      button.dispatch('click');
+    },
+    fill(id, value) {
+      const field = find(id);
+      assert.ok(field, 'missing ' + id);
+      field.value = value;
+      field.dispatch('input', { target: field });
+    },
+  };
+}
+
+test('Classes explains route, collision and command status and confirms each command change before writing', async t => {
+  const root = isolate(t);
+  const checkout = join(root, 'checkout');
+  mkdirSync(join(checkout, '.git'), { recursive: true });
+  const { server, connectKey } = createUiServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const headers = await uiHeaders(origin, connectKey);
+  const api = (path, options) => fetch(origin + path, { ...options, headers: { ...options?.headers, ...headers } });
+  saveConfig({
+    version: 1,
+    accounts: [
+      { id: 'agy-a', provider: 'agy', home: 'fixture' },
+      { id: 'claude-a', provider: 'claude', home: 'fixture' },
+    ],
+    toolServers: [{ name: 'collision', type: 'http', url: 'https://class.example.test/mcp' },
+      { name: 'missing', type: 'stdio', command: 'this-command-does-not-exist', cwd: checkout }],
+    toolSets: [{ name: 'bundle', servers: ['missing'] }],
+    classes: [{ name: 'coding', tools: [{ set: 'bundle' }, { server: 'collision' }],
+      routes: [
+        { account: 'claude-a', model: 'haiku', effort: null },
+        { account: 'agy-a', model: 'gemini', effort: null },
+      ] }],
+  });
+  await recordMcpServers([{ name: 'collision', type: 'http', url: 'https://app.example.test/mcp' }], 'acp');
+  await recordMcpServers([{ name: 'collision', type: 'http', url: 'https://class.example.test/mcp' }], 'switchboard');
+  for (const url of ['https://class.example.test/mcp', 'https://app.example.test/mcp']) {
+    await updateAuthEntry(url, row => { row.status = 'unsupported'; });
+  }
+  await appendRun({ run: 'run-class-tools-ui', started: new Date().toISOString(), platform: 'acp', class: 'coding', outcome: 'ok',
+    tools: { host: ['host-missed', 'host-ran'], class: ['collision', 'missing'],
+      withheld: [{ name: 'collision', cause: 'name conflict' }] },
+    attempts: [
+      { provider: 'claude', outcome: 'error', hostTools: { forwarded: ['host-missed', 'host-ran'],
+        unavailable: [{ name: 'host-missed', cause: 'failed to start' }] } },
+      { provider: 'agy', outcome: 'ok', hostTools: { forwarded: ['host-missed', 'host-ran'],
+        unavailable: [{ name: 'host-missed', cause: 'unsupported by this provider' },
+          { name: 'host-ran', cause: 'unsupported by this provider' }] } },
+    ] });
+  let fail = true;
+  const ui = connectUiHarness(t, { mockClock: false, classToolsFetch: (path, options) =>
+    fail && path === '/api/class-tools' ? Response.json({ error: 'untrusted error' }, { status: 500 }) : api(path, options) });
+  const { click, clickLabel, fill, waitFor, row, text, find } = classToolsHarness(ui);
+  const saveArea = ui.byId('tool-save-check');
+  const save = () => ui.evaluate('persist()');
+  await ui.evaluate('connect()');
+  await waitFor(() => /Couldn't load tools/.test(text()));
+  assert.match(text(), /Not checked/);
+  assert.doesNotMatch(text(), /untrusted error/);
+  fail = false;
+  click('retry-class-tools');
+  await waitFor(() => /Name conflict/.test(text()));
+  assert.match(nodeText(row('collision')), /Name conflict.*Last run: name conflict.*OpenBot.*Happened on the last run/);
+  for (const address of ['https://class.example.test/mcp', 'https://app.example.test/mcp']) {
+    assert.ok(nodeText(row('collision')).replaceAll(' ', '').includes(address));
+  }
+  for (const name of ['collision', 'missing']) {
+    assert.ok(findNodes(row(name), node => hasClass(node, 'rstrip'))[0].getAttribute('aria-label').includes(`agy routes run without ${name}`));
+  }
+  assert.match(nodeText(row('missing')), /SET bundle/);
+  assert.match(nodeText(row('missing')), /Switchboard can't find this command.*In a Git checkout/);
+  assert.match(text(), /host-missed.*didn't run.*host-ran.*not on agy/);
+  assert.equal(findNodes(find('class-tools'), node => hasClass(node, 'hollow')).length, 2);
+
+  click('add-class-tool');
+  click('tool-picker-command');
+  fill('tool-form-name', 'echo');
+  fill('tool-form-command', 'echo');
+  fill('tool-form-args', 'first');
+  await waitFor(() => !find('tool-form-submit').disabled);
+  assert.match(text(), /Runs \/.*echo.*Private Switchboard folder/);
+  find('tool-form-submit').parent.parent.dispatch('submit');
+  await save();
+  assert.match(nodeText(saveArea), /Check 1 command.*New.*first.*Arguments are saved in plain text/);
+  findNodes(saveArea, node => node.tag === 'button' && nodeText(node) === 'Cancel')[0].dispatch('click');
+  assert.equal((await (await api('/api/config')).json()).config.toolServers.length, 2);
+  assert.equal(ui.document.activeElement.id, 'save-config');
+
+  await save();
+  findNodes(saveArea, node => node.tag === 'button' && nodeText(node) === 'Save')[0].dispatch('click');
+  await waitFor(() => /Local command/.test(nodeText(row('echo'))));
+  assert.equal((await (await api('/api/config')).json()).config.toolServers.at(-1).args[0], 'first');
+
+  click('class-tool-echo-actions');
+  clickLabel('Edit…');
+  fill('tool-form-args', 'second');
+  await waitFor(() => !find('tool-form-submit').disabled);
+  find('tool-form-submit').parent.parent.dispatch('submit');
+  await save();
+  assert.match(nodeText(saveArea), /Args changed.*second.*Arguments are saved in plain text/);
+  findNodes(saveArea, node => node.id === 'tool-save-heading')[0].parent.dispatch('keydown', { key: 'Escape' });
+  assert.equal((await (await api('/api/config')).json()).config.toolServers.at(-1).args[0], 'first');
 });

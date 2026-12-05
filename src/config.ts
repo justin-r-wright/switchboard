@@ -136,7 +136,11 @@ export function validateConfig(value: unknown): Config {
   return parseConfig(value);
 }
 
-function parseConfig(value: unknown, settingsDraft = false): Config {
+export function validateClassToolsDraft(value: unknown): Config {
+  return parseConfig(value, true, true);
+}
+
+function parseConfig(value: unknown, settingsDraft = false, toolsPreview = false): Config {
   const config = requiredObject(value, 'config');
   if (config.version !== 1) throw new ConfigError('version', 'expected 1');
   const accountIds = new Set<string>();
@@ -223,6 +227,12 @@ function parseConfig(value: unknown, settingsDraft = false): Config {
       }
     }
     const routes = array(routeClass.routes, `${field}.routes`);
+    // The tools preview only reads route targets to identify their providers.
+    // Route editing may leave a class without a route or model until Save.
+    if (toolsPreview) {
+      routes.forEach((route, index) => requiredObject(route, `${field}.routes[${index}]`));
+      continue;
+    }
     if (!routes.length) throw new ConfigError(`${field}.routes`, 'at least one route is required');
     for (const [routeIndex, entry] of routes.entries()) {
       const path = `${field}.routes[${routeIndex}]`;
