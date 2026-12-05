@@ -1,14 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { connectUi, uiHeaders } from './ui-access.mjs';
+import { startOAuthMcpFixture } from './fixtures/oauth-mcp-server.mjs';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { request } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { createServer, request } from 'node:http';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import vm from 'node:vm';
 import { createUiServer, defaultUiPort, startUi } from '../dist/ui/server.js';
 import { analyticsHistory } from '../dist/ui/analytics.js';
@@ -17,6 +21,7 @@ import { routeStatus, saveConfig, validateConfig } from '../dist/index.js';
 import { claudeAllowance } from '../dist/adapters/claude.js';
 import { runClass } from '../dist/router.js';
 import { appendRun, readRuns, recordCap, statePath } from '../dist/state.js';
+import { recordMcpServers, updateAuthEntry } from '../dist/mcp-auth.js';
 import { openTimeline, publishProviderLog, readTimeline, retention } from '../dist/timeline.js';
 
 const goUsageStub = fileURLToPath(new URL('./go-usage-stub.mjs', import.meta.url));
@@ -56,9 +61,9 @@ function isolate(t) {
   return root;
 }
 
-test('the UI launch link is single-use and each protected request needs a session token', async t => {
+test('settings require a browser cookie and a loopback Origin for mutations', async t => {
   isolate(t);
-  const { server, launchToken } = createUiServer();
+  const { server, connectKey } = createUiServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -68,6 +73,8 @@ test('the UI launch link is single-use and each protected request needs a sessio
 
   const denied = await fetch(origin);
   assert.equal(denied.status, 401);
+  assert.match(denied.headers.get('Content-Type'), /^text\/plain/);
+  assert.match(await denied.text(), /Run switchboard ui/);
   assert.equal(denied.headers.has('Access-Control-Allow-Origin'), false);
   const wrongHost = await new Promise((resolve, reject) => {
     const req = request(origin, { headers: { Host: `example.invalid:${port}` } }, response => {
@@ -80,26 +87,53 @@ test('the UI launch link is single-use and each protected request needs a sessio
   assert.equal(wrongHost.statusCode, 403);
   assert.equal(wrongHost.headers['access-control-allow-origin'], undefined);
 
-  const page = await fetch(`${origin}/?token=${launchToken}`);
+  const connect = await fetch(`${origin}/connect`);
+  const connectCode = (await connect.text()).match(/<script>([\s\S]*?)<\/script>/)[1];
+  assert.doesNotMatch(connectCode, new RegExp(connectKey));
+  assert.ok(connect.headers.get('Content-Security-Policy').includes(
+    `script-src 'sha256-${createHash('sha256').update(connectCode).digest('base64')}'`,
+  ));
+  assert.equal((await connectUi(origin, connectKey, { Origin: 'http://foreign.invalid' })).status, 403);
+  assert.equal((await connectUi(origin, 'wrong')).status, 401);
+  const redeemed = await connectUi(origin, connectKey);
+  assert.equal(redeemed.status, 200);
+  const cookie = redeemed.headers.get('Set-Cookie');
+  assert.match(cookie, /; HttpOnly; SameSite=Strict;/);
+  assert.doesNotMatch(cookie, new RegExp(connectKey));
+  const access = await uiHeaders(origin, connectKey);
+  assert.equal(access.Cookie, cookie.split(';')[0]);
+  const page = await fetch(origin, { headers: access });
   assert.equal(page.status, 200);
   const html = await page.text();
-  assert.doesNotMatch(html, new RegExp(launchToken));
+  assert.doesNotMatch(html, new RegExp(connectKey));
   const csp = page.headers.get('Content-Security-Policy');
   assert.match(csp, /frame-ancestors 'none'/);
   for (const tag of ['script', 'style']) {
     const markup = html.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))[1];
     assert.ok(csp.includes(`${tag}-src 'sha256-${createHash('sha256').update(markup).digest('base64')}'`));
   }
-  const redeem = () => fetch(origin + '/api/session', { method: 'POST', headers: { Authorization: 'Bearer ' + launchToken } });
-  const redeemed = await redeem();
-  assert.equal(redeemed.status, 200);
-  const { token } = await redeemed.json();
-  assert.notEqual(token, launchToken);
-  assert.equal((await redeem()).status, 401);
-  assert.equal((await fetch(origin + '/api/config')).status, 401);
-  assert.equal((await fetch(origin + '/api/config?token=' + token)).status, 401);
+  assert.equal((await fetch(origin + '/api/config', { headers: { Origin: origin } })).status, 401);
+  assert.equal((await fetch(origin + '/api/config', { headers: { Origin: origin, Cookie: access.Cookie } })).status, 401);
+  assert.equal((await fetch(origin + '/api/config', { headers: { ...access, Cookie: '' } })).status, 401);
+  assert.equal((await fetch(origin + '/api/config', { headers: { Authorization: 'Bearer ' + connectKey } })).status, 401);
+  assert.equal((await fetch(origin + '/api/config?token=' + connectKey)).status, 401);
+
+  for (const [method, path] of [
+    ['POST', 'account-check'], ['POST', 'account-sign-in'], ['POST', 'discover'],
+    ['POST', 'route-status'], ['POST', 'usage'], ['POST', 'cli-versions'],
+    ['POST', 'cli-update'], ['POST', 'cli-dismiss'], ['POST', 'ui-stop'],
+    ['PUT', 'config'], ['DELETE', 'config'],
+  ]) {
+    const send = headers => fetch(origin + '/api/' + path, { method, headers });
+    assert.equal((await send({ ...access, Origin: 'http://foreign.invalid' })).status, 403, path);
+    assert.equal((await send({ Cookie: access.Cookie })).status, 403, path);
+    assert.equal((await send({ Origin: origin })).status, 401, path);
+  }
+  assert.equal((await fetch(origin + '/api/usage', {
+    method: 'POST', headers: { ...access, Origin: `http://localhost:${port}` },
+  })).status, 200);
   const requestApi = (route, options = {}) => fetch(origin + '/api/' + route, {
-    ...options, headers: { Authorization: 'Bearer ' + token, ...options.headers },
+    ...options, headers: { ...access, ...options.headers },
   });
   const config = await requestApi('config');
   assert.equal(config.status, 200);
@@ -141,20 +175,18 @@ test('the UI launch link is single-use and each protected request needs a sessio
 
 test('oversized drafts reliably return 413 for both Content-Length and chunked uploads', async t => {
   isolate(t);
-  const { server, launchToken } = createUiServer();
+  const { server, connectKey } = createUiServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
   const port = server.address().port;
   const origin = `http://127.0.0.1:${port}`;
-  const { token } = await (await fetch(origin + '/api/session', {
-    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken },
-  })).json();
+  const access = await uiHeaders(origin, connectKey);
   const oversized = ' '.repeat(1024 * 1024 + 1);
   for (let i = 0; i < 20; i++) {
     const response = await fetch(origin + '/api/config', {
       method: 'PUT',
-      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      headers: { ...access, 'Content-Type': 'application/json' },
       body: oversized,
     });
     assert.equal(response.status, 413);
@@ -164,7 +196,7 @@ test('oversized drafts reliably return 413 for both Content-Length and chunked u
     const req = request(origin + '/api/config', {
       method: 'PUT',
       headers: {
-        Authorization: 'Bearer ' + token,
+        ...access,
         'Content-Type': 'application/json',
         'Transfer-Encoding': 'chunked',
       },
@@ -185,7 +217,7 @@ test('oversized drafts reliably return 413 for both Content-Length and chunked u
   });
   assert.equal(chunked.status, 413);
   assert.deepEqual(chunked.body, { error: 'Draft is too large' });
-  const followUp = await fetch(origin + '/api/config', { headers: { Authorization: 'Bearer ' + token } });
+  const followUp = await fetch(origin + '/api/config', { headers: access });
   assert.equal(followUp.status, 200);
 });
 
@@ -197,21 +229,18 @@ test('discovery is authenticated, validates draft accounts, and only probes scan
     mkdirSync(directory, { recursive: true });
     writeFileSync(join(directory, '.claude.json'), '');
   }
-  const { server, launchToken } = createUiServer();
+  const { server, connectKey } = createUiServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const redeemed = await fetch(origin + '/api/session', {
-    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken },
-  });
-  const { token } = await redeemed.json();
-  const discover = (accounts, authorization = token, contentType = 'application/json') => fetch(origin + '/api/discover', {
-    method: 'POST', headers: { 'Content-Type': contentType, Authorization: 'Bearer ' + authorization },
+  const access = await uiHeaders(origin, connectKey);
+  const discover = (accounts, cookie = access.Cookie, contentType = 'application/json') => fetch(origin + '/api/discover', {
+    method: 'POST', headers: { ...access, 'Content-Type': contentType, Cookie: cookie },
     body: JSON.stringify({ accounts }),
   });
   assert.equal((await discover([], '')).status, 401);
-  assert.equal((await discover([], token, 'text/plain')).status, 415);
+  assert.equal((await discover([], access.Cookie, 'text/plain')).status, 415);
   for (const shape of [null, {}, [null], [{ id: 'wrong', provider: 'unknown', home: '~' }],
     [{ id: 'wrong', provider: 'codex', home: '~', provides: [1] }]]) {
     const invalid = await discover(shape);
@@ -268,18 +297,15 @@ test('settings reads capabilities from each provider without probing a CLI or ch
   const cls = { name: 'pilot', requires: ['browser', 'gpu'], routes: [
     { account: 'codex', model: 'gpt-6.2-sol', effort: null },
   ] };
-  const { server, launchToken } = createUiServer();
+  const { server, connectKey } = createUiServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const session = await fetch(origin + '/api/session', {
-    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken },
-  });
-  const { token } = await session.json();
+  const access = await uiHeaders(origin, connectKey);
   const check = async (selected, draftAccounts = accounts) => {
     const response = await fetch(origin + '/api/route-status', {
-      method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      method: 'POST', headers: { ...access, 'Content-Type': 'application/json' },
       body: JSON.stringify({ accounts: draftAccounts, selected, includeCapabilities: true }),
     });
     assert.equal(response.status, 200);
@@ -345,19 +371,17 @@ test('route status shares router guards and ignores usage windows for other mode
 });
 
 async function startUiApi(t) {
-  const { server, launchToken } = createUiServer();
+  const { server, connectKey } = createUiServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
-  const origin = 'http://127.0.0.1:' + server.address().port + '/api/';
-  const { token } = await (await fetch(origin + 'session', {
-    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken, Connection: 'close' },
-  })).json();
-  return (path, method = 'GET', authenticated = true, data) => fetch(origin + path, {
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const access = await uiHeaders(origin, connectKey);
+  return (path, method = 'GET', authenticated = true, data) => fetch(origin + '/api/' + path, {
     method,
     headers: {
       Connection: 'close', // Each request closes its socket when the response completes.
-      ...(authenticated ? { Authorization: 'Bearer ' + token } : {}),
+      ...(authenticated ? access : { Origin: access.Origin }),
       ...(data === undefined ? {} : { 'Content-Type': 'application/json' }),
     },
     body: data === undefined ? undefined : JSON.stringify(data),
@@ -692,6 +716,11 @@ function loadUi({ fetch, timers, globals } = {}) {
       this.children = items;
       for (const child of items) if (child instanceof FakeNode) child.parent = this;
     },
+    replaceWith(node) {
+      if (!this.parent) return;
+      const parent = this.parent;
+      parent.replaceChildren(...parent.children.map(child => child === this ? node : child));
+    },
     append(...items) {
       this.children.push(...items);
       for (const child of items) if (child instanceof FakeNode) child.parent = this;
@@ -780,7 +809,7 @@ function loadUi({ fetch, timers, globals } = {}) {
     window: { addEventListener() {}, scrollY: 0, scrollTo() {}, ...globals?.window },
     location: { href: 'http://127.0.0.1/', pathname: '/' },
     history: { replaceState() {} },
-    sessionStorage: { getItem: () => fetch ? 'fake-session' : null, setItem() {}, removeItem() {} },
+    localStorage: { getItem: () => null },
     ...globals?.extra,
   };
   vm.createContext(context);
@@ -888,7 +917,6 @@ test('Accounts renders the generic blocked message for an unrecognized Claude ru
     saved = { version: 1, accounts: [{ id: '${id}', provider: 'claude', home: 'fixture' }], classes: [] };
     draft = structuredClone(saved);
     revision = 'fixture';
-    session = 'fixture-session';
     pane = 'accounts';
   `);
 
@@ -923,7 +951,6 @@ test('Check again keeps a run refusal until the next passing run refreshes the A
     saved = { version: 1, accounts: [{ id: '${id}', provider: 'claude', home: 'fixture' }], classes: [] };
     draft = structuredClone(saved);
     revision = '${revision}';
-    session = 'fixture-session';
     pane = 'accounts';
   `);
   const card = () => nodeText(byId('account-card-' + id));
@@ -2321,16 +2348,13 @@ test('Analytics cap window clips time but counts full tokens for the attempts it
 });
 
 async function historyApi(t) {
-  const { server, launchToken } = createUiServer();
+  const { server, connectKey } = createUiServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}/api`;
-  const redeemed = await fetch(base + '/session', {
-    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken },
-  });
-  const { token } = await redeemed.json();
-  const api = path => fetch(base + path, { headers: { Authorization: 'Bearer ' + token } });
+  const access = await uiHeaders(base, connectKey);
+  const api = path => fetch(base + path, { headers: access });
   return { base, api };
 }
 
@@ -2646,18 +2670,15 @@ async function recoveryServer(t, accounts) {
   const root = isolate(t);
   process.env.XDG_CONFIG_HOME = join(root, 'home', '.config');
   saveConfig({ version: 1, accounts, classes: [] });
-  const { server, launchToken } = createUiServer();
+  const { server, connectKey } = createUiServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
   const url = 'http://127.0.0.1:' + server.address().port + '/api/';
-  const redeemed = await fetch(url + 'session', {
-    method: 'POST', headers: { Authorization: 'Bearer ' + launchToken },
-  });
-  const { token } = await redeemed.json();
-  const requestApi = (endpoint, body, authorization = token) => fetch(url + endpoint, {
+  const access = await uiHeaders(url, connectKey);
+  const requestApi = (endpoint, body, cookie = access.Cookie) => fetch(url + endpoint, {
     method: body ? 'POST' : 'GET',
-    headers: { Authorization: 'Bearer ' + authorization, 'Content-Type': 'application/json' },
+    headers: { ...access, Cookie: cookie, 'Content-Type': 'application/json' },
     body: body && JSON.stringify(body),
   });
   const { revision } = await (await requestApi('config')).json();
@@ -3013,110 +3034,102 @@ async function launchUiCli(t, args) {
   return { child, line, stop };
 }
 
-test('switchboard ui --port keeps the requested port across restarts and preserves launch-token and Host checks', async t => {
-  isolate(t);
+const runUiCli = (args, env = process.env) => promisify(execFile)(process.execPath, [
+  fileURLToPath(new URL('../dist/cli.js', import.meta.url)), 'ui', ...args,
+], { env, timeout: 10_000 });
+
+test('switchboard ui reconnects to the same listener and the browser cookie survives stop and restart', async t => {
+  const root = isolate(t);
   const port = await freePort();
-  const pattern = new RegExp(`^http://127\\.0\\.0\\.1:${port}/\\?token=([0-9a-f]{64})$`);
+  const args = ['--port', String(port)];
+  const origin = `http://127.0.0.1:${port}`;
+  const first = await launchUiCli(t, args);
+  const link = new URL(first.line);
+  assert.equal(link.origin, origin);
+  assert.equal(link.pathname, '/connect');
+  assert.equal(link.search, '');
+  assert.match(link.hash, /^#[0-9a-f]{64}$/);
+  const stateFile = join(statePath('ui'), `${port}.json`);
+  assert.equal(statSync(stateFile).mode & 0o777, 0o600);
+  assert.equal(statSync(statePath('ui')).mode & 0o777, 0o700);
 
-  const first = await launchUiCli(t, ['--port', String(port)]);
-  const firstMatch = pattern.exec(first.line);
-  assert.ok(firstMatch, `unexpected launch URL: ${first.line}`);
-  const token1 = firstMatch[1];
+  const { stdout } = await runUiCli(args);
+  assert.equal(stdout.trim(), first.line);
+  const access = await uiHeaders(origin, new URL(stdout.trim()).hash.slice(1));
+  assert.equal((await fetch(origin, { headers: access })).status, 200);
+  assert.equal((await fetch(origin)).status, 401);
 
-  const wrongHost = await new Promise((resolve, reject) => {
-    const req = request(`http://127.0.0.1:${port}`, { headers: { Host: `example.invalid:${port}` } }, response => {
-      response.resume();
-      resolve(response);
-    });
-    req.on('error', reject);
-    req.end();
-  });
-  assert.equal(wrongHost.statusCode, 403);
+  await assert.rejects(runUiCli(['--stop', ...args], {
+    ...process.env, XDG_STATE_HOME: join(root, 'another-state'),
+  }), /No Switchboard settings server/);
+  assert.equal(first.child.exitCode, null);
+  assert.equal((await fetch(origin + '/api/config', { headers: access })).status, 200);
 
-  const localhostResponse = await new Promise((resolve, reject) => {
-    const req = request(`http://127.0.0.1:${port}/?token=${token1}`, { headers: { Host: `localhost:${port}` } }, response => {
-      response.resume();
-      resolve(response);
-    });
-    req.on('error', reject);
-    req.end();
-  });
-  assert.equal(localhostResponse.statusCode, 200);
+  const stopped = once(first.child, 'exit');
+  await runUiCli(['--stop', ...args]);
+  assert.deepEqual(await stopped, [0, null]);
+  assert.equal(await probePortFree(port), true);
 
-  const redeem = await fetch(`http://127.0.0.1:${port}/api/session`, {
-    method: 'POST', headers: { Authorization: `Bearer ${token1}` },
-  });
-  assert.equal(redeem.status, 200);
-  assert.ok((await redeem.json()).token);
-  const secondRedeem = await fetch(`http://127.0.0.1:${port}/api/session`, {
-    method: 'POST', headers: { Authorization: `Bearer ${token1}` },
-  });
-  assert.equal(secondRedeem.status, 401);
-  await first.stop();
-
+  chmodSync(stateFile, 0o644);
+  await assert.rejects(runUiCli(args), /regular 0600 state file/);
+  chmodSync(stateFile, 0o600);
   const second = await launchUiCli(t, [`--port=${port}`]);
-  const secondMatch = pattern.exec(second.line);
-  assert.ok(secondMatch, `unexpected restart launch URL: ${second.line}`);
-  const token2 = secondMatch[1];
-  assert.notEqual(token2, token1);
-  assert.equal((await fetch(second.line)).status, 200);
-  await second.stop();
+  assert.equal(second.line, first.line);
+  assert.equal((await fetch(origin, { headers: access })).status, 200);
+  assert.equal((await fetch(origin + '/api/config', { headers: access })).status, 200);
+  const stoppedAgain = once(second.child, 'exit');
+  await runUiCli([`--port=${port}`, '--stop']);
+  assert.deepEqual(await stoppedAgain, [0, null]);
 });
 
 test('switchboard ui uses the fixed default port across restarts', async t => {
   isolate(t);
   assert.equal(defaultUiPort, 24719);
-  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
   if (await probePortFree(defaultUiPort)) {
-    const pattern = new RegExp(`^http://127\\.0\\.0\\.1:${defaultUiPort}/\\?token=([0-9a-f]{64})$`);
     const first = await launchUiCli(t, []);
-    const firstMatch = pattern.exec(first.line);
-    assert.ok(firstMatch, `unexpected default launch URL: ${first.line}`);
-    await first.stop();
-
+    assert.equal(new URL(first.line).origin, `http://127.0.0.1:${defaultUiPort}`);
+    const stopped = once(first.child, 'exit');
+    await runUiCli(['--stop']);
+    assert.deepEqual(await stopped, [0, null]);
     const second = await launchUiCli(t, []);
-    const secondMatch = pattern.exec(second.line);
-    assert.ok(secondMatch, `unexpected default restart launch URL: ${second.line}`);
-    assert.notEqual(secondMatch[1], firstMatch[1]);
+    assert.equal(second.line, first.line);
     await second.stop();
   } else {
-    const busy = spawnSync(process.execPath, [cli, 'ui'], { encoding: 'utf8', timeout: 10_000 });
-    assert.equal(busy.status, 1);
-    assert.equal(busy.stdout, '');
-    assert.match(busy.stderr, new RegExp(`Port ${defaultUiPort} is already in use`));
-    assert.match(busy.stderr, /--port/);
+    await assert.rejects(runUiCli([]), { message: new RegExp(`Port ${defaultUiPort} is already in use.*--port`) });
   }
 });
 
-test('switchboard ui exits clearly when the port is in use while keeping the first server running', async t => {
+test('switchboard ui refuses to reconnect to or stop an unrelated listener', async t => {
   isolate(t);
   const port = await freePort();
-  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+  const args = ['--port', String(port)];
+  const first = await launchUiCli(t, args);
+  const stopped = once(first.child, 'exit');
+  await runUiCli(['--stop', ...args]);
+  await stopped;
 
-  const first = await launchUiCli(t, ['--port', String(port)]);
-  const token1 = new URL(first.line).searchParams.get('token');
-
-  const second = spawnSync(process.execPath, [cli, 'ui', '--port', String(port)], {
-    encoding: 'utf8', timeout: 10_000,
+  const requests = [];
+  const other = createServer((req, res) => {
+    requests.push([req.url, req.headers.authorization]);
+    res.writeHead(204, { 'Switchboard-Instance': 'a'.repeat(64), 'Switchboard-Proof': 'b'.repeat(64) }).end();
   });
-  assert.equal(second.status, 1);
-  assert.equal(second.stdout, '');
-  assert.match(second.stderr, new RegExp(`Port ${port} is already in use`));
-  assert.match(second.stderr, /Another switchboard ui may already be running/);
-  assert.match(second.stderr, /--port/);
+  other.listen(port, '127.0.0.1');
+  await once(other, 'listening');
+  t.after(() => new Promise(resolve => other.close(resolve)));
 
-  assert.equal(first.child.exitCode, null);
-  assert.equal((await fetch(first.line)).status, 200);
-  const redeem = await fetch(`http://127.0.0.1:${port}/api/session`, {
-    method: 'POST', headers: { Authorization: `Bearer ${token1}` },
-  });
-  assert.equal(redeem.status, 200);
-
-  await assert.rejects(() => startUi({ port }), /Port \d+ is already in use.*--port/);
+  await assert.rejects(runUiCli(args), { message: /Port \d+ is already in use.*--port/ });
+  await assert.rejects(runUiCli(['--stop', ...args]), /No Switchboard settings server/);
+  assert.equal(other.listening, true);
+  assert.equal(requests.length, 2);
+  for (const [path, authorization] of requests) {
+    assert.equal(path, '/api/ui-instance');
+    assert.match(authorization, /^Switchboard [0-9a-f]{64}\.[0-9a-f]{64}$/);
+    assert.ok(!authorization.includes(new URL(first.line).hash.slice(1)));
+  }
+  assert.notEqual(requests[0][1], requests[1][1]);
   for (const badPort of [0, -1, 65536, 3000.5, Number.NaN]) {
     await assert.rejects(() => startUi({ port: badPort }), /Invalid port/);
   }
-  await first.stop();
 });
 
 test('switchboard ui rejects invalid --port values and unexpected arguments', t => {
@@ -3138,7 +3151,7 @@ test('switchboard ui rejects invalid --port values and unexpected arguments', t 
     assert.equal(result.stdout, '');
     assert.match(result.stderr, /Invalid --port value/);
   }
-  for (const args of [['--unknown'], ['24719'], ['--port', '24719', 'extra']]) {
+  for (const args of [['--unknown'], ['--stop', '--stop'], ['24719'], ['--port', '24719', 'extra']]) {
     const result = spawnSync(process.execPath, [cli, 'ui', ...args], { encoding: 'utf8', timeout: 10_000 });
     assert.equal(result.status, 1, `expected exit 1 for ${args.join(' ')}`);
     assert.equal(result.stdout, '');
@@ -3157,10 +3170,13 @@ function hasClass(node, name) {
   return Boolean(node?.classList?.contains(name) || String(node?.className ?? '').split(/\s+/).includes(name));
 }
 
-function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, clipboardReject = false } = {}) {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.parse('2026-11-30T20:00:00Z') });
+function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, clipboardReject = false,
+  signInsFetch, classToolsFetch, browserOpen, extra = {}, mockClock = true } = {}) {
+  if (mockClock) t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.parse('2026-11-30T20:00:00Z') });
   const copied = [];
   const selectedNodes = [];
+  const timeouts = new Set();
+  const intervals = new Set();
   let hostsCallCount = 0;
   let hostsHandler = hostsResponse ?? (() => ({
     binaries: {
@@ -3182,8 +3198,21 @@ function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, cl
   }));
 
   const ui = loadUi({
-    timers: { setInterval },
-    fetch: async url => {
+    timers: {
+      setTimeout: (...args) => {
+        const timer = setTimeout(...args);
+        timeouts.add(timer);
+        return timer;
+      },
+      setInterval: (...args) => {
+        const timer = setInterval(...args);
+        intervals.add(timer);
+        return timer;
+      },
+    },
+    fetch: async (url, options) => {
+      if (url.startsWith('/api/mcp-auth') && signInsFetch) return signInsFetch(url, options);
+      if (['/api/config', '/api/class-tools'].includes(url) && classToolsFetch) return classToolsFetch(url, options);
       if (url === '/api/hosts') {
         hostsCallCount++;
         const res = await hostsHandler(hostsCallCount);
@@ -3198,6 +3227,8 @@ function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, cl
         '/api/templates': [],
         '/api/cli-versions': { tools: [], checkedAt: '2026-11-30T20:00:00.000Z' },
         '/api/usage': { revision: 'r1', accounts: [] },
+        '/api/mcp-auth': { supported: false, probing: false, full: false, servers: [] },
+        '/api/class-tools': { oauthSupported: false, catalog: [], classes: [] },
       };
       return { ok: true, status: 200, json: async () => payloads[url] ?? {} };
     },
@@ -3212,6 +3243,7 @@ function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, cl
         },
       },
       window: {
+        open: browserOpen,
         getSelection: () => ({
           removeAllRanges() {},
           addRange(range) { selectedNodes.push(range.target); },
@@ -3227,13 +3259,18 @@ function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, cl
           },
         },
         matchMedia: query => ({ matches: narrow && query === '(max-width:640px)' }),
+        ...extra,
       },
     },
   });
 
-  t.after(() => ui.evaluate('clearTimeout(toastTimer);'));
+  t.after(() => {
+    ui.evaluate('signIns.close(); clearTimeout(toastTimer);');
+    for (const timer of timeouts) clearTimeout(timer);
+    for (const timer of intervals) clearInterval(timer);
+  });
   ui.byId('tab-classes').setAttribute('data-tab', 'classes');
-  ui.evaluate('setupPage = () => el("div"); checkRoutes = () => {};');
+  ui.evaluate('setupPage = () => el("div"); checkRoutes = () => {}; updateRouteCard = () => {};');
   return {
     ...ui,
     copied,
@@ -3343,6 +3380,10 @@ test('Connect apps shows host tool failures and removes the warning after recove
     lastFailed: 'invalid', run: 'r_required' };
   let statuses = { openbot: [optional], 'orca-chat': [{ ...optional, name: 'orca-tool' }] };
   const ui = connectUiHarness(t, {
+    signInsFetch: async () => Response.json({ supported: true, probing: false, full: false, servers: [{
+      resource: 'https://tools.example/mcp', host: 'tools.example', names: ['posthog'],
+      hosts: ['acp'], status: 'needs-sign-in',
+    }] }),
     hostsResponse: () => ({
       binaries: { switchboard: { path: '/opt/bin/switchboard', onPath: true } },
       path: '/opt/bin',
@@ -3360,24 +3401,30 @@ test('Connect apps shows host tool failures and removes the warning after recove
   const rows = () => findNodes(panel, node => hasClass(node, 'htool'));
   const badges = id => findNodes(ui.byId('host-select-' + id), node => hasClass(node, 'badge'));
   assert.equal(rows().length, 1);
-  assert.match(nodeText(rows()[0]), /posthog.*14 min ago.*sign-in required.*Codex continued without it/);
+  assert.match(nodeText(rows()[0]), /posthog.*14 min ago.*sign-in required.*The route continued without it/);
   const time = findNodes(rows()[0], node => node.tag === 'time')[0];
   assert.equal(time.getAttribute('datetime'), optional.lastFailed);
   assert.match(time.getAttribute('title'), /^Last failed .*11:46 AM PST$/);
-  assert.match(nodeText(panel), /Reconnect in OpenBot → Marketplace → Apps/);
+  assert.match(nodeText(panel), /Sign in under Sign-ins\s*, then start a new turn/);
+  assert.match(nodeText(rows()[0]), /Sign in →/);
   assert.equal(badges('openbot')[0].getAttribute('title'), '1 tool unavailable');
   assert.ok(hasClass(badges('openbot')[0], 'warn'));
   assert.doesNotMatch(nodeText(panel), /Open run →|orca-tool/);
+  findNodes(rows()[0], node => node.getAttribute('aria-label') === 'Find the sign-in for posthog')[0].dispatch('click');
+  await ui.flush();
+  assert.equal(nodeText(ui.document.activeElement), 'tools.example');
+  ui.byId('host-select-openbot').dispatch('click');
 
   statuses.openbot = [optional, required];
   ui.byId('refresh-hosts').dispatch('click');
   await ui.flush();
   assert.equal(rows().length, 2);
-  assert.match(nodeText(rows()[0]), /<server-name> Required.*Runs stop until it's fixed/);
+  assert.match(nodeText(rows()[0]), /<server-name> Required.*The route could not start the turn/);
   assert.ok(hasClass(rows()[0], 'req'));
   assert.equal(findNodes(rows()[0], node => node.tag === 'time').length, 0);
   assert.equal(badges('openbot')[0].getAttribute('title'), '2 tools unavailable');
   assert.equal(hasClass(badges('openbot')[0], 'warn'), false);
+  assert.match(nodeText(panel), /Reconnect in OpenBot → Marketplace → Apps/);
 
   statuses.openbot = [];
   ui.byId('refresh-hosts').dispatch('click');
@@ -3387,7 +3434,252 @@ test('Connect apps shows host tool failures and removes the warning after recove
   assert.doesNotMatch(nodeText(panel), /Unavailable tools/);
   ui.byId('host-select-orca-chat').dispatch('click');
   assert.match(nodeText(rows()[0]), /orca-tool/);
-  assert.match(nodeText(panel), /Reconnect in Orca\s*, then start a new turn/);
+  assert.match(nodeText(panel), /Sign in under Sign-ins\s*, then start a new turn/);
+});
+
+test('Connect apps drives the fixture OAuth flow and keeps its secrets out of the page', async t => {
+  isolate(t);
+  const fixture = await startOAuthMcpFixture({ revokeFail: true, closeConnections: true });
+  t.after(fixture.close);
+  const keys = new Map();
+  const { server, connectKey } = createUiServer({ mcpAuth: { store: {
+    async getKey(id) { return keys.get(id); },
+    async setKey(id, key) { keys.set(id, key); },
+    async deleteKey(id) { keys.delete(id); },
+  } } });
+  // End pooled HTTP connections with the response, before the fixture is torn down.
+  server.maxRequestsPerSocket = 1;
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const headers = await uiHeaders(origin, connectKey);
+  const api = (path, options) => fetch(origin + path, { ...options, headers: { ...options?.headers, ...headers } });
+  await recordMcpServers([{ name: 'fixture', type: 'http', url: fixture.resource }], 'multica');
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const { probing } = await (await api('/api/mcp-auth')).json();
+    if (!probing) break;
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+
+  const opened = [], authorizations = [], storage = [], logs = [];
+  let browserResponse;
+  const ui = connectUiHarness(t, {
+    mockClock: false,
+    signInsFetch: async (path, options) => {
+      const response = await api(path, options);
+      if (path.endsWith('/sign-in') && response.ok) authorizations.push((await response.clone().json()).authorizeUrl);
+      return response;
+    },
+    browserOpen: (...args) => { opened.push(args); browserResponse = fetch(args[0]); },
+    extra: {
+      localStorage: { getItem: () => null, setItem: (...values) => storage.push(values) },
+      sessionStorage: { getItem: () => null, setItem: (...values) => storage.push(values) },
+      console: { log: (...args) => logs.push(args), warn: (...args) => logs.push(args), error: (...args) => logs.push(args) },
+    },
+  });
+  const panel = ui.byId('panel');
+  const button = (label, root = panel) => findNodes(root, node => node.tag === 'button' && nodeText(node) === label)[0];
+  const card = () => findNodes(panel, node => hasClass(node, 'reach'))[0];
+  const settled = async predicate => {
+    for (let tries = 0; tries < 500; tries++) {
+      if (predicate()) return;
+      await delay(10);
+    }
+    assert.fail('Expected sign-in UI state did not appear: ' + nodeText(panel));
+  };
+  const privateValuesAbsent = () => {
+    const dom = JSON.stringify(findNodes(panel, () => true).map(node => [node.attrs, nodeText(node)]));
+    for (const value of [...fixture.secrets, ...authorizations, ...authorizations.map(url => new URL(url).searchParams.get('state'))]) {
+      assert.equal(dom.includes(value), false, 'OAuth material must stay out of the DOM');
+      assert.equal(JSON.stringify([storage, logs]).includes(value), false, 'OAuth material must stay out of storage and console');
+    }
+  };
+  await ui.evaluate('connect()');
+  ui.byId('connect-button').dispatch('click');
+  await ui.evaluate('signIns.load()');
+  ui.byId('host-select-sign-ins').dispatch('click');
+  await ui.evaluate('signIns.load()');
+  button('Sign in').dispatch('click');
+  await settled(card);
+  assert.equal(opened.length, 0);
+  assert.equal(ui.document.activeElement.tag, 'h3');
+  assert.match(nodeText(card()).replaceAll(' ', ''), new RegExp(fixture.resource + '.*challenge_scope'));
+  assert.match(nodeText(card()).replaceAll(' ', ''), new RegExp(fixture.issuer));
+  privateValuesAbsent();
+  card().dispatch('keydown', { key: 'Escape' });
+  assert.equal(opened.length, 0);
+  assert.equal(card(), undefined);
+  assert.equal(ui.document.activeElement, button('Sign in'));
+
+  button('Sign in').dispatch('click');
+  await settled(card);
+  button('Continue in browser ↗', card()).dispatch('click');
+  assert.deepEqual(opened, [[authorizations[1], '_blank', 'noopener,noreferrer']]);
+  assert.match(nodeText(panel), /Signing in….*0:00 \/ 10:00/);
+  assert.equal(ui.document.activeElement, button('Stop waiting'));
+  privateValuesAbsent();
+  const callback = await browserResponse;
+  assert.equal(callback.status, 200);
+  assert.match(await callback.text(), /Signed in to/);
+  await settled(() => button('Sign out'));
+  assert.match(nodeText(panel), /Signed in.*granted_scope/);
+  privateValuesAbsent();
+
+  button('Sign out').dispatch('click');
+  assert.match(nodeText(card()), /Used by.*Multica.*Runs of these classes and apps lose this server/);
+  button('Sign out', card()).dispatch('click');
+  await settled(() => button('Sign in'));
+  assert.match(nodeText(panel), /Signed out\. The server didn't confirm it cancelled the old access/);
+  assert.ok(fixture.requests.some(request => request.path === '/revoke'));
+  privateValuesAbsent();
+  await ui.evaluate('signIns.load()');
+});
+
+test('Connect apps handles probe, capacity, platform, reach and sign-in errors', async t => {
+  const server = { resource: 'https://tools.example/mcp', host: 'tools.example', names: ['example'],
+    hosts: ['multica', 'acp', 'switchboard'], status: 'needs-sign-in',
+    usedBy: { classes: ['coding', 'review'], sets: ['Engineering'] } };
+  let view, pending, failLoad = false, variable = 'NODE_TLS_REJECT_UNAUTHORIZED', reads = 0;
+  let opened = 0;
+  const ui = connectUiHarness(t, {
+    narrow: true, browserOpen: () => opened++,
+    signInsFetch: async path => {
+      if (path.endsWith('/sign-in')) return Response.json({ error: 'unsafe_environment', variable }, { status: 400 });
+      if (path.endsWith('/sign-out')) {
+        server.scope = 'renewed_scope';
+        return Response.json({ error: 'sign_out_conflict', status: 'signed-in', revoked: false }, { status: 409 });
+      }
+      reads++;
+      if (!view) await new Promise(resolve => { pending = resolve; });
+      return failLoad ? Response.json({ error: 'PRIVATE_UPSTREAM_TEXT' }, { status: 500 }) : Response.json(view);
+    },
+  });
+  const panel = ui.byId('panel');
+  const button = label => findNodes(panel, node => node.tag === 'button' && nodeText(node) === label)[0];
+  await ui.evaluate('connect()');
+  ui.byId('connect-button').dispatch('click');
+  ui.byId('host-select-sign-ins').dispatch('click');
+  assert.equal(findNodes(panel, node => hasClass(node, 'mcp-detail'))[0].getAttribute('aria-busy'), 'true');
+  assert.equal(findNodes(panel, node => node.id === 'host-select-sign-ins')[0].getAttribute('aria-current'), 'true');
+  view = { supported: true, probing: true, full: true, servers: [server, {
+    resource: 'https://second.example/mcp', host: 'second.example', names: ['second'], hosts: ['cli'],
+    status: 'sign-in-again', lastError: 'refresh_failed',
+  }] };
+  pending();
+  await ui.evaluate('signIns.load()');
+  assert.match(nodeText(panel), /Checking servers…/);
+  assert.match(nodeText(panel), /The list is full/);
+  assert.ok(button('Sign in again'));
+  assert.equal(findNodes(panel, node => hasClass(node, 'pri') && node.tag === 'button').length, 1);
+  const before = reads;
+  view.probing = false;
+  t.mock.timers.tick(2000);
+  await ui.flush();
+  assert.equal(reads, before + 1);
+  assert.doesNotMatch(nodeText(panel), /Checking servers…/);
+
+  button('Sign in').dispatch('click');
+  await ui.flush();
+  assert.match(nodeText(panel), /Switchboard won't connect while NODE_TLS_REJECT_UNAUTHORIZED is set in its environment/);
+  assert.equal(opened, 0);
+  variable = 'PRIVATE_UPSTREAM_TEXT';
+  button('Sign in').dispatch('click');
+  await ui.flush();
+  assert.doesNotMatch(nodeText(panel), /PRIVATE_UPSTREAM_TEXT/);
+
+  server.status = 'signed-in';
+  server.issuer = 'https://login.example/common/v2.0';
+  server.scope = 'https://tools.example/drive.readonly';
+  await ui.evaluate('signIns.load(true)');
+  assert.match(nodeText(panel), /Used by.*Multica.*OpenBot.*Classes.*coding.*review.*SET Engineering/);
+  button('Sign out').dispatch('click');
+  const card = findNodes(panel, node => hasClass(node, 'reach'))[0];
+  assert.match(nodeText(card), /Used by.*Multica.*OpenBot.*Classes.*coding.*review.*SET Engineering/);
+  const segments = findNodes(card, node => hasClass(node, 'url-piece')).map(nodeText);
+  assert.ok(segments.includes('v2.0'));
+  assert.ok(segments.includes('drive.readonly'));
+  button('Cancel').dispatch('click');
+  assert.equal(ui.document.activeElement, button('Sign out'));
+
+  const beforeConflict = reads;
+  button('Sign out').dispatch('click');
+  button('Sign out', findNodes(panel, node => hasClass(node, 'reach'))[0]).dispatch('click');
+  await ui.flush();
+  assert.match(nodeText(panel), /A sign-in just finished\. Try signing out again\./);
+  assert.match(nodeText(panel), /Signed in.*renewed_scope/);
+  assert.equal(reads, beforeConflict + 1);
+
+  view = { supported: false, probing: false, full: false, servers: [server] };
+  await ui.evaluate('signIns.load(true)');
+  assert.match(nodeText(panel), /Sign-ins work on macOS only for now/);
+  assert.equal(findNodes(panel, node => hasClass(node, 'srv')).length, 0);
+  view = { ...view, supported: true, servers: [] };
+  await ui.evaluate('signIns.load(true)');
+  assert.match(nodeText(panel), /No sign-ins yet/);
+  failLoad = true;
+  await ui.evaluate('signIns.load(true)');
+  assert.match(nodeText(panel), /Couldn't load sign-ins/);
+  assert.doesNotMatch(nodeText(panel), /PRIVATE_UPSTREAM_TEXT/);
+  failLoad = false;
+  button('Try again').dispatch('click');
+  await ui.flush();
+  assert.match(nodeText(panel), /No sign-ins yet/);
+});
+
+test('Connect apps waits on one server and expires the browser action', async t => {
+  const makeServer = (host, status) => ({
+    host, status, resource: 'https://' + host + '/mcp', names: [host], hosts: ['multica'],
+  });
+  const servers = [makeServer('first.example', 'needs-sign-in'), makeServer('second.example', 'needs-sign-in'),
+    makeServer('signed.example', 'signed-in')];
+  const opened = [];
+  let preparations = 0;
+  const ui = connectUiHarness(t, {
+    browserOpen: (...args) => opened.push(args),
+    signInsFetch: async (path, options) => {
+      if (path.endsWith('/sign-in')) {
+        preparations++;
+        return Response.json({ ...JSON.parse(options.body), issuer: 'https://issuer.example',
+          authorizeUrl: 'https://issuer.example/authorize?state=synthetic-test' });
+      }
+      return Response.json({ supported: true, probing: false, full: false, servers });
+    },
+  });
+  const panel = ui.byId('panel');
+  const buttons = label => findNodes(panel, node => node.tag === 'button' && nodeText(node) === label);
+  await ui.evaluate('connect()');
+  ui.byId('connect-button').dispatch('click');
+  ui.byId('host-select-sign-ins').dispatch('click');
+  await ui.evaluate('signIns.load()');
+  buttons('Sign in')[0].dispatch('click');
+  await ui.flush();
+  buttons('Cancel')[0].dispatch('click');
+  assert.equal(opened.length, 0);
+  buttons('Sign in')[0].dispatch('click');
+  await ui.flush();
+  buttons('Continue in browser ↗')[0].dispatch('click');
+  const blocked = buttons('Sign in')[0];
+  assert.equal(blocked.getAttribute('aria-disabled'), 'true');
+  assert.equal(blocked.getAttribute('title'), 'Finish or stop the sign-in for first.example first.');
+  blocked.dispatch('click');
+  assert.equal(preparations, 2);
+  assert.notEqual(buttons('Sign out')[0].getAttribute('aria-disabled'), 'true');
+  const reopen = buttons('Reopen sign-in tab')[0];
+  reopen.dispatch('click');
+  assert.deepEqual(opened[0], opened[1]);
+  buttons('Stop waiting')[0].dispatch('click');
+  assert.match(nodeText(panel), /Stopped waiting/);
+  reopen.dispatch('click');
+  assert.equal(opened.length, 2);
+
+  buttons('Sign in')[0].dispatch('click');
+  await ui.flush();
+  buttons('Continue in browser ↗')[0].dispatch('click');
+  t.mock.timers.tick(600_000);
+  assert.match(nodeText(panel), /No sign-in finished within 10 minutes/);
+  assert.equal(buttons('Reopen sign-in tab').length, 0);
+  assert.equal(ui.document.activeElement.getAttribute('tabindex'), '-1');
 });
 
 test('Runs and Analytics render host tool failures within the recorded attempt', () => {
@@ -3414,7 +3706,7 @@ test('Runs and Analytics render host tool failures within the recorded attempt',
     const page = evaluate(`analyticsDetail = ${JSON.stringify({ run, events })}; analyticsRunPage()`);
     const timeline = findNodes(page, node => hasClass(node, 'insight-timeline'))[0];
     assert.match(nodeText(timeline.children[3]), required
-      ? /Required host tool failed · posthog sign-in required · the run stopped/
+      ? /Required host tool failed · posthog sign-in required · Codex could not start the turn/
       : /Host tool unavailable · posthog sign-in required · continued without it/);
   }
 });
@@ -3494,4 +3786,292 @@ test('Connect apps handles copy failure fallback, edge states, and narrow-width 
     narrowUi.byId('connect-button').dispatch('click');
     assert.equal(narrowUi.document.activeElement?.id, 'connect-button');
   });
+});
+
+test('Classes shares fixture OAuth sign-in, validates URLs and keeps credentials out of settings', async t => {
+  isolate(t);
+  const fixture = await startOAuthMcpFixture({ closeConnections: true });
+  t.after(fixture.close);
+  const keys = new Map();
+  const { server, connectKey } = createUiServer({ mcpAuth: { store: {
+    async getKey(id) { return keys.get(id); },
+    async setKey(id, key) { keys.set(id, key); },
+    async deleteKey(id) { keys.delete(id); },
+  } } });
+  server.maxRequestsPerSocket = 1;
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const headers = await uiHeaders(origin, connectKey);
+  const api = (path, options) => fetch(origin + path, { ...options, headers: { ...options?.headers, ...headers } });
+  saveConfig({
+    version: 1,
+    accounts: [{ id: 'claude-a', provider: 'claude', home: 'fixture' }],
+    classes: ['first', 'second'].map(name => ({ name, routes: [{ account: 'claude-a', model: 'haiku', effort: null }] })),
+  });
+  const seen = { name: 'host-tool', type: 'http', url: 'https://host.example.test/mcp' };
+  await recordMcpServers([seen], 'multica');
+  await updateAuthEntry(seen.url, row => { row.status = 'unsupported'; });
+
+  const authorizations = [], opened = [], storage = [], logs = [];
+  let browserResponse;
+  const ui = connectUiHarness(t, {
+    mockClock: false, narrow: true, classToolsFetch: api,
+    signInsFetch: async (path, options) => {
+      const response = await api(path, options);
+      if (path.endsWith('/sign-in') && response.ok) authorizations.push((await response.clone().json()).authorizeUrl);
+      return response;
+    },
+    browserOpen: (...args) => { opened.push(args); browserResponse = fetch(args[0]); },
+    extra: {
+      localStorage: { getItem: () => null, setItem: (...values) => storage.push(values) },
+      sessionStorage: { getItem: () => null, setItem: (...values) => storage.push(values) },
+      console: { log: (...args) => logs.push(args), warn: (...args) => logs.push(args), error: (...args) => logs.push(args) },
+    },
+  });
+  const harness = classToolsHarness(ui);
+  const { click, fill, waitFor, text, row, find } = harness;
+  const privateValuesAbsent = () => {
+    const dom = JSON.stringify(findNodes(ui.byId('panel'), () => true).map(node => [node.attrs, nodeText(node)]));
+    for (const secret of [...fixture.secrets, ...authorizations, ...authorizations.map(url => new URL(url).searchParams.get('state'))]) {
+      assert.equal(dom.includes(secret), false);
+      assert.equal(JSON.stringify([storage, logs]).includes(secret), false);
+    }
+  };
+
+  await ui.evaluate('connect()');
+  click('class-select-0');
+  assert.equal(find('class-tools').getAttribute('aria-busy'), 'true');
+  await waitFor(() => /No tools yet/.test(text()));
+  click('add-class-tool');
+  assert.match(text(), /Seen in Multica as host-tool/);
+  assert.equal(ui.document.activeElement.id, 'tool-search');
+  ui.byId('tool-search').dispatch('keydown', { key: 'Enter' });
+  assert.match(nodeText(row('host-tool')), /Not saved yet/);
+  assert.equal(ui.evaluate('draft.classes[0].tools[0].server'), seen.name);
+
+  click('add-class-tool');
+  click('tool-picker-url');
+  fill('tool-form-name', 'fixture');
+  fill('tool-form-url', fixture.resource + '?q=synthetic');
+  await waitFor(() => find('tool-form-url').getAttribute('aria-invalid') === 'true');
+  assert.match(nodeText(find('tool-form-url-error')), /no \?query/);
+  await ui.evaluate('persist()');
+  assert.match(nodeText(ui.byId('savebar')), /Use an https address/);
+  assert.deepEqual((await (await api('/api/config')).json()).config.toolServers, undefined);
+  assert.deepEqual(fixture.requests, []);
+
+  fill('tool-form-url', fixture.resource + '/');
+  await waitFor(() => !find('tool-form-submit').disabled);
+  find('tool-form-submit').parent.parent.dispatch('submit');
+  await waitFor(() => /Check the address/.test(text()));
+  assert.equal(ui.document.activeElement.id, 'tool-picker-heading');
+  assert.match(text(), /trailing \/ dropped/);
+  assert.ok(findNodes(find('class-tools'), node => hasClass(node, 'canon-dd'))
+    .some(node => nodeText(node).replaceAll(' ', '') === fixture.resource));
+  harness.clickLabel('Cancel');
+  assert.equal(ui.evaluate('draft.toolServers.length'), 1);
+  await waitFor(() => !find('tool-form-submit').disabled);
+  find('tool-form-submit').parent.parent.dispatch('submit');
+  harness.clickLabel('Add to first');
+  assert.match(nodeText(row('fixture')), /Not saved yet.*Save to sign in/);
+  assert.deepEqual(fixture.requests, []);
+
+  await ui.evaluate('persist()');
+  await waitFor(() => find('class-tool-fixture-action'));
+  click('class-tool-fixture-action');
+  await waitFor(() => find('class-tool-fixture-reach'));
+  const reach = findNodes(row('fixture'), node => hasClass(node, 'reach'))[0];
+  const reachText = nodeText(reach).replaceAll(' ', '');
+  assert.ok(reachText.includes(fixture.resource));
+  assert.ok(reachText.includes(fixture.issuer));
+  assert.ok(reachText.includes('challenge_scope'));
+  assert.match(nodeText(reach), /Used by.*Classes.*first/);
+  assert.equal(opened.length, 0);
+  privateValuesAbsent();
+  click('class-tool-fixture-confirm');
+  assert.deepEqual(opened, [[authorizations[0], '_blank', 'noopener,noreferrer']]);
+  const callback = await browserResponse;
+  assert.equal(callback.status, 200);
+  assert.match(await callback.text(), /Signed in to/);
+  await waitFor(() => /Signed in/.test(nodeText(row('fixture'))));
+  assert.equal(nodeText(ui.byId('toast')), '✓ Signed in to ' + new URL(fixture.resource).host);
+  privateValuesAbsent();
+
+  click('class-select-1');
+  click('add-class-tool');
+  fill('tool-search', 'fixture');
+  ui.byId('tool-search').dispatch('keydown', { key: 'Enter' });
+  assert.match(nodeText(row('fixture')), /Signed in/);
+  assert.equal(opened.length, 1);
+
+  click('class-tool-fixture-actions');
+  harness.clickLabel('Remove from second');
+  assert.equal(row('fixture'), undefined);
+  assert.match(nodeText(ui.byId('toast')), /Removed fixture. Its sign-in stays/);
+  assert.equal((await (await api('/api/mcp-auth')).json()).servers.find(server =>
+    server.resource === fixture.resource).status, 'signed-in');
+  privateValuesAbsent();
+
+  ui.evaluate('draft.toolServers[0].headers = { "X-Fixture": "synthetic-header-value" };');
+  await ui.evaluate('persist()');
+  assert.match(nodeText(row('host-tool')), /Switchboard doesn't store headers or keys for tools/);
+  assert.doesNotMatch(text(), /synthetic-header-value|stores no secrets/);
+  assert.equal((await (await api('/api/config')).json()).config.toolServers[0].headers, undefined);
+});
+
+function classToolsHarness(ui) {
+  const panel = ui.byId('panel');
+  const find = id => findNodes(panel, node => node.id === id)[0];
+  const waitFor = async (condition, description = 'Expected class tools state') => {
+    for (let attempt = 0; attempt < 650; attempt++) {
+      if (condition()) return;
+      await delay(10);
+    }
+    assert.fail(description + ': ' + nodeText(panel));
+  };
+  return {
+    find, waitFor, text: () => nodeText(find('class-tools')), row: name => find('class-tool-' + name),
+    click(id) { assert.ok(find(id), 'missing ' + id); find(id).dispatch('click'); },
+    clickLabel(label) {
+      const button = findNodes(panel, node => node.tag === 'button' && nodeText(node) === label)[0];
+      assert.ok(button, 'missing ' + label);
+      button.dispatch('click');
+    },
+    fill(id, value) {
+      const field = find(id);
+      assert.ok(field, 'missing ' + id);
+      field.value = value;
+      field.dispatch('input', { target: field });
+    },
+  };
+}
+
+test('Classes explains route, collision and command status and confirms each command change before writing', async t => {
+  const root = isolate(t);
+  const checkout = join(root, 'checkout');
+  mkdirSync(join(checkout, '.git'), { recursive: true });
+  const { server, connectKey } = createUiServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const headers = await uiHeaders(origin, connectKey);
+  const api = (path, options) => fetch(origin + path, { ...options, headers: { ...options?.headers, ...headers } });
+  saveConfig({
+    version: 1,
+    accounts: [
+      { id: 'agy-a', provider: 'agy', home: 'fixture' },
+      { id: 'claude-a', provider: 'claude', home: 'fixture' },
+    ],
+    toolServers: [{ name: 'collision', type: 'http', url: 'https://class.example.test/mcp' },
+      { name: 'missing', type: 'stdio', command: 'this-command-does-not-exist', cwd: checkout,
+        args: ['--output-dir', '/tmp/report-file.json', 'mcp-server-fetch'] }],
+    toolSets: [{ name: 'bundle', servers: ['missing'] }],
+    classes: [{ name: 'coding', tools: [{ set: 'bundle' }, { server: 'collision' }],
+      routes: [
+        { account: 'claude-a', model: 'haiku', effort: null },
+        { account: 'agy-a', model: 'gemini', effort: null },
+      ] }],
+  });
+  await recordMcpServers([{ name: 'collision', type: 'http', url: 'https://app.example.test/mcp' }], 'acp');
+  await recordMcpServers([{ name: 'collision', type: 'http', url: 'https://class.example.test/mcp' }], 'switchboard');
+  for (const url of ['https://class.example.test/mcp', 'https://app.example.test/mcp']) {
+    await updateAuthEntry(url, row => { row.status = 'unsupported'; });
+  }
+  await appendRun({ run: 'run-class-tools-ui', started: new Date().toISOString(), platform: 'acp', class: 'coding', outcome: 'ok',
+    tools: { host: ['host-missed', 'host-ran'], class: ['collision', 'missing'],
+      withheld: [{ name: 'collision', cause: 'name conflict' }] },
+    attempts: [
+      { provider: 'claude', outcome: 'error', hostTools: { forwarded: ['host-missed', 'host-ran'],
+        unavailable: [{ name: 'host-missed', cause: 'failed to start' }] } },
+      { provider: 'agy', outcome: 'ok', hostTools: { forwarded: ['host-missed', 'host-ran'],
+        unavailable: [{ name: 'host-missed', cause: 'unsupported by this provider' },
+          { name: 'host-ran', cause: 'unsupported by this provider' }] } },
+    ] });
+  let fail = true;
+  const ui = connectUiHarness(t, { mockClock: false, classToolsFetch: async (path, options) => {
+    if (path !== '/api/class-tools') return api(path, options);
+    if (fail) return Response.json({ error: 'untrusted error' }, { status: 500 });
+    const response = await api(path, options);
+    if (!response.ok) return response;
+    return Response.json({ ...await response.json(), oauthSupported: false });
+  } });
+  const { click, clickLabel, fill, waitFor, row, text, find } = classToolsHarness(ui);
+  const saveArea = ui.byId('tool-save-check');
+  const save = () => ui.evaluate('persist()');
+  await ui.evaluate('connect()');
+  await waitFor(() => /Couldn't load tools/.test(text()));
+  assert.match(text(), /Not checked/);
+  assert.doesNotMatch(text(), /untrusted error/);
+  fail = false;
+  click('retry-class-tools');
+  await waitFor(() => /Name conflict/.test(text()));
+  assert.match(text(), /Sign-ins work on macOS only for now. Open and command tools still work/);
+  assert.match(nodeText(row('collision')), /Name conflict.*Last run: name conflict.*OpenBot.*Happened on the last run/);
+  for (const address of ['https://class.example.test/mcp', 'https://app.example.test/mcp']) {
+    assert.ok(nodeText(row('collision')).replaceAll(' ', '').includes(address));
+  }
+  for (const name of ['collision', 'missing']) {
+    assert.ok(findNodes(row(name), node => hasClass(node, 'rstrip'))[0].getAttribute('aria-label').includes(`agy routes run without ${name}`));
+  }
+  const source = findNodes(row('missing'), node => hasClass(node, 'chip') && nodeText(node) === 'SET bundle')[0];
+  assert.ok(hasClass(source, 'mono'));
+  const commandPieces = node => findNodes(node, part => hasClass(part, 'url-piece')).map(nodeText);
+  const expectedCommand = ['this-command-does-not-exist', '--output-dir', '/', 'tmp/', 'report-file.json', 'mcp-server-fetch'];
+  assert.deepEqual(commandPieces(findNodes(row('missing'), node => hasClass(node, 'target'))[0]), expectedCommand);
+  const folder = findNodes(row('missing'), node => hasClass(node, 'cmdline'))[0];
+  assert.equal(nodeText(folder).replaceAll(' ', ''), checkout);
+  assert.match(nodeText(row('missing')), /Switchboard can't find this command.*In a Git checkout/);
+  assert.match(text(), /host-missed.*didn't run.*host-ran.*not on agy/);
+  assert.equal(findNodes(find('class-tools'), node => hasClass(node, 'hollow')).length, 2);
+
+  ui.evaluate("draft.classes[0].tools.push({ server: 'missing-ref' }); render();");
+  await waitFor(() => /missing-ref isn't in the tool list anymore/.test(text()));
+  const invalid = findNodes(find('class-tools'), node => hasClass(node, 'bad'))[0];
+  const marker = findNodes(invalid, node => hasClass(node, 'mk'))[0];
+  assert.equal(nodeText(marker), '✕');
+  assert.ok(hasClass(marker, 'err'));
+  findNodes(invalid, node => node.tag === 'button' && nodeText(node) === 'Remove')[0].dispatch('click');
+  await waitFor(() => !/missing-ref isn't in the tool list anymore/.test(text()));
+
+  click('add-class-tool');
+  const search = find('tool-search');
+  assert.equal(search.getAttribute('role'), 'combobox');
+  assert.ok(findNodes(search.parent, node => node.tag === 'svg' && node.getAttribute('aria-hidden') === 'true').length);
+  const missingOption = findNodes(find('tool-picker-list'), node => hasClass(node, 'pk-opt') && nodeText(node).includes('missing'))[0];
+  assert.deepEqual(commandPieces(missingOption), expectedCommand);
+  click('tool-picker-command');
+  fill('tool-form-name', 'echo');
+  fill('tool-form-command', 'echo');
+  fill('tool-form-args', 'first\n--flag');
+  await waitFor(() => !find('tool-form-submit').disabled);
+  assert.match(text(), /Runs \/.*echo.*Private Switchboard folder/);
+  find('tool-form-submit').parent.parent.dispatch('submit');
+  await save();
+  assert.match(nodeText(saveArea), /Check 1 command.*New.*first.*--flag.*Arguments are saved in plain text/);
+  const changeChip = label => findNodes(saveArea, node => hasClass(node, 'chip') && nodeText(node) === label)[0];
+  assert.ok(hasClass(changeChip('New'), 'acc') && hasClass(changeChip('New'), 'nodot'));
+  findNodes(saveArea, node => node.tag === 'button' && nodeText(node) === 'Cancel')[0].dispatch('click');
+  assert.equal((await (await api('/api/config')).json()).config.toolServers.length, 2);
+  assert.equal(ui.document.activeElement.id, 'save-config');
+
+  await save();
+  findNodes(saveArea, node => node.tag === 'button' && nodeText(node) === 'Save')[0].dispatch('click');
+  await waitFor(() => /Local command/.test(nodeText(row('echo'))));
+  assert.deepEqual((await (await api('/api/config')).json()).config.toolServers.at(-1).args, ['first', '--flag']);
+  const command = findNodes(row('echo'), node => hasClass(node, 'target'))[0];
+  assert.match(nodeText(command), /^\/.*echo first --flag$/);
+
+  click('class-tool-echo-actions');
+  clickLabel('Edit…');
+  fill('tool-form-args', 'second');
+  await waitFor(() => !find('tool-form-submit').disabled);
+  find('tool-form-submit').parent.parent.dispatch('submit');
+  await save();
+  assert.match(nodeText(saveArea), /Args changed.*second.*Arguments are saved in plain text/);
+  assert.ok(hasClass(changeChip('Args changed'), 'acc') && hasClass(changeChip('Args changed'), 'nodot'));
+  findNodes(saveArea, node => node.id === 'tool-save-heading')[0].parent.dispatch('keydown', { key: 'Escape' });
+  assert.equal((await (await api('/api/config')).json()).config.toolServers.at(-1).args[0], 'first');
 });
