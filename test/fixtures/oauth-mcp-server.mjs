@@ -149,6 +149,7 @@ export async function startOAuthMcpFixture(options = {}) {
     return send(response, 200, value, headers);
   }
 
+  if (options.closeConnections) server.maxRequestsPerSocket = 1;
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   origin = 'http://127.0.0.1:' + server.address().port;

@@ -3439,7 +3439,7 @@ test('Connect apps shows host tool failures and removes the warning after recove
 
 test('Connect apps drives the fixture OAuth flow and keeps its secrets out of the page', async t => {
   isolate(t);
-  const fixture = await startOAuthMcpFixture({ revokeFail: true });
+  const fixture = await startOAuthMcpFixture({ revokeFail: true, closeConnections: true });
   t.after(fixture.close);
   const keys = new Map();
   const { server, connectKey } = createUiServer({ mcpAuth: { store: {
@@ -3447,6 +3447,8 @@ test('Connect apps drives the fixture OAuth flow and keeps its secrets out of th
     async setKey(id, key) { keys.set(id, key); },
     async deleteKey(id) { keys.delete(id); },
   } } });
+  // End pooled HTTP connections with the response, before the fixture is torn down.
+  server.maxRequestsPerSocket = 1;
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => { server.close(); server.closeAllConnections(); });
@@ -3788,7 +3790,7 @@ test('Connect apps handles copy failure fallback, edge states, and narrow-width 
 
 test('Classes shares fixture OAuth sign-in, validates URLs and keeps credentials out of settings', async t => {
   isolate(t);
-  const fixture = await startOAuthMcpFixture();
+  const fixture = await startOAuthMcpFixture({ closeConnections: true });
   t.after(fixture.close);
   const keys = new Map();
   const { server, connectKey } = createUiServer({ mcpAuth: { store: {
@@ -3796,6 +3798,7 @@ test('Classes shares fixture OAuth sign-in, validates URLs and keeps credentials
     async setKey(id, key) { keys.set(id, key); },
     async deleteKey(id) { keys.delete(id); },
   } } });
+  server.maxRequestsPerSocket = 1;
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => { server.close(); server.closeAllConnections(); });
