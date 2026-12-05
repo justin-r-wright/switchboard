@@ -5,15 +5,18 @@ import { analyticsHistory } from './analytics.js';
 import { detectCapabilities } from '../capabilities.js';
 import { classToolServer, classToolsView } from '../class-tools.js';
 import { cliVersions, type LatestLookup } from '../cli-versions.js';
-import { absoluteAccount, autoOrder, ConfigError, configPath, memberReset, object, validateClassToolsDraft } from '../config.js';
+import { absoluteAccount, autoOrder, ConfigError, configPath, memberReset, object, settingsSnapshot as configSnapshot, validateClassToolsDraft } from '../config.js';
 import { staleHostWarnings } from '../host-builds.js';
 import { findBinary, hosts, hostStatuses } from '../hosts.js';
 import {
   discoverAccounts, doctor, listModels, listTemplates, loadConfig, readRuns, routeStatus, saveConfig, validateConfig,
   type Account, type Class, type Config, type DoctorResult, type Group,
 } from '../index.js';
-import { readMcpAuthIndex, syncClassMcpServers } from '../mcp-auth.js';
-import { readClaudePreflights } from '../state.js';
+import { CredentialConflict, readMcpAuthIndex, syncClassMcpServers } from '../mcp-auth.js';
+import { SecretStoreError } from '../secret-store.js';
+import { applyToolAdd, checkToolAdd, chooseToolAdd, dismissToolAdd, listToolAdds, prepareToolAdd, setSavedToolKey,
+  setToolAddKey, sweepStagedCredentials, ToolAddError } from '../tool-adds.js';
+import { readClaudePreflights, withConfigWrite } from '../state.js';
 import { hasProviderLog, readProviderLog, readTimeline, runIdPattern } from '../timeline.js';
 import type { UsageFailure } from '../types.js';
 import { defaultUiPort, loopback, newSecret, uiAccess, uiSecret } from './access.js';
@@ -109,15 +112,6 @@ async function body(request: IncomingMessage, limit = maxBody): Promise<Record<s
     return object(JSON.parse(Buffer.concat(chunks).toString('utf8')));
   } catch {
     throw new HttpError(400, 'Invalid JSON');
-  }
-}
-
-function configSnapshot() {
-  try {
-    const config = loadConfig({ settingsDraft: true }) ?? empty;
-    return { config, revision: digest(JSON.stringify(config), 'hex') };
-  } catch (error) {
-    throw new ConfigError(configPath(), error instanceof ConfigError ? error.message : 'Could not read config.json');
   }
 }
 
@@ -374,7 +368,40 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
     }
     if (!authenticated || !access.hasBrowserProof(request.headers['switchboard-browser-proof'])) return unauthorized();
 
+    const addRoute = request.method === 'POST' && /^\/api\/tool-adds\/([a-f0-9]{32})\/(choose|check|sign-in|key|apply|dismiss)$/.exec(url.pathname);
+    if (addRoute) {
+      const [, id, action] = addRoute;
+      const options = await body(request);
+      switch (action) {
+        case 'choose': return json(response, 200, await chooseToolAdd(id, options.choice, mcpAuth));
+        case 'check': return json(response, 200, await checkToolAdd(id, options.allowPrivate, mcpAuth));
+        case 'key': return json(response, 200, await setToolAddKey(id, options, mcpAuth));
+        case 'apply': {
+          const result = await applyToolAdd(id, options, mcpAuth);
+          report = undefined;
+          return json(response, 200, result);
+        }
+        case 'dismiss': return json(response, 200, await dismissToolAdd(id, mcpAuth));
+        case 'sign-in': {
+          const result = await oauth.startAdd(id, port);
+          if (result.status === 429) response.setHeader('Retry-After', '2');
+          return json(response, result.status, result.body);
+        }
+      }
+    }
+
     switch (endpoint) {
+      case 'GET /api/tool-adds': {
+        const cleanupFailed = await sweepToolAdds();
+        return json(response, 200, { adds: listToolAdds(mcpAuth), cleanupFailed });
+      }
+      case 'POST /api/tool-adds': {
+        const { input, name, targets, note } = await body(request);
+        if (typeof input !== 'string') throw new ToolAddError(400, 'invalid_input');
+        return json(response, 200, await prepareToolAdd(input, { origin: 'ui', name, targets, note }, mcpAuth));
+      }
+      case 'POST /api/mcp-auth/key':
+        return json(response, 200, await setSavedToolKey(await body(request), mcpAuth));
       case 'GET /api/mcp-auth':
         return json(response, 200, await oauth.list(await savedToolConfig()));
       case 'POST /api/mcp-auth/sign-in':
@@ -401,28 +428,30 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
       }
       case 'PUT /api/config': {
         const { config, revision } = await body(request);
-        if (configSnapshot().revision !== revision) {
-          throw new HttpError(409, 'config.json changed. Copy any edits you want to keep, then Discard to reload.');
-        }
-        let validated: Config;
-        try {
-          validated = validateConfig(config);
-        } catch (error) {
-          if (!(error instanceof ConfigError) || (!/^(?:toolServers\b|toolSets\b|classes\[\d+\]\.tools\b)/.test(error.path) &&
-              !isGroupConfigError(error.path, config))) throw error;
-          return json(response, 400, { error: error.message, field: error.path, configPath: configPath() });
-        }
-        for (const [classIndex, cls] of validated.classes.entries()) {
-          const routeIndex = cls.routes.findIndex(route => route.model.startsWith('opencode/'));
-          if (routeIndex !== -1) {
-            throw new ConfigError(`classes[${classIndex}].routes[${routeIndex}].model`,
-              'Pay-as-you-go OpenCode Zen models are outside the Go subscription');
+        return withConfigWrite(async () => {
+          if (configSnapshot().revision !== revision) {
+            throw new HttpError(409, 'config.json changed. Copy any edits you want to keep, then Discard to reload.');
           }
-        }
-        saveConfig(validated);
-        await indexSavedTools();
-        report = undefined;
-        return json(response, 200, configSnapshot());
+          let validated: Config;
+          try {
+            validated = validateConfig(config);
+          } catch (error) {
+            if (!(error instanceof ConfigError) || (!/^(?:toolServers\b|toolSets\b|classes\[\d+\]\.tools\b)/.test(error.path) &&
+                !isGroupConfigError(error.path, config))) throw error;
+            return json(response, 400, { error: error.message, field: error.path, configPath: configPath() });
+          }
+          for (const [classIndex, cls] of validated.classes.entries()) {
+            const routeIndex = cls.routes.findIndex(route => route.model.startsWith('opencode/'));
+            if (routeIndex !== -1) {
+              throw new ConfigError(`classes[${classIndex}].routes[${routeIndex}].model`,
+                'Pay-as-you-go OpenCode Zen models are outside the Go subscription');
+            }
+          }
+          saveConfig(validated);
+          await indexSavedTools();
+          report = undefined;
+          return json(response, 200, configSnapshot());
+        });
       }
       case 'GET /api/templates':
         return json(response, 200, listTemplates());
@@ -585,11 +614,25 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
         if (error.status === 413) return rejectLarge(request, response, error.message);
         return json(response, error.status, { error: error.message });
       }
+      if (error instanceof ToolAddError) return json(response, error.status, { error: error.code, ...error.details });
+      if (error instanceof CredentialConflict) return json(response, 409, { error: error.message });
+      if (error instanceof SecretStoreError) return json(response, 400, { error: error.code });
       if (error instanceof ConfigError) {
         return json(response, 422, { error: error.message, field: error.path, configPath: configPath() });
       }
       return json(response, 500, { error: 'Switchboard could not complete the request.' });
     });
+  });
+  let sweep: Promise<number> | undefined;
+  function sweepToolAdds() {
+    sweep ??= sweepStagedCredentials(mcpAuth?.now?.() ?? Date.now(), mcpAuth).finally(() => { sweep = undefined; });
+    return sweep;
+  }
+  server.once('listening', () => {
+    const run = () => { void sweepToolAdds().catch(() => {}); };
+    const timer = setInterval(run, 60 * 60_000).unref();
+    server.once('close', () => clearInterval(timer));
+    run();
   });
   return { server, connectKey: access.connectKey };
 }

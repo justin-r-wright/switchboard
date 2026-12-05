@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { isRequiredTool } from './host-tools.js';
 import { claudeConfigServers, type McpConfig, type McpServer } from './mcp.js';
 import { endpointUrl, lockedNetworkEnv, loopbackHostname, record, validScope, validToken } from './mcp-network.js';
+import { keyExists, keyStore, recoverOrphanKeys } from './mcp-keys.js';
 import type { SecretStore } from './secret-store.js';
 import { statePath } from './state.js';
 import { atomicJson, InvalidPrivateFileError, readPrivate, withLock } from './storage.js';
@@ -15,7 +16,7 @@ export const authErrors = [
   'no_metadata', 'resource_mismatch', 'issuer_mismatch', 'insecure_endpoint', 'no_pkce',
   'no_registration', 'registration_failed', 'access_denied', 'expired_state', 'iss_mismatch',
   'token_exchange_failed', 'invalid_token_response', 'refresh_failed', 'insufficient_scope', 'network',
-  'unsafe_environment', 'keychain_unavailable', 'token_file_invalid', 'index_full',
+  'unsafe_environment', 'keychain_unavailable', 'token_file_invalid', 'index_full', 'key_rejected',
 ] as const;
 export type McpAuthStatus = typeof statuses[number];
 export type McpAuthError = typeof authErrors[number];
@@ -27,6 +28,9 @@ export type McpAuthEntry = {
   hosts: Host[];
   lastSeen: string;
   status: McpAuthStatus;
+  auth?: 'oauth' | 'key';
+  staged?: true;
+  keyHeader?: string;
   probedAt?: string;
   signedInAt?: string;
   refreshedAt?: string;
@@ -93,16 +97,19 @@ const isoDate = (value: unknown): value is string => typeof value === 'string' &
 function indexEntry(value: unknown): McpAuthEntry {
   if (!record(value)) throw new Error('Invalid MCP auth index');
   const { resource, names, hosts: from, lastSeen, status, probedAt, signedInAt, refreshedAt,
-    issuer, scope, stepUpScope, lastError } = value;
+    issuer, scope, stepUpScope, lastError, auth, staged, keyHeader } = value;
   if (typeof resource !== 'string' || canonicalUrl(resource) !== resource || !Array.isArray(names) || names.length > 30 ||
       !names.every(name => typeof name === 'string' && mcpName.test(name) && !/\s/.test(name)) ||
       !Array.isArray(from) || from.length > hosts.length || !from.every(host => member(host, hosts)) ||
       !isoDate(lastSeen) || !member(status, statuses) ||
+      (auth !== undefined && !member(auth, ['oauth', 'key'])) || (staged !== undefined && staged !== true) ||
+      (keyHeader !== undefined && (auth !== 'key' || typeof keyHeader !== 'string' ||
+        keyHeader !== keyHeader.toLowerCase() || !managedKeyHeader(keyHeader))) ||
       [probedAt, signedInAt, refreshedAt].some(date => date !== undefined && !isoDate(date)) ||
       (issuer !== undefined && !endpointUrl(issuer, loopbackHostname(new URL(resource).hostname), true)) ||
       (scope !== undefined && !validScope(scope)) || (stepUpScope !== undefined && !validScope(stepUpScope)) ||
       (lastError !== undefined && !member(lastError, authErrors))) throw new Error('Invalid MCP auth index');
-  return { resource, names, hosts: from, lastSeen, status, issuer: issuer as string | undefined, scope, stepUpScope, lastError,
+  return { resource, names, hosts: from, lastSeen, status, auth, staged, keyHeader, issuer: issuer as string | undefined, scope, stepUpScope, lastError,
     probedAt: probedAt as string | undefined, signedInAt: signedInAt as string | undefined, refreshedAt: refreshedAt as string | undefined };
 }
 
@@ -140,13 +147,13 @@ export async function updateAuthEntry(resource: string, update: (entry: McpAuthE
   });
 }
 
-function tokenExists(resource: string): boolean {
+export function tokenExists(resource: string): boolean {
   try { return !!lstatSync(tokenPath(resource), { throwIfNoEntry: false }); }
   catch { return true; }
 }
 
 function droppable(row: McpAuthEntry) {
-  return row.status !== 'signed-in' && row.status !== 'sign-in-again' &&
+  return !row.staged && !keyExists(row.resource) && row.status !== 'signed-in' && row.status !== 'sign-in-again' &&
     !row.hosts.includes('switchboard') && !tokenExists(row.resource);
 }
 
@@ -156,6 +163,41 @@ export function authIndexFull(index: McpAuthIndex): boolean {
 
 const newEntry = (resource: string, status: McpAuthStatus): McpAuthEntry =>
   ({ resource, status, names: [], hosts: [], lastSeen: timestamp() });
+
+export class CredentialConflict extends Error {
+  constructor() { super('Sign out first'); }
+}
+
+export async function stageAuthEntry(resource: string, name: string, auth: 'oauth' | 'key') {
+  return withServerLock(resource, async () => {
+    let result: McpAuthEntry | undefined;
+    await updateIndex(index => {
+      let row = authEntry(resource, index);
+      if (!row) {
+        if (authIndexFull(index)) return;
+        if (index.servers.length === cap) {
+          const oldest = index.servers.filter(droppable).sort((a, b) => a.lastSeen.localeCompare(b.lastSeen))[0];
+          index.servers.splice(index.servers.indexOf(oldest), 1);
+        }
+        row = { ...newEntry(resource, 'needs-sign-in'), staged: true, auth };
+        index.servers.push(row);
+      } else if (!tokenExists(resource) && !keyExists(resource)) {
+        Object.assign(row, { auth, status: 'needs-sign-in', lastError: undefined });
+        if (auth !== 'key') delete row.keyHeader;
+      }
+      row.names = [...new Set([...row.names, name])].slice(0, 30);
+      result = row;
+    });
+    return result;
+  });
+}
+
+// The caller holds the per-server lock.
+export async function removeStagedEntry(resource: string) {
+  await updateIndex(index => {
+    index.servers = index.servers.filter(row => row.resource !== resource || !row.staged || row.hosts.some(host => host !== 'switchboard'));
+  });
+}
 
 export async function recordMcpServers(servers: McpServer[], host: Exclude<Host, 'switchboard'>): Promise<McpAuthIndex> {
   const seen = servers.flatMap(server => {
@@ -222,7 +264,7 @@ export async function syncClassMcpServers(savedServers: () => McpServer[]): Prom
   });
 }
 
-function privateAuthDirectory(path: string): boolean {
+export function privateAuthDirectory(path: string): boolean {
   const info = lstatSync(path, { throwIfNoEntry: false });
   if (!info) return false;
   if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) {
@@ -319,7 +361,10 @@ export async function storeSignIn(tokens: Tokens, store: SecretStore, signal?: A
   const { resource, issuer, scope } = tokens;
   await withServerLock(resource, async () => {
     signal?.throwIfAborted();
-    if (!authEntry(resource)) throw new Error('Server entry was removed');
+    const entry = authEntry(resource);
+    if (!entry) throw new Error('Server entry was removed');
+    if (entry.auth === 'key' || keyExists(resource)) throw new CredentialConflict();
+
     const key = randomBytes(32);
     privateAuthDirectory(tokenDir());
     const envelope = encryptTokens(tokens, key);
@@ -341,7 +386,8 @@ export async function storeSignIn(tokens: Tokens, store: SecretStore, signal?: A
 // Call under the server lock, including from refresh, so a new sign-in cannot
 // be mistaken for a mismatched file and key.
 export async function loadSignedIn(resource: string, store: SecretStore) {
-  if (authEntry(resource)?.status !== 'signed-in') return;
+  const entry = authEntry(resource);
+  if (entry?.status !== 'signed-in' || entry.auth === 'key') return;
   let envelope;
   try { envelope = readEnvelope(tokenPath(resource)); }
   catch (error) {
@@ -373,9 +419,11 @@ async function invalidateTokens(resource: string, store: SecretStore) {
   }
 }
 
-export async function recoverOrphanTokens(store: SecretStore): Promise<void> {
+export async function recoverOrphanTokens(store: SecretStore, keys = keyStore()): Promise<void> {
+  await recoverOrphanKeys(keys);
+
   if (!privateAuthDirectory(statePath('mcp-auth')) || !privateAuthDirectory(tokenDir())) return;
-  const indexed = (entry: McpAuthEntry, id: string) => entry.status !== 'unknown' && sha256(entry.resource) === id;
+  const indexed = (entry: McpAuthEntry, id: string) => entry.auth !== 'key' && entry.status !== 'unknown' && sha256(entry.resource) === id;
   const existing = readMcpAuthIndex().servers;
   const dir = opendirSync(tokenDir());
   let files: string[] = [];
@@ -391,8 +439,14 @@ export async function recoverOrphanTokens(store: SecretStore): Promise<void> {
   for (const file of files) {
     const id = file.slice(0, -5);
     await withLock(statePath(`mcp-auth/locks/${id}`), async () => {
-      if (readMcpAuthIndex().servers.some(row => indexed(row, id))) return;
+      const entries = readMcpAuthIndex().servers;
+      if (entries.some(row => indexed(row, id))) return;
       const path = statePath(`mcp-auth/tokens/${file}`);
+      if (entries.some(row => row.auth === 'key' && sha256(row.resource) === id)) {
+        await store.deleteKey(id);
+        unlinkToken(path);
+        return;
+      }
       let envelope;
       try { envelope = readEnvelope(path); }
       catch (error) {
@@ -428,8 +482,14 @@ const deniedHeaders = new Set([
   'authorization', 'proxy-authorization', 'cookie', 'host', 'content-length', 'content-type', 'accept',
   'connection', 'keep-alive', 'transfer-encoding', 'te', 'trailer', 'upgrade', 'expect',
   'mcp-session-id', 'mcp-protocol-version', 'last-event-id',
+  'forwarded', 'via', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto',
+  'x-http-method-override', 'x-http-method', 'x-method-override', 'x-original-url', 'x-rewrite-url',
 ]);
 const denied = (name: string) => deniedHeaders.has(name) || name.startsWith('proxy-') || name.startsWith('sec-');
+export function managedKeyHeader(name: string): boolean {
+  return name.length <= 64 && headerToken.test(name) && !/\s/.test(name) &&
+    (name === 'authorization' || !denied(name));
+}
 export function proxyHeaders(value: unknown, dropDenied = false): Record<string, string> | undefined {
   if (!record(value)) return;
   const entries = Object.entries(value).map(([name, value]) => [name.toLowerCase(), value] as const)
@@ -442,21 +502,30 @@ export function proxyHeaders(value: unknown, dropDenied = false): Record<string,
 const proxyPath = fileURLToPath(new URL('./mcp-proxy.js', import.meta.url));
 
 export function applyMcpSignIns(servers: McpServer[], index: McpAuthIndex, requiredHostTools?: readonly string[]) {
-  const withheld: { name: string; required: boolean }[] = [];
+  const withheld: { name: string; required: boolean; auth?: 'key' }[] = [];
   const substituted = servers.flatMap((server): McpServer[] => {
     if (server.type !== 'http' || !mcpName.test(server.name) || /\s/.test(server.name)) return [server];
-    const resource = oauthResource(server);
+    const resource = canonicalUrl(server.url);
     if (!resource) return [server];
-    const status = authEntry(resource, index)?.status;
-    if (status === 'sign-in-again') {
-      withheld.push({ name: server.name, required: isRequiredTool(requiredHostTools, server.name) });
+    const entry = authEntry(resource, index);
+    const key = entry?.auth === 'key';
+    if (!key && !oauthResource(server)) return [server];
+    const status = entry?.status;
+    if (status === 'sign-in-again' || (key && status === 'needs-sign-in')) {
+      withheld.push({ name: server.name, required: isRequiredTool(requiredHostTools, server.name), ...(key ? { auth: 'key' } : {}) });
       return [];
     }
     if (status !== 'signed-in') return [server];
     const headers = proxyHeaders(server.headers ?? {}, true);
+    if (key && headers) {
+      // Keep a host's copy of the managed credential out of the provider config as well.
+      if (entry.keyHeader) delete headers[entry.keyHeader];
+      else for (const header of Object.keys(headers)) delete headers[header];
+    }
     const env = {
       SWITCHBOARD_MCP_URL: resource,
       SWITCHBOARD_MCP_NAME: server.name,
+      ...(key ? { SWITCHBOARD_MCP_AUTH: 'key' } : {}),
       ...(headers && !Object.keys(headers).length ? {} : { SWITCHBOARD_MCP_HEADERS: JSON.stringify(headers ?? null) }),
       HOME: userInfo().homedir,
       // Pin the state root before the provider applies its account environment and working directory.
@@ -481,4 +550,5 @@ export function applyClaudeMcpSignIns(config: McpConfig, index = readMcpAuthInde
   })) };
 }
 
-export const signInAgain = (name: string) => `${name} needs you to sign in again in Switchboard → Connect apps`;
+export const keySignInAgain = (name: string) => `${name} needs its key re-entered in Switchboard → Connect apps`;
+export const signInAgain = (name: string, auth?: 'key') => auth === 'key' ? keySignInAgain(name) : `${name} needs you to sign in again in Switchboard → Connect apps`;

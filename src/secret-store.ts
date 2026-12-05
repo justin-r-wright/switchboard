@@ -15,8 +15,9 @@ export class SecretStoreError extends Error {
   }
 }
 
-export function keychainStore({ securityPath = '/usr/bin/security', timeoutMs = 5000 } = {}): SecretStore {
-  const service = 'switchboard.mcp-oauth';
+export function keychainStore({ securityPath = '/usr/bin/security', timeoutMs = 5000,
+  service = 'switchboard.mcp-oauth' }: { securityPath?: string; timeoutMs?: number;
+  service?: 'switchboard.mcp-oauth' | 'switchboard.mcp-key' } = {}): SecretStore {
   const validate = (id: string) => {
     if (!/^[0-9a-f]{64}$/.test(id)) throw new SecretStoreError();
   };

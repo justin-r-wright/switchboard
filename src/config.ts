@@ -1,7 +1,7 @@
 import { closeSync, constants, fchmodSync, fstatSync, openSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
-import { canonicalUrl, mcpName } from './mcp-auth.js';
+import { canonicalUrl, mcpName, sha256 } from './mcp-auth.js';
 import { atomicJson } from './storage.js';
 import type { Account, Class, Config, Provider, Route, Window } from './types.js';
 
@@ -90,7 +90,7 @@ function validateToolCatalog(config: Record<string, unknown>) {
     const fields = server.type === 'http' ? ['url'] : ['command', 'args', 'cwd'];
     for (const key of Object.keys(server)) {
       if (!['name', 'type', ...fields].includes(key)) {
-        throw new ConfigError(`${path}.${key}`, 'not supported; Switchboard stores no secrets for tool servers');
+        throw new ConfigError(`${path}.${key}`, 'not supported; add keys in Switchboard → Connect apps, not in config');
       }
     }
     if (server.type === 'http') {
@@ -306,6 +306,15 @@ export function loadConfig({ settingsDraft = false, readOnly = false } = {}): Co
     return parseConfig(parsed, settingsDraft);
   } finally {
     closeSync(fd);
+  }
+}
+
+export function settingsSnapshot() {
+  try {
+    const config: Config = loadConfig({ settingsDraft: true }) ?? { version: 1 as const, accounts: [], classes: [] };
+    return { config, revision: sha256(JSON.stringify(config)) };
+  } catch (error) {
+    throw new ConfigError(configPath(), error instanceof ConfigError ? error.message : 'Could not read config.json');
   }
 }
 

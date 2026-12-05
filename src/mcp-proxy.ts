@@ -3,9 +3,10 @@ import { resolve } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import {
-  authEntry, canonicalUrl, loadSignedIn, mcpName, proxyHeaders, tokenPath, updateAuthEntry, withServerLock,
+  authEntry, canonicalUrl, keySignInAgain, loadSignedIn, mcpName, proxyHeaders, tokenPath, updateAuthEntry, withServerLock,
   type Tokens,
 } from './mcp-auth.js';
+import { keyHeader, keyStore, loadKeyCredential, rejectKey } from './mcp-keys.js';
 import { bearerChallenge, boundedJson, record, unsafeNetworkEnv } from './mcp-network.js';
 import { nearingExpiry, refreshTokens, rejectAccess } from './mcp-oauth.js';
 import { keychainStore, SecretStoreError, type SecretStore } from './secret-store.js';
@@ -19,6 +20,9 @@ type ProxyOptions = {
   headers?: string | Record<string, string>;
   name?: string;
   store: SecretStore;
+  credential?: 'oauth' | 'key' | 'none';
+  keys?: SecretStore;
+  responseLimit?: number;
   fetch: typeof fetch;
   env: NodeJS.ProcessEnv;
   signal?: AbortSignal;
@@ -62,7 +66,7 @@ function json(value: string): unknown {
   try { return JSON.parse(value); } catch { return undefined; }
 }
 
-async function* responseMessages(response: Response): AsyncGenerator<Message> {
+export async function* responseMessages(response: Response, limit = maxResponse): AsyncGenerator<Message> {
   const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
   if (type === 'text/event-stream' && response.body) {
     let data: string[] = [];
@@ -75,7 +79,7 @@ async function* responseMessages(response: Response): AsyncGenerator<Message> {
       }
     };
     try {
-      for await (const line of lines(chunks(), maxResponse, maxResponse)) {
+      for await (const line of lines(chunks(), limit, limit)) {
         if (line === '') {
           const parsed = json(data.join('\n'));
           data = [];
@@ -87,7 +91,7 @@ async function* responseMessages(response: Response): AsyncGenerator<Message> {
     } finally { await reader.cancel().catch(() => {}); }
     return;
   }
-  const value = await boundedJson(response, maxResponse);
+  const value = await boundedJson(response, limit);
   for (const message of Array.isArray(value) ? value : [value]) {
     if (record(message)) yield message;
   }
@@ -101,7 +105,7 @@ function fingerprint(path: string) {
 const visibleAscii = (value: unknown, limit: number): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= limit && !/[^\x21-\x7e]/.test(value);
 
-export async function runProxy({ stdin, stdout, stderr, url, headers, name, store, fetch, env, signal }: ProxyOptions) {
+export async function runProxy({ stdin, stdout, stderr, url, headers, name, store, credential = 'oauth', keys = keyStore(), responseLimit = maxResponse, fetch, env, signal }: ProxyOptions) {
   const label = name && mcpName.test(name) && !/\s/.test(name) ? name : 'server';
   const variable = unsafeNetworkEnv(env);
   const forwarded = proxyHeaders(typeof headers === 'string' ? json(headers) : headers ?? {});
@@ -109,6 +113,7 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, stor
   const startError = variable ? new ProxyError(-32000, `Switchboard won't connect: ${variable} is set`, `unsafe_environment ${variable}`)
     : !resource ? new ProxyError(-32000, "Switchboard won't connect: invalid server URL", 'invalid_url')
       : !forwarded ? new ProxyError(-32000, "Switchboard won't connect: invalid headers", 'invalid_headers') : undefined;
+  const keyMessage = keySignInAgain(label);
   const diagnose = (code: string) => { stderr.write(`switchboard-mcp-proxy: ${label} ${code}\n`); };
   if (startError) diagnose(startError.diagnostic);
 
@@ -143,17 +148,48 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, stor
   let lastInitialize: Message | undefined;
   let lastInitialized: Message | undefined;
   let recovering: Promise<void> | undefined;
-  const headerSet = (tokens: Tokens, session: Session) => ({
+  const headerSet = (managed: Record<string, string>, session: Session) => ({
     ...forwarded,
     'content-type': 'application/json',
     accept: 'application/json, text/event-stream',
-    authorization: 'Bearer ' + tokens.accessToken,
     ...(session.id ? { 'mcp-session-id': session.id } : {}),
     ...(session.version ? { 'mcp-protocol-version': session.version } : {}),
+    ...managed,
   });
+
+  const oauthHeader = ({ accessToken }: Tokens) => ({ authorization: 'Bearer ' + accessToken });
+  const currentKey = (resource: string) => withServerLock(resource, () => {
+    const entry = authEntry(resource);
+    if (entry?.auth === 'key' && entry.status === 'signed-in') return loadKeyCredential(resource, keys);
+  });
+  const post = (resource: string, message: Message, using: Session, managed: Record<string, string>) =>
+    fetch(resource, {
+      method: 'POST', headers: headerSet(managed, using), body: JSON.stringify(message), redirect: 'manual',
+      signal: AbortSignal.any([aborter.signal, AbortSignal.timeout(120_000)]),
+    });
+
+  function accepted(response: Response, using: Session, secrets: (string | undefined)[]) {
+    if (response.status !== 200 && response.status !== 202) {
+      void response.body?.cancel().catch(() => {});
+      if (response.status !== 404 || !using.id) throw new ProxyError(-32000, `HTTP ${response.status}`, String(response.status));
+    }
+    return { response, secrets };
+  }
 
   async function send(message: Message, using: Session) {
     const resource = url!;
+    if (credential === 'none') return accepted(await post(resource, message, using, {}), using, []);
+    if (credential === 'key') {
+      const key = await currentKey(resource);
+      if (!key) throw new ProxyError(-32001, keyMessage, 'key_rejected');
+      const response = await post(resource, message, using, keyHeader(key));
+      if (response.status === 401 || response.status === 403) {
+        void response.body?.cancel().catch(() => {});
+        await rejectKey(key, keys);
+        throw new ProxyError(-32001, keyMessage, 'key_rejected');
+      }
+      return accepted(response, using, [key.value]);
+    }
     let tokens = await currentTokens(resource);
     if (!tokens) throw new ProxyError(-32001, signedOut, 'signed_out');
     let refreshed = false;
@@ -163,7 +199,7 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, stor
       if (result.status === 'ok') { tokens = result.tokens; refreshed = true; }
       else backoffUntil = Date.now() + 30_000;
     }
-    const post = async (candidate: Tokens) => {
+    const postOAuth = async (candidate: Tokens) => {
       const current = await currentTokens(resource);
       if (!current || authEntry(resource)?.status !== 'signed-in') {
         cache = undefined;
@@ -171,12 +207,9 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, stor
       }
       // A refresh or new sign-in may have won while this request was waiting.
       tokens = current.accessToken === candidate.accessToken ? candidate : current;
-      return fetch(resource, {
-        method: 'POST', headers: headerSet(tokens, using), body: JSON.stringify(message), redirect: 'manual',
-        signal: AbortSignal.any([aborter.signal, AbortSignal.timeout(120_000)]),
-      });
+      return post(resource, message, using, oauthHeader(tokens));
     };
-    let response = await post(tokens);
+    let response = await postOAuth(tokens);
     if (response.status === 401) {
       void response.body?.cancel().catch(() => {});
       if (!await currentTokens(resource)) throw new ProxyError(-32001, signedOut, 'signed_out');
@@ -185,7 +218,7 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, stor
         const result = await refreshTokens(resource, tokens.accessToken, store, fetch);
         if (result.status === 'transient') backoffUntil = Date.now() + 30_000;
         if (result.status !== 'ok') throw new ProxyError(-32001, 'sign in again in Switchboard → Connect apps', 'refresh_failed');
-        response = await post(result.tokens);
+        response = await postOAuth(result.tokens);
       }
       if (response.status === 401) {
         void response.body?.cancel().catch(() => {});
@@ -202,18 +235,13 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, stor
       cache = undefined;
       throw new ProxyError(-32001, 'needs more access: sign in again in Switchboard → Connect apps', 'insufficient_scope');
     }
-    if (response.status !== 200 && response.status !== 202) {
-      void response.body?.cancel().catch(() => {});
-      if (response.status === 404 && using.id) return { response, tokens };
-      throw new ProxyError(-32000, `HTTP ${response.status}`, String(response.status));
-    }
-    return { response, tokens };
+    return accepted(response, using, [tokens.accessToken, tokens.refreshToken, tokens.clientSecret]);
   }
 
   let writing = Promise.resolve();
-  function emit(message: Message, tokens?: Tokens) {
+  function emit(message: Message, secrets: (string | undefined)[] = []) {
     let line = JSON.stringify(message);
-    for (const secret of [tokens?.accessToken, tokens?.refreshToken, tokens?.clientSecret]) {
+    for (const secret of secrets) {
       // OAuth permits very short values. Avoid rewriting JSON syntax or field names.
       if (secret && secret.length >= 8) line = line.replaceAll(JSON.stringify(secret).slice(1, -1), '[redacted]');
     }
@@ -223,14 +251,14 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, stor
     return writing;
   }
 
-  async function relay(message: Message, using: Session, deliver?: (message: Message, tokens: Tokens) => Promise<void>) {
-    const { response, tokens } = await send(message, using);
+  async function relay(message: Message, using: Session, deliver?: (message: Message, secrets: (string | undefined)[]) => Promise<void>) {
+    const { response, secrets } = await send(message, using);
     if (response.status === 404) return 'expired';
     if (response.status === 202) {
       void response.body?.cancel().catch(() => {});
       return;
     }
-    for await (const reply of responseMessages(response)) {
+    for await (const reply of responseMessages(response, responseLimit)) {
       if (message.method === 'initialize' && reply.id === message.id && !Object.hasOwn(reply, 'method') && !record(reply.error)) {
         const id = response.headers.get('mcp-session-id');
         const version = record(reply.result) ? reply.result.protocolVersion : undefined;
@@ -239,7 +267,7 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, stor
         }
         session = { id: id ?? undefined, version };
       }
-      await deliver?.(reply, tokens);
+      await deliver?.(reply, secrets);
     }
   }
 
@@ -262,16 +290,16 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, stor
     try {
       if (startError) throw startError;
       if (message.method === 'initialize') { lastInitialize = message; session = {}; }
-      if (!lastInitialize && resource && await currentTokens(resource)) {
+      if (!lastInitialize && resource && (credential !== 'oauth' || await currentTokens(resource))) {
         throw new ProxyError(-32000, 'initialize is required', 'not_initialized');
       }
       await recovering;
       const using = session;
-      const deliver = async (reply: Message, tokens: Tokens) => {
+      const deliver = async (reply: Message, secrets: (string | undefined)[]) => {
         const replyToRequest = !Object.hasOwn(reply, 'method') && Object.hasOwn(reply, 'id');
         if (replyToRequest && (!hasId || responded || reply.id !== message.id)) return;
         if (replyToRequest) responded = true;
-        await emit(reply, tokens);
+        await emit(reply, secrets);
       };
       if (await relay(message, using, deliver) === 'expired') {
         await recover(using);
@@ -288,14 +316,14 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, stor
       }
       if (!startError) diagnose(failure.diagnostic);
       if (hasId && !responded) {
-        await emit({ jsonrpc: '2.0', id: message.id, error: { code: failure.rpcCode, message: `${label}: ${failure.message}` } });
+        await emit({ jsonrpc: '2.0', id: message.id, error: { code: failure.rpcCode, message: failure.diagnostic === 'key_rejected' ? failure.message : `${label}: ${failure.message}` } });
       }
     }
   }
 
   // Take the initial key and file snapshot without delaying consumption of
   // stdin. Startup errors are surfaced on the first request with an ID.
-  if (resource && !startError) void currentTokens(resource).catch(() => {});
+  if (resource && !startError && credential === 'oauth') void currentTokens(resource).catch(() => {});
 
   const inFlight = new Set<Promise<void>>();
   try {
@@ -317,10 +345,19 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, stor
     await Promise.allSettled(inFlight);
     if (resource && session.id) {
       try {
-        const tokens = await currentTokens(resource);
-        if (tokens && authEntry(resource)?.status === 'signed-in') {
-          const response = await fetch(resource, { method: 'DELETE', headers: headerSet(tokens, session),
-            redirect: 'manual', signal: AbortSignal.timeout(2000) });
+        let managed: Record<string, string> | undefined;
+        if (credential === 'none') managed = {};
+        else if (credential === 'key') {
+          const key = await currentKey(resource);
+          if (key) managed = keyHeader(key);
+        } else {
+          const tokens = await currentTokens(resource);
+          if (tokens && authEntry(resource)?.status === 'signed-in') managed = oauthHeader(tokens);
+        }
+        if (managed) {
+          const timeout = AbortSignal.timeout(2000);
+          const response = await fetch(resource, { method: 'DELETE', headers: headerSet(managed, session),
+            redirect: 'manual', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
           void response.body?.cancel().catch(() => {});
         }
       } catch { /* Session cleanup is best-effort. */ }
@@ -330,11 +367,11 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, stor
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { SWITCHBOARD_MCP_URL: url, SWITCHBOARD_MCP_NAME: name, SWITCHBOARD_MCP_HEADERS: headers } = process.env;
+  const { SWITCHBOARD_MCP_URL: url, SWITCHBOARD_MCP_NAME: name, SWITCHBOARD_MCP_HEADERS: headers, SWITCHBOARD_MCP_AUTH: auth } = process.env;
   const stop = new AbortController();
   const shutdown = () => stop.abort();
   process.once('SIGTERM', shutdown);
   await runProxy({ stdin: process.stdin, stdout: process.stdout, stderr: process.stderr, url, name, headers,
-    store: keychainStore(), fetch: globalThis.fetch, env: process.env, signal: stop.signal });
+    store: keychainStore(), credential: auth === 'key' ? 'key' : 'oauth', fetch: globalThis.fetch, env: process.env, signal: stop.signal });
   process.off('SIGTERM', shutdown);
 }
