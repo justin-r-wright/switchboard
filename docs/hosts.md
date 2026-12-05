@@ -240,13 +240,15 @@ Summary of all 16 surveyed hosts across the three Switchboard entry points (sour
 
 ## Signing in to MCP servers
 
+A model class can supply its own [MCP tools](./configuration.md#class-tools) alongside those forwarded by Multica or OpenBot. Class tools follow the class through fallback. When a host and class tool share a name, the host keeps its tool unless the targets match and any required class OAuth sign-in is active. `switchboard log` shows the tools the class requested and whether a class tool replaced a host tool, was withheld, or was skipped by Antigravity.
+
 Switchboard can share an OAuth sign-in across Claude, Codex and OpenCode Go on
 macOS, including after failover. A server qualifies when its URL uses HTTPS or
 loopback HTTP and has no query, fragment, user information or Authorization
 header. Its protected-resource metadata must name the exact canonical server
 URL. The authorization server must support dynamic client registration and
-PKCE with S256. Servers already signed in through OpenBot keep using OpenBot's
-own sign-in.
+PKCE with S256. When a run uses OpenBot's forwarded entry, that entry can still
+use the sign-in stored by OpenBot.
 
 The macOS Keychain holds one encryption key per server. Switchboard encrypts
 the tokens on disk with that key, so copying the state directory alone gives

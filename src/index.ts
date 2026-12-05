@@ -9,7 +9,7 @@ import type { CapabilityDetection } from './capabilities.js';
 import { findCandidates } from './discover.js';
 import { staleHostWarnings } from './host-builds.js';
 import { hostToolHealth } from './host-tools.js';
-import { readMcpAuthIndex } from './mcp-auth.js';
+import { canonicalUrl, readMcpAuthIndex } from './mcp-auth.js';
 import { blockedReason, recordProviderBlock, routeRestriction } from './router.js';
 import { activeCaps, liftPoolCaps, readRuns, type Cap } from './state.js';
 import type { Class, Account, Failure, Group, Preflight, Provider, Route, UsageFailure, Window } from './types.js';
@@ -18,6 +18,7 @@ export { loadConfig, validateConfig, saveConfig } from './config.js';
 export { readRuns } from './state.js';
 export type { Cap, RouteLog, RunLog } from './state.js';
 export type { Account, Class, ClaudeRefusalKind, Config, Group, GroupRoute, Model, Preflight, Provider, Route } from './types.js';
+export type { ToolRef, ToolServer, ToolSet } from './types.js';
 
 export async function listModels(accountId: string) {
   const config = loadConfig({ settingsDraft: true });
@@ -76,8 +77,11 @@ export async function doctor({ accountId, probeOptIn = false, includeClaudeEmail
 } = {}) {
   const path = configPath();
   const config = loadConfig({ settingsDraft: true });
-  const mcpSignIns = readMcpAuthIndex().servers.map(({ resource, names, status, lastError }) =>
-    ({ resource, names, status, lastError }));
+  const classUrls = new Set(config?.toolServers?.flatMap(server => server.type === 'http' ? [canonicalUrl(server.url)] : []));
+  const mcpSignIns = readMcpAuthIndex().servers.map(({ resource, hosts, names, status, lastError }) => ({
+    resource: classUrls.has(resource) || hosts.includes('switchboard') || !hosts.length ? undefined : resource,
+    names, status, lastError,
+  }));
   if (!config) {
     const hostBuildWarnings = staleHostWarnings();
     return { configPath: path, configured: false, accounts: [], warnings: hostBuildWarnings, hostBuildWarnings, hostTools: [], mcpSignIns };

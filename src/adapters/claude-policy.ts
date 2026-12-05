@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { privateContextRoot } from '../context.js';
 import { childPath, resolveExecutable } from '../executables.js';
 import { applyClaudeMcpSignIns } from '../mcp-auth.js';
-import { stdioCommand, type McpConfig, type McpServer } from '../mcp.js';
+import { claudeConfigServers, stdioCommand, type McpConfig, type McpServer } from '../mcp.js';
 import { redact } from '../redact.js';
 import type { Account, ClaudeRefusalKind, ClaudeSettingsRefusal, Job } from '../types.js';
 import { collect, defaultBins, environment, ProviderError } from './process.js';
@@ -551,7 +551,18 @@ export function claudeLaunchPolicy(account: Account, job?: Job) {
   }
   const selected = { ...account, bin, home };
   const { forwarded, settings, mcpConfig: flagMcp } = hostOptions(selected, job, cwd ?? home);
-  const mcpConfig = flagMcp ?? (job?.mcpServers?.length ? acpMcpConfig(job.mcpServers) : undefined);
+  let mcpConfig = flagMcp ?? (job?.mcpServers?.length ? acpMcpConfig(job.mcpServers) : undefined);
+  if (flagMcp && job?.classMcpServers?.length) {
+    const additions = acpMcpConfig(job.classMcpServers).mcpServers;
+    // Only replace entries still matching the host snapshot read by the shim.
+    const original = new Map(claudeConfigServers(flagMcp).servers.map(server => [server.name, server]));
+    mcpConfig = { mcpServers: { ...flagMcp.mcpServers } };
+    for (const [name, server] of Object.entries(additions)) {
+      const replaced = job.classReplaced?.includes(name) && original.has(name) &&
+        isDeepStrictEqual(original.get(name), job.hostMcpServers?.find(entry => entry.name === name));
+      if (!Object.hasOwn(mcpConfig.mcpServers, name) || replaced) mcpConfig.mcpServers[name] = server;
+    }
+  }
   let env: Record<string, string>;
   try {
     const inherited = environment(selected);

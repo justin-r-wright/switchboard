@@ -16,9 +16,9 @@ export const authErrors = [
   'token_exchange_failed', 'invalid_token_response', 'refresh_failed', 'insufficient_scope', 'network',
   'unsafe_environment', 'keychain_unavailable', 'token_file_invalid', 'index_full',
 ] as const;
-type McpAuthStatus = typeof statuses[number];
+export type McpAuthStatus = typeof statuses[number];
 export type McpAuthError = typeof authErrors[number];
-const hosts = ['multica', 'acp', 'cli'] as const;
+const hosts = ['multica', 'acp', 'cli', 'switchboard'] as const;
 type Host = typeof hosts[number];
 export type McpAuthEntry = {
   resource: string;
@@ -58,6 +58,8 @@ export const mcpName = /^[a-z\d_-]{1,64}$/i;
 export const mcpAuthSupported = process.platform === 'darwin';
 const idPattern = /^[a-f0-9]{64}$/;
 const cap = 50;
+// Recovery reserves room beyond the host cap, and saved servers have their own catalog limit.
+const maxIndexEntries = 2 * cap + 30;
 const maxIndexBytes = 256 * 1024;
 const hourMs = 60 * 60 * 1000;
 const indexPath = () => statePath('mcp-auth.json');
@@ -68,6 +70,7 @@ export const authEntry = (resource: string, index = readMcpAuthIndex()) => index
 const timestamp = () => new Date().toISOString();
 
 export function canonicalUrl(value: string): string | undefined {
+  if (typeof value !== 'string' || value.length > 2048) return;
   const url = endpointUrl(value, true, true);
   if (!url || url.pathname.endsWith('//')) return;
   const canonical = url.origin + url.pathname.replace(/\/$/, '');
@@ -90,7 +93,7 @@ function indexEntry(value: unknown): McpAuthEntry {
   if (!record(value)) throw new Error('Invalid MCP auth index');
   const { resource, names, hosts: from, lastSeen, status, probedAt, signedInAt, refreshedAt,
     issuer, scope, stepUpScope, lastError } = value;
-  if (typeof resource !== 'string' || canonicalUrl(resource) !== resource || !Array.isArray(names) || names.length > 5 ||
+  if (typeof resource !== 'string' || canonicalUrl(resource) !== resource || !Array.isArray(names) || names.length > 30 ||
       !names.every(name => typeof name === 'string' && mcpName.test(name) && !/\s/.test(name)) ||
       !Array.isArray(from) || from.length > hosts.length || !from.every(host => member(host, hosts)) ||
       !isoDate(lastSeen) || !member(status, statuses) ||
@@ -107,7 +110,7 @@ export function readMcpAuthIndex(): McpAuthIndex {
     const raw = readPrivate(indexPath(), { maxBytes: maxIndexBytes, requireMode: true });
     if (raw !== undefined) {
       const value: unknown = JSON.parse(raw);
-      if (record(value) && value.v === 1 && Array.isArray(value.servers) && value.servers.length <= 2 * cap) {
+      if (record(value) && value.v === 1 && Array.isArray(value.servers) && value.servers.length <= maxIndexEntries) {
         const servers = value.servers.map(indexEntry);
         if (new Set(servers.map(row => row.resource)).size === servers.length) return { v: 1, servers };
       }
@@ -122,7 +125,9 @@ async function updateIndex(update: (index: McpAuthIndex) => void): Promise<void>
     const before = JSON.stringify(index);
     update(index);
     if (JSON.stringify(index) === before) return;
-    if (Buffer.byteLength(JSON.stringify(index, null, 2)) >= maxIndexBytes) throw new Error('MCP auth index is full');
+    if (index.servers.length > maxIndexEntries || Buffer.byteLength(JSON.stringify(index, null, 2)) >= maxIndexBytes) {
+      throw new Error('MCP auth index is full');
+    }
     atomicJson(indexPath(), index);
   });
 }
@@ -141,7 +146,7 @@ function tokenExists(resource: string): boolean {
 
 function droppable(row: McpAuthEntry) {
   return row.status !== 'signed-in' && row.status !== 'sign-in-again' &&
-    !(row.hosts as string[]).includes('switchboard') && !tokenExists(row.resource);
+    !row.hosts.includes('switchboard') && !tokenExists(row.resource);
 }
 
 export function authIndexFull(index: McpAuthIndex): boolean {
@@ -151,7 +156,7 @@ export function authIndexFull(index: McpAuthIndex): boolean {
 const newEntry = (resource: string, status: McpAuthStatus): McpAuthEntry =>
   ({ resource, status, names: [], hosts: [], lastSeen: timestamp() });
 
-export async function recordMcpServers(servers: McpServer[], host: Host): Promise<McpAuthIndex> {
+export async function recordMcpServers(servers: McpServer[], host: Exclude<Host, 'switchboard'>): Promise<McpAuthIndex> {
   const seen = servers.flatMap(server => {
     const resource = oauthResource(server);
     return resource && mcpName.test(server.name) && !/\s/.test(server.name) ? [{ resource, name: server.name }] : [];
@@ -174,15 +179,46 @@ export async function recordMcpServers(servers: McpServer[], host: Host): Promis
           index.servers.push(row);
           current.set(resource, row);
         }
-        if (!row.hosts.includes(host) || row.names[0] !== name || Date.now() - Date.parse(row.lastSeen) >= hourMs) {
+        const configured = row.hosts.includes('switchboard');
+        const nameSeen = configured ? row.names.includes(name) : row.names[0] === name;
+        if (!row.hosts.includes(host) || !nameSeen || Date.now() - Date.parse(row.lastSeen) >= hourMs) {
           row.lastSeen = timestamp();
-          row.names = [name, ...row.names.filter(previous => previous !== name)].slice(0, 5);
+          if (!nameSeen) {
+            row.names = [name, ...row.names.filter(previous => previous !== name)].slice(0, configured ? 30 : 5);
+          }
           if (!row.hosts.includes(host)) row.hosts.push(host);
         }
       }
     });
   } catch { /* Host tools still work when recording fails. */ }
   return readMcpAuthIndex();
+}
+
+export async function syncClassMcpServers(savedServers: () => McpServer[]): Promise<void> {
+  await updateIndex(index => {
+    // Read after taking the lock so an older settings request cannot undo a newer save.
+    const configured = new Map<string, string[]>();
+    for (const server of savedServers()) {
+      const resource = oauthResource(server);
+      if (resource) configured.set(resource, [...configured.get(resource) ?? [], server.name]);
+    }
+    for (const row of index.servers) {
+      if (!configured.has(row.resource)) row.hosts = row.hosts.filter(host => host !== 'switchboard');
+    }
+    const current = new Map(index.servers.map(row => [row.resource, row]));
+    for (const [resource, names] of configured) {
+      let row = current.get(resource);
+      if (!row) {
+        row = newEntry(resource, 'unknown');
+        index.servers.push(row);
+      }
+      if (!row.hosts.includes('switchboard')) row.hosts.push('switchboard');
+      row.names = [...new Set([...names, ...row.names])].slice(0, 30);
+    }
+    const oldest = index.servers.filter(droppable).sort((a, b) => a.lastSeen.localeCompare(b.lastSeen));
+    const prune = new Set(oldest.slice(0, Math.max(0, index.servers.length - cap)));
+    index.servers = index.servers.filter(row => !prune.has(row));
+  });
 }
 
 function privateAuthDirectory(path: string): boolean {

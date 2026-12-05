@@ -200,14 +200,14 @@ export function redactEnvSecrets(value: string, marker = redacted): string {
   return value;
 }
 
-export function mcpRedactor(servers: readonly McpServer[] = []): (value: string) => string {
+export function mcpRedactor(servers: readonly McpServer[] = [], classServers: readonly McpServer[] = []): (value: string) => string {
   const literals = new Set<string>();
   function collect(secret: string) {
     if (!secret) return;
     literals.add(secret);
     literals.add(JSON.stringify(secret).slice(1, -1));
   }
-  for (const server of servers) {
+  for (const server of [...servers, ...classServers]) {
     const values = server.type === 'http' ? server.headers : server.env;
     for (const value of Object.values(values)) {
       collect(value);
@@ -222,6 +222,12 @@ export function mcpRedactor(servers: readonly McpServer[] = []): (value: string)
         const value = /^--[\w-]+=([\s\S]*)$/.exec(arg)?.[1];
         if (value && value.length >= minimumSecretLength) collect(value);
       }
+    }
+  }
+  for (const server of classServers) {
+    if (server.type !== 'stdio') continue;
+    for (const value of [server.command, server.cwd, ...server.args]) {
+      if (value) collect(value);
     }
   }
   if (!literals.size) return redact;
