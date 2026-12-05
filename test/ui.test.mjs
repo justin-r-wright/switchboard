@@ -3170,6 +3170,7 @@ function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, cl
   if (mockClock) t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.parse('2026-11-30T20:00:00Z') });
   const copied = [];
   const selectedNodes = [];
+  const timeouts = new Set();
   const intervals = new Set();
   let hostsCallCount = 0;
   let hostsHandler = hostsResponse ?? (() => ({
@@ -3192,11 +3193,18 @@ function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, cl
   }));
 
   const ui = loadUi({
-    timers: { setInterval: (...args) => {
-      const timer = setInterval(...args);
-      intervals.add(timer);
-      return timer;
-    } },
+    timers: {
+      setTimeout: (...args) => {
+        const timer = setTimeout(...args);
+        timeouts.add(timer);
+        return timer;
+      },
+      setInterval: (...args) => {
+        const timer = setInterval(...args);
+        intervals.add(timer);
+        return timer;
+      },
+    },
     fetch: async (url, options) => {
       if (url.startsWith('/api/mcp-auth') && signInsFetch) return signInsFetch(url, options);
       if (url === '/api/hosts') {
@@ -3251,6 +3259,7 @@ function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, cl
 
   t.after(() => {
     ui.evaluate('signIns.close(); clearTimeout(toastTimer);');
+    for (const timer of timeouts) clearTimeout(timer);
     for (const timer of intervals) clearInterval(timer);
   });
   ui.byId('tab-classes').setAttribute('data-tab', 'classes');
