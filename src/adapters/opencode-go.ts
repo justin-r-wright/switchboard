@@ -375,7 +375,7 @@ async function runV2(account: Account, route: Route, job: Job, emit: (event: Nor
 
     const sessionIds = new Set([session]);
     const tools = new Map<string, { name: string; input?: unknown; started?: number }>();
-    const reportTool = toolEvents(emit);
+    const reportTool = toolEvents(emit, process);
     let complete = false;
     for await (const event of stream) {
       const data = object(event.data);
@@ -392,6 +392,7 @@ async function runV2(account: Account, route: Route, job: Job, emit: (event: Nor
       const type = event.type;
       const sessionPath = `/session/${encodeURIComponent(id)}`;
       if (root && type === 'session.execution.succeeded') {
+        process.toolsFinished();
         promptPending = false;
         complete = true;
         break;
@@ -530,7 +531,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
       const sessionIds = new Set([session]);
       const roles = new Map<unknown, unknown>();
       const textParts = new Map<unknown, string>();
-      const reportTool = toolEvents(emit);
+      const reportTool = toolEvents(emit, process);
       let terminal = false;
       let busy = false;
       const providerFailures = new Map<string, Failure>();
@@ -615,7 +616,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
               status: state.status === 'error' ? 'failed' : 'completed',
               output: state.status === 'error' ? state.error : state.output,
               durationMs: typeof time.start === 'number' && typeof time.end === 'number' ? time.end - time.start : undefined,
-            } : undefined);
+            } : undefined, state.status === 'running');
           } else if (root && part.type === 'text' && roles.get(part.messageID) === 'assistant') {
             const prior = textParts.get(part.id) ?? '';
             const value = text(part.text) ?? prior;

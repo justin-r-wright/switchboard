@@ -42,6 +42,7 @@ export type Failure = {
   alarm?: boolean;
   blockProvider?: boolean;
   terminalPreflight?: boolean;
+  watchdogTimeout?: true;
   claudeRefusalKind?: ClaudeRefusalKind;
   claudeSettingsRefusal?: ClaudeSettingsRefusal;
   claudeUsageDiagnostic?: string;
