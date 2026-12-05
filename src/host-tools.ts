@@ -10,23 +10,25 @@ export type HostToolStatus = {
 };
 
 export function hostToolHealth(runs: RunLog[]): HostToolStatus[] {
-  const seen = new Set<string>();
-  const unavailable: HostToolStatus[] = [];
+  const latest = new Map<string, { time: number; unavailable?: HostToolStatus }>();
   for (const run of runs) {
     const host = run.origin?.agentName;
     for (const attempt of run.attempts.toReversed()) {
       if (!attempt.hostTools) continue;
       for (const name of attempt.hostTools.forwarded) {
-        const key = `${host ?? ''}\0${name}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
         const failure = attempt.hostTools.unavailable?.find(entry => entry.name === name);
-        if (failure) {
-          unavailable.push({ name, host, cause: failure.cause, required: Boolean(failure.required),
-            lastFailed: attempt.ended ?? attempt.started ?? run.started, run: run.run });
-        }
+        // A failed attempt without a tool outcome does not demonstrate recovery.
+        if (!failure && attempt.outcome !== 'ok') continue;
+        const at = attempt.ended ?? attempt.started ?? run.ended ?? run.started;
+        const time = Date.parse(at) || 0;
+        const key = JSON.stringify([run.platform, host, name]);
+        if ((latest.get(key)?.time ?? -Infinity) >= time) continue;
+        const unavailable = failure && {
+          name, host, cause: failure.cause, required: Boolean(failure.required), lastFailed: at, run: run.run,
+        };
+        latest.set(key, { time, unavailable });
       }
     }
   }
-  return unavailable;
+  return [...latest.values()].flatMap(({ unavailable }) => unavailable ? [unavailable] : []);
 }

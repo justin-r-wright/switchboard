@@ -140,6 +140,76 @@ const sendPrompt = (acp, sessionId, prompt = 'Run the fixture tool') => acp.requ
   sessionId, prompt: [{ type: 'text', text: prompt }],
 });
 
+for (const mode of ['turn-unknown-error', 'turn-unknown-error-with-stderr', 'turn-no-error']) {
+  test(`ACP persists Codex ${mode} with exact execution metadata`, async t => {
+    const model = 'gpt-6.2-sol';
+    const effort = 'fixture-xhigh';
+    const prompt = 'Private prompt to omit';
+    const env = setupEnv(t, [account('codex', 'codex', mode)],
+      [{ name: 'coding', routes: [{ account: 'codex', model, effort: 'xhigh' }] }]);
+    const acp = spawnAcp(env, 'coding', { FIXTURE_TOKEN: 'synthetic-env-value' });
+    const created = await acp.request('session/new', { cwd: env.cwd, mcpServers: [{
+      ...hostMcp[1], headers: [
+        { name: 'X-Custom', value: 'synthetic-host-value' }, { name: 'X-Model', value: model }, { name: 'X-Effort', value: effort },
+      ],
+    }] });
+    await sendPrompt(acp, created.result.sessionId, prompt);
+    const run = readRuns(1)[0];
+    const timeline = readTimeline(run.run);
+    const end = timeline.find(event => event.type === 'attempt_end');
+    for (const attempt of [run.attempts[0], end]) {
+      assert.equal(attempt.outcome, 'other');
+      if (mode === 'turn-no-error') {
+        assert.equal(attempt.reason, 'Codex turn failed without an error');
+      } else {
+        const prefix = 'Codex turn failed: ';
+        // The stderr cause follows the excerpt instead of replacing it.
+        const suffix = mode === 'turn-unknown-error-with-stderr' ? '; fatal: cannot parse auth.json: invalid JSON' : '';
+        assert.ok(attempt.reason.startsWith(prefix) && attempt.reason.endsWith(suffix));
+        const excerpt = attempt.reason.slice(prefix.length, attempt.reason.length - suffix.length);
+        assert.match(excerpt, /^Unexpected response ✦ Authorization: \[redacted\] Details: \[redacted\] \[redacted\] \[prompt omitted\]/);
+        assert.doesNotMatch(excerpt, /synthetic-(?:turn-token|host-value|env-value)|Private prompt|end of long detail|[\r\n]/);
+        assert.ok(excerpt.length <= 512);
+        assert.ok(excerpt.endsWith('…'));
+      }
+      assert.equal(attempt.modelRan, model);
+      assert.equal(attempt.effortRan, effort);
+    }
+    assert.equal(timeline.find(event => event.type === 'attempt_start').model, model);
+  });
+}
+
+const recordedTurnErrors = JSON.parse(readFileSync(new URL('./fixtures/codex-0.174.0-turn-errors.json', import.meta.url), 'utf8'));
+const unknownTurn = { codexErrorInfo: 'other', message: 'Unexpected turn response 51' };
+const storeDetails = 'failed reading store\nfatal: auth token=fixture-detail-value rejected';
+const authStderr = 'fatal: cannot parse auth.json: synthetic diagnostic';
+const turnReplays = [
+  { name: 'recorded cyberPolicy error', error: recordedTurnErrors[0].error, reason: recordedTurnErrors[0].reason },
+  { name: 'message with an earlier stderr cause', error: unknownTurn, stderr: authStderr,
+    reason: 'Codex turn failed: Unexpected turn response 51; fatal: cannot parse auth.json: invalid JSON' },
+  { name: 'message with recognized additionalDetails', error: { ...unknownTurn, additionalDetails: storeDetails },
+    reason: 'Codex turn failed: Unexpected turn response 51; failed reading store fatal: auth … rejected' },
+  { name: 'every source at once', stderr: authStderr,
+    error: { ...unknownTurn, additionalDetails: storeDetails, misalignment: { errorType: 'fixture', detailedExplanation: 'Opaque text' } },
+    reason: 'Codex turn failed: Unexpected turn response 51; failed reading store fatal: auth … rejected; fatal: cannot parse auth.json: invalid JSON' },
+];
+for (const replay of turnReplays) for (const via of ['completed', 'notification', 'retried']) {
+  test(`ACP keeps every Codex turn-error source: ${replay.name}, delivered as ${via}`, async t => {
+    const env = setupEnv(t, [account('codex', 'codex', 'turn-replay')],
+      [{ name: 'coding', routes: [{ account: 'codex', model: 'gpt-6.2-sol', effort: 'xhigh' }] }]);
+    prepareDiagnostic(join(env.root, 'config', 'switchboard', 'turn-replay'), { error: replay.error, stderr: replay.stderr, via });
+    const acp = spawnAcp(env, 'coding');
+    const created = await acp.request('session/new', { cwd: env.cwd, mcpServers: [] });
+    await sendPrompt(acp, created.result.sessionId);
+    const run = readRuns(1)[0];
+    const end = readTimeline(run.run).find(event => event.type === 'attempt_end');
+    for (const attempt of [run.attempts[0], end]) {
+      assert.equal(attempt.outcome, 'other');
+      assert.equal(attempt.reason, replay.reason);
+    }
+  });
+}
+
 for (const entry of diagnostics) {
   test(`ACP Codex diagnostics keep file values private: ${entry.name}`, async t => {
     const env = setupEnv(t, [account('codex', 'codex', entry.mode)],
@@ -319,8 +389,8 @@ for (const mode of ['mcp-startup', 'mcp-startup-late']) {
 }
 
 for (const name of ['host', '*']) {
-  test(`acp: requiring host tools with "${name}" preserves the startup failure and stops routing`, async t => {
-    const env = setupEnv(t, [account('x1', 'codex', 'mcp-startup'), account('backup', 'codex')], [{
+  test(`acp: requiring host tools with "${name}" prevents starting a turn on either Codex route`, async t => {
+    const env = setupEnv(t, ['x1', 'backup'].map(id => account(id, 'codex', 'mcp-startup')), [{
       name: 'coding', requiredHostTools: [name], routes: ['x1', 'backup']
         .map(account => ({ account, model: 'gpt-6.2-sol', effort: 'xhigh' })),
     }]);
@@ -331,11 +401,14 @@ for (const name of ['host', '*']) {
     assert.match(response.error.message, /Host MCP server "host"/);
     assert.ok(!messageChunks(acp).some(text => text.includes('continuing without')));
     const run = readRuns(1)[0];
-    assert.deepEqual(run.attempts.map(attempt => attempt.outcome), ['other']);
+    assert.deepEqual(run.attempts.map(attempt => [attempt.account, attempt.outcome, attempt.sideEffects]), [
+      ['x1', 'outage', 'none'],
+      ['backup', 'outage', 'none'],
+    ]);
     assert.deepEqual(run.attempts[0].hostTools, {
       forwarded: ['local', 'host'], unavailable: [{ ...hostToolFailure, required: true }],
     });
-    assert.equal(readTimeline(run.run).filter(event => event.type === 'host_tool_unavailable').length, 1);
+    assert.equal(readTimeline(run.run).filter(event => event.type === 'host_tool_unavailable').length, 2);
     assert.ok(!existsSync(join(env.cwd, 'codex-turn')));
   });
 }
@@ -360,15 +433,13 @@ for (const [method, name] of [
     const env = setupEnv(t, [
       { id: 'a1', provider: 'agy', home: 'ok', bin: '/nonexistent/unexpected-agy', riskAccepted: true },
       account('x1', 'codex', 'diagnostic-replay'),
-      account('backup', 'codex'),
     ], [{ name: 'coding', requiredHostTools: ['*'], routes: [
       { account: 'a1', model: 'gemini-test', effort: null },
       { account: 'x1', model: 'gpt-6.2-sol', effort: 'xhigh' },
-      { account: 'backup', model: 'gpt-6.2-sol', effort: 'xhigh' },
     ] }]);
     const { error, recordedName } = mcpAuthFailures[method];
     const secret = 'opaque-fixture-header-value';
-    // The long-name cases also verify that opaque upstream text cannot cause failover.
+    // The long-name cases also verify that opaque upstream text cannot change the outage reason.
     const message = name === recordedName ? error.message
       : error.message.replace(`${recordedName}: `, `${name}: `) + `; Selected model is at capacity: ${secret}`;
     prepareDiagnostic(join(env.root, 'config', 'switchboard', 'diagnostic-replay'), {
@@ -391,7 +462,7 @@ for (const [method, name] of [
     ]);
     const run = readRuns(1)[0];
     const timeline = readTimeline(run.run);
-    assert.deepEqual(run.attempts.map(({ outcome }) => outcome), ['skipped', 'other']);
+    assert.deepEqual(run.attempts.map(({ outcome }) => outcome), ['skipped', 'outage']);
     assert.equal(run.attempts[1].reason, expected);
     const failure = { name, cause: 'sign-in required', required: true };
     assert.deepEqual(run.attempts[1].hostTools, { forwarded: ['local', name], unavailable: [failure] });
@@ -408,15 +479,19 @@ for (const [method, name] of [
   });
 }
 
+function prepareGoAuth(env, mode) {
+  const auth = join(env.root, 'config', 'switchboard', mode, 'data', 'opencode');
+  mkdirSync(auth, { recursive: true });
+  writeFileSync(join(auth, 'auth.json'),
+    JSON.stringify({ 'opencode-go': { type: 'api', key: 'oc_sk_fixture_test_key_00000001' } }), { mode: 0o600 });
+}
+
 for (const major of [1, 2]) {
   test(`acp: OpenCode Go v${major} receives MCP config with its subscription restriction`, async t => {
     const mode = major === 1 ? 'go-mcp-capture' : 'go-v2-mcp-capture';
     const env = setupEnv(t, [{ ...account('g1', 'opencode-go', mode), overageOffConfirmed: true }],
       [{ name: 'coding', routes: [{ account: 'g1', model: 'opencode-go/deepseek-v4.1-flash', effort: 'max' }] }]);
-    const auth = join(env.root, 'config', 'switchboard', mode, 'data', 'opencode');
-    mkdirSync(auth, { recursive: true });
-    writeFileSync(join(auth, 'auth.json'),
-      JSON.stringify({ 'opencode-go': { type: 'api', key: 'oc_sk_fixture_test_key_00000001' } }), { mode: 0o600 });
+    prepareGoAuth(env, mode);
     const acp = spawnAcp(env, 'coding', {}, ['--import', goUsageStub]);
     const created = await acp.request('session/new', { cwd: env.cwd, mcpServers: hostMcp });
     const turn = await sendPrompt(acp, created.result.sessionId, 'start here');
@@ -434,6 +509,55 @@ for (const major of [1, 2]) {
     }
   });
 }
+
+function spawnResearchAcp(t, mode) {
+  const env = setupEnv(t, [
+    { ...account('go', 'opencode-go', mode), overageOffConfirmed: true },
+    account('codex', 'codex'),
+  ], [{ name: 'research', routes: [
+    { account: 'go', model: 'opencode-go/deepseek-v4.1-flash', effort: 'max' },
+    { account: 'codex', model: 'gpt-6.2-sol', effort: 'xhigh' },
+  ] }]);
+  prepareGoAuth(env, mode);
+  return { env, acp: spawnAcp(env, 'research', {}, ['--import', goUsageStub]) };
+}
+
+test('acp: research falls back from OpenCode Go to Codex when a host MCP server fails to start', async t => {
+  const { env, acp } = spawnResearchAcp(t, 'go-v2-mcp-failed');
+  const session = await acp.request('session/new', { cwd: env.cwd, mcpServers: [hostMcp[0], { ...hostMcp[1], name: 'sentry' }] });
+  const response = await sendPrompt(acp, session.result.sessionId, 'start here');
+  assert.equal(response.result?.stopReason, 'end_turn', JSON.stringify(response.error));
+  assert.ok(messageChunks(acp).includes('ok'));
+
+  const run = readRuns(1)[0];
+  const reason = 'OpenCode Go could not connect host MCP server "sentry" (failed)';
+  assert.equal(run.outcome, 'ok');
+  assert.deepEqual(run.attempts.map(attempt => [attempt.provider, attempt.outcome, attempt.reason, attempt.sideEffects]), [
+    ['opencode-go', 'outage', reason, 'none'],
+    ['codex', 'ok', 'completed', 'none'],
+  ]);
+  const timeline = readTimeline(run.run);
+  const failover = timeline.find(event => event.type === 'failover');
+  assert.deepEqual([failover.from, failover.to, failover.reason], ['go', 'codex', reason]);
+  assert.doesNotMatch(JSON.stringify({ run, timeline }), /fixture-private-startup-error/);
+});
+
+test('acp: research stops for review when OpenCode Go disconnects after a host MCP tool runs', async t => {
+  const { env, acp } = spawnResearchAcp(t, 'go-v2-mcp-disconnect');
+  const session = await acp.request('session/new', { cwd: env.cwd, mcpServers: [{ ...hostMcp[1], name: 'sentry' }] });
+  const response = await sendPrompt(acp, session.result.sessionId, 'start here');
+  assert.match(response.error?.message ?? '', /stopped this run for review/);
+
+  const run = readRuns(1)[0];
+  assert.equal(run.outcome, 'review');
+  assert.deepEqual(run.attempts.map(attempt => [attempt.provider, attempt.outcome, attempt.sideEffects]), [
+    ['opencode-go', 'outage', 'uncertain'],
+  ]);
+  const timeline = readTimeline(run.run);
+  assert.ok(timeline.some(event => event.type === 'tool' && event.name === 'mcp__sentry__write_note'));
+  assert.ok(timeline.some(event => event.type === 'tool_end' && event.status === 'ok'));
+  assert.ok(!existsSync(join(env.cwd, 'codex-turn')));
+});
 
 test('acp: rejects invalid MCP and redacts arbitrary header and env values from run records', async t => {
   const env = setupEnv(t, [account('c1', 'claude', 'mcp-echo')],

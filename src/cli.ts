@@ -7,7 +7,7 @@ import { recoverRuns } from './state.js';
 const usage = `Usage:
   switchboard run <class> [--cwd DIR] -- "<prompt>"
   switchboard acp [class]
-  switchboard ui [--port N]
+  switchboard ui [--port N] [--stop]
   switchboard doctor [--json]
   switchboard log [--last N] [--json]
   switchboard recover [<run-id>] --json
@@ -35,19 +35,22 @@ async function main(args: string[]) {
     return;
   }
   if (command === 'ui') {
+    const stop = rest[0] === '--stop' || rest.at(-1) === '--stop';
+    const flags = rest[0] === '--stop' ? rest.slice(1) : stop ? rest.slice(0, -1) : rest;
     let port: number | undefined;
-    if (rest.length === 1 && rest[0] === '--port') {
+    if (flags.length === 1 && flags[0] === '--port') {
       throw new Error('Invalid --port value: expected an integer between 1 and 65535');
     }
-    if (rest.length === 1 && rest[0].startsWith('--port=')) {
-      port = parsePort(rest[0].slice('--port='.length));
-    } else if (rest.length === 2 && rest[0] === '--port') {
-      port = parsePort(rest[1]);
-    } else if (rest.length) {
+    if (flags.length === 1 && flags[0].startsWith('--port=')) {
+      port = parsePort(flags[0].slice('--port='.length));
+    } else if (flags.length === 2 && flags[0] === '--port') {
+      port = parsePort(flags[1]);
+    } else if (flags.length) {
       throw new Error(usage);
     }
-    const { startUi } = await import('./ui/server.js');
-    await startUi({ port });
+    const { startUi, stopUi } = await import('./ui/server.js');
+    if (stop) await stopUi(port);
+    else await startUi({ port });
     return;
   }
   if (command === 'acp' && rest.length <= 1) {
@@ -89,7 +92,7 @@ async function main(args: string[]) {
       for (const warning of result.warnings) console.log(`Warning: ${warning}`);
       if (!result.configured) console.log(`No config exists yet at ${result.configPath}`);
       for (const { name, host, cause, lastFailed, run, required } of result.hostTools) {
-        const action = required ? ' Required by its class, so runs stop until it is fixed.' : '';
+        const action = required ? ' Required by the class on Codex routes.' : '';
         console.log(`Host tool ${name}${host ? ` (${host})` : ''}: unavailable (${cause}), last failed ${lastFailed} in run ${run}. Reconnect it in the host app, then start a new turn.${action}`);
       }
       for (const account of result.accounts) {
