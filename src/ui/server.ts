@@ -5,7 +5,7 @@ import { analyticsHistory } from './analytics.js';
 import { detectCapabilities } from '../capabilities.js';
 import { classToolServer, classToolsView } from '../class-tools.js';
 import { cliVersions, type LatestLookup } from '../cli-versions.js';
-import { absoluteAccount, autoOrder, ConfigError, configPath, memberReset, object } from '../config.js';
+import { absoluteAccount, autoOrder, ConfigError, configPath, memberReset, object, validateClassToolsDraft } from '../config.js';
 import { staleHostWarnings } from '../host-builds.js';
 import { findBinary, hosts, hostStatuses } from '../hosts.js';
 import {
@@ -389,7 +389,7 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
       case 'POST /api/class-tools': {
         const { config } = await body(request);
         let draft: Config;
-        try { draft = validateConfig(config); }
+        try { draft = validateClassToolsDraft(config); }
         catch (error) {
           if (!(error instanceof ConfigError)) throw error;
           return json(response, 400, { error: error.message, field: error.path });

@@ -464,6 +464,10 @@ test('class tools API shows the draft and saved index with no requests to draft-
   assert.equal(wrong.status, 400);
   assert.equal((await wrong.json()).field, 'toolServers[0].headers');
   const { revision } = await (await ui.api('config')).json();
+  const unfinished = structuredClone(draft);
+  unfinished.classes[0].routes = [];
+  assert.equal((await ui.api('class-tools', { config: unfinished })).status, 200);
+  assert.equal((await ui.api('config', { revision, config: unfinished }, 'PUT')).status, 422);
   const badSave = await ui.api('config', { revision, config: { ...draft, toolServers: [http('seen', oauth.resource + '?q=1')] } }, 'PUT');
   assert.equal(badSave.status, 400);
   assert.equal((await badSave.json()).field, 'toolServers[0].url');
@@ -579,7 +583,8 @@ test('class tools list class startup failures and host-only failures with their 
   assert.deepEqual(JSON.parse(f.cli('doctor', '--json')).hostTools, []);
   const ui = await settings(t);
   const { classes } = await (await ui.api('class-tools', { config: f.draft })).json();
-  assert.deepEqual(classes[0].lastRun, { run: run.log.run, started: run.log.started, host: ['legacy'], replaced: [], unavailable: [
+  assert.deepEqual(classes[0].lastRun, { run: run.log.run, started: run.log.started,
+    platform: 'multica', providers: ['opencode-go'], host: ['legacy'], replaced: [], unavailable: [
     { name: 'sentry', cause: 'failed to start', provider: 'opencode-go', source: 'class' },
     { name: 'legacy', cause: 'unsupported by this provider', provider: 'opencode-go', source: 'host' },
   ] });

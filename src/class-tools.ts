@@ -110,7 +110,9 @@ function lastRunTools(run: RunLog & { tools: RunTools }) {
       name, cause, provider, source: classToolOwnsFailure(run, provider, name) ? 'class' as const : 'host' as const,
     }))),
   ];
-  return { run: run.run, started: run.started, host: run.tools.host, replaced: run.tools.replaced ?? [],
+  return { run: run.run, started: run.started, platform: run.platform,
+    providers: [...new Set(run.attempts.map(attempt => attempt.provider))],
+    host: run.tools.host, replaced: run.tools.replaced ?? [],
     unavailable: [...new Map(unavailable.map(tool => [JSON.stringify(tool), tool])).values()] };
 }
 

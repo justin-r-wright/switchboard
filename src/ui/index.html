@@ -926,7 +926,7 @@ details.undo[open] summary{margin-bottom:var(--s3)}
 @keyframes mcp-open{from{opacity:0;transform:translateY(-4px)}}
 .reach h3{font-size:var(--fs-3)}
 .reach h3 .url{font-family:var(--font-mono);font-weight:600}
-/* Keep each URL piece together unless it is wider than the available line. */
+/* Keep each URL or command segment together unless it is wider than the available line. */
 .url{overflow-wrap:normal;word-break:normal}
 .url .url-piece{display:inline-block;max-width:100%;overflow-wrap:anywhere}
 .patch{--rail:12px;margin:0;display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"iss" "srv" "used"}
@@ -1024,6 +1024,236 @@ details.undo[open] summary{margin-bottom:var(--s3)}
   .mcp-wait .acts{grid-column:1;grid-row:auto;flex-wrap:wrap}
   .mcp-wait .acts .btn{flex:1;justify-content:center}
 }
+/* ---------- Class tools ---------- */
+/* The rail continues the Routes block: it starts flush at the bottom edge of the route stack (x = --rail),
+   runs beside the head, plugs into the list (jack), leaves the list and ends at the host tools line. */
+.tools{--rail:12px;--rail-color:var(--accent);display:flex;flex-direction:column;margin-top:calc(-1 * var(--s5))}
+.tools.nohead{margin-top:0;--rail-color:var(--line)}
+.tools-head{position:relative;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s1) var(--s3);padding:var(--s5) 0 var(--s3) 28px}
+.tools.nohead .tools-head{padding-top:var(--s2)}
+.tools-head::before{content:"";position:absolute;left:var(--rail);top:0;bottom:0;width:3px;background:var(--rail-color)}
+.tools-head::after{content:"";position:absolute;z-index:1;left:calc(var(--rail) - 3.5px);bottom:-5px;width:10px;height:10px;box-sizing:border-box;border-radius:50%;border:2px solid var(--rail-color);background:var(--surface)}
+.tools-count{font-size:var(--fs-2);color:var(--muted);white-space:nowrap;cursor:default}
+.tools-count b{color:var(--fg);font-weight:600}
+.tools-count .held,.tools-count .held b{color:var(--warn)}
+.tools-legend{flex-basis:100%;display:flex;align-items:center;gap:6px;margin:0;font-size:var(--fs-1);color:var(--muted)}
+.tools-legend .rstrip{height:20px;padding:0}
+.tools-legend .rs{margin-left:10px}
+
+/* Tool row: extends JRWP-649's .srv row. Areas: marker | name+source | action | route strip | ⋯ */
+.srv.tool{grid-template-columns:22px minmax(0,1fr) auto auto 32px;grid-template-areas:"mk title act strip more" ". meta act strip more" ". x x x x";column-gap:var(--s3);align-items:start}
+.srv.tool>.mk{margin-top:4px}
+.srv.tool .t b{font:600 var(--fs-3)/22px var(--font-mono);white-space:normal;overflow-wrap:anywhere}
+.srv.tool .src{font-size:var(--fs-1);color:var(--muted)}
+.srv.tool .srcs{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);min-width:0}
+.srv.tool .srcs .chip{height:auto;min-height:22px;max-width:100%;white-space:normal;overflow-wrap:break-word}
+.srv.tool .srcs .chip>span{flex:0 1 auto;min-width:0;overflow:visible;overflow-wrap:anywhere;text-overflow:clip;white-space:normal}
+.srv.tool.held .t b,.srv.tool.unk .t b{color:var(--muted)}
+.srv.tool .meta{row-gap:0}
+.srv.tool .target{min-width:0;display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);font:400 var(--fs-1)/18px var(--font-mono);color:var(--muted)}
+.srv.tool .hint{color:var(--warn)}
+.srv.tool .act:empty{display:none}
+.srv.tool>.rstrip{grid-area:strip;align-self:center}
+.srv.tool>.more{grid-area:more;align-self:center}
+.srv.tool .x{display:grid;gap:4px;margin-top:var(--s1)}
+.srv.tool.lit{box-shadow:inset 3px 0 0 var(--accent);background:color-mix(in srgb,var(--accent) 4%,var(--surface))}
+.srv.tool.bad{box-shadow:inset 3px 0 0 var(--risk)}
+.srv.tool.bad .t b{color:var(--risk)}
+.srv.tool.sk .skeleton{margin:6px 0 0;height:10px}
+.srv.tool .menu{right:0}
+.cline{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);font-size:var(--fs-1);color:var(--muted);min-width:0}
+.cline .k{font-weight:500}
+.cline .fwarn{margin:0}
+.lr{display:flex;align-items:center;gap:6px;font-size:var(--fs-1);color:var(--warn)}
+.lr .dot{width:8px;height:8px;border-radius:50%;background:var(--warn);flex:none}
+
+/* Route strip: ●─[route]─[route] ◌[agy]. Wired = gets the tool. Hollow jack + hollow tile = runs without it. */
+.rstrip{display:inline-flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;min-width:0;min-height:24px;max-width:168px;row-gap:4px}
+.rstrip::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--accent);flex:none}
+.rstrip.legend::before,.srv.tool.bad .rstrip::before{display:none}
+.rs{position:relative;display:inline-grid;margin-left:10px}
+.rs::before{content:"";position:absolute;right:100%;top:8px;width:10px;height:2px;background:var(--accent)}
+.rs.off::before{top:5px;right:calc(100% + 1px);width:8px;height:8px;box-sizing:border-box;border-radius:50%;background:var(--surface);border:1.5px solid var(--muted)}
+.rs.off .pv,.rstrip.held .pv,.pv.pvoff{--p:var(--muted);background:transparent;box-shadow:inset 0 0 0 1px var(--control-line)}
+.rs.miss::after{content:"";position:absolute;top:-3px;right:-3px;width:8px;height:8px;border-radius:50%;background:var(--warn);box-shadow:0 0 0 2px var(--surface)}
+.rstrip.held::before{background:transparent;box-shadow:inset 0 0 0 1.5px var(--control-line)}
+.rstrip.held .rs:not(.off)::before{background:repeating-linear-gradient(90deg,var(--control-line) 0 2px,transparent 2px 4px)}
+
+/* Collision fork: the name splits into this class's target (dashed, held back) and the app's (green, runs). */
+.fork{--fx:6px;list-style:none;margin:var(--s1) 0 0;padding:0}
+.fork>li{--c:var(--control-line);position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);min-height:38px;padding:4px 0 4px 32px;background:linear-gradient(var(--control-line),var(--control-line)) no-repeat var(--fx) 0/2px 100%}
+.fork>li:last-child{background-size:2px 23px}
+.fork>li::before{content:"";position:absolute;left:var(--fx);top:22px;width:22px;height:2px;background:var(--c)}
+.fork>li.this::before{background:repeating-linear-gradient(90deg,var(--control-line) 0 3px,transparent 3px 6px)}
+.fork>li.app{--c:var(--ok)}
+.fork .k{font-size:var(--fs-1);font-weight:500;color:var(--muted);min-width:68px}
+.fork .box{padding:5px 10px;font:400 var(--fs-1)/18px var(--font-mono)}
+.fork .this .box{background:transparent;border:1px dashed var(--control-line);color:var(--muted)}
+.fork .app .box{background:color-mix(in srgb,var(--ok) 10%,var(--surface));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ok) 45%,transparent)}
+.fork-fix{margin:0;font-size:var(--fs-1);color:var(--fg)}
+.fork-fix .when{color:var(--warn)}
+
+/* Host tools line: the rail leaves the list and ends in a stub + jack, like JRWP-649's bus. */
+.hostline{position:relative;padding:var(--s3) 0 0 calc(var(--rail) + 30px);background:linear-gradient(var(--accent),var(--accent)) no-repeat var(--rail) 0/3px 23px}
+.hostline::before{content:"";position:absolute;left:var(--rail);top:20px;width:18px;height:3px;background:var(--accent)}
+.hostline::after{content:"";position:absolute;left:calc(var(--rail) + 16px);top:16.5px;width:10px;height:10px;box-sizing:border-box;border-radius:50%;border:2px solid var(--accent);background:var(--surface)}
+.hl-lead{margin:0;font-size:var(--fs-2);color:var(--muted)}
+.hl-run{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) 6px;margin-top:var(--s1)}
+.hl-run .k{font-size:var(--fs-1);font-weight:500;color:var(--muted);margin-right:2px}
+.hl-rep{display:inline-flex;align-items:center;gap:4px;border-radius:var(--r-pill);cursor:default}
+.hl-rep s{text-decoration-thickness:1.5px}
+.mini-wire{position:relative;width:16px;height:2px;background:var(--accent);margin-right:6px}
+.mini-wire::after{content:"";position:absolute;right:-6px;top:-3px;width:8px;height:8px;box-sizing:border-box;border-radius:50%;border:1.5px solid var(--accent);background:var(--surface)}
+.hl-rep .to{font-size:var(--fs-1);font-weight:500;color:var(--accent)}
+/* Didn't run: the chip goes hollow (like a held strip), the jack is unplugged (no wire), and a short --warn label says where. */
+.hl-off{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;border-radius:var(--r-pill);cursor:default}
+.chip.hollow{background:transparent;border:1px dashed var(--control-line);padding:0 7px}
+.hl-off .jack{flex:none;width:8px;height:8px;box-sizing:border-box;border-radius:50%;border:1.5px solid var(--warn);background:var(--surface)}
+.hl-off .why{font-size:var(--fs-1);font-weight:500;color:var(--warn)}
+
+/* + Add tool row and the inline tool picker (no modal). */
+.tool-add{border-top:1px solid var(--line)}
+.tool-add>.add{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;width:100%;min-height:40px;padding:0 var(--s3) 0 42px;color:var(--accent);font-weight:500;font-size:var(--fs-2);border-radius:0 0 var(--r1) var(--r1)}
+.tool-add>.add:hover{background:var(--surface-2)}
+.tool-add.open{padding:var(--s3)}
+.picker{display:grid;gap:var(--s3);min-width:0;padding:var(--s4);border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));border-radius:var(--r2);background:var(--surface);box-shadow:var(--shadow-1)}
+.picker.mini{box-shadow:none;max-width:520px}
+.pk-head{display:flex;align-items:center;gap:var(--s1)}
+.pk-head h3{flex:1;font-size:var(--fs-3)}
+.pk-search{position:relative}
+.pk-search svg{position:absolute;left:10px;top:50%;translate:0 -50%;width:14px;height:14px;color:var(--muted);pointer-events:none}
+.pk-search input{width:100%;height:36px;padding-left:32px}
+.pk-list{display:grid;gap:1px;max-height:340px;overflow:auto;margin:0 calc(-1 * var(--s2))}
+.pk-g{font:600 11px/1 var(--font-sans);letter-spacing:.05em;text-transform:uppercase;color:var(--muted);padding:var(--s3) var(--s2) var(--s1)}
+.pk-opt{display:grid;grid-template-columns:22px minmax(0,1fr) auto;grid-template-areas:"mk n side" ". u side";column-gap:var(--s2);align-items:center;padding:6px var(--s2);border-radius:var(--r1);cursor:pointer}
+.pk-opt>.mk{grid-area:mk;margin-top:0}
+.pk-opt:hover{background:var(--surface-2)}
+.pk-opt.active{background:var(--accent-soft)}
+.pk-opt[aria-disabled=true]{cursor:default;opacity:.55}
+.pk-opt[aria-disabled=true]:hover{background:none}
+.pk-opt .n{grid-area:n;font:600 var(--fs-2) var(--font-mono);min-width:0;overflow-wrap:anywhere}
+.pk-opt .seen{font:400 var(--fs-1) var(--font-sans);color:var(--muted)}
+.pk-opt .u{grid-area:u;font:400 var(--fs-1)/1.4 var(--font-mono);color:var(--muted);min-width:0}
+.pk-opt .side{grid-area:side;display:flex;align-items:center;gap:var(--s1);font-size:var(--fs-1);color:var(--muted);white-space:nowrap}
+.pk-opt:not(.active,:hover,:focus-within) .side .ib{opacity:0}
+.pk-none{margin:0;font-size:var(--fs-2);color:var(--muted);padding:var(--s2) 0}
+.pk-foot{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);padding-top:var(--s3);border-top:1px solid var(--line)}
+.pk-keys{margin-left:auto}
+.pk-form{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:var(--s3)}
+.pk-form .wide{grid-column:1/-1}
+.pk-form input.bad{border-color:var(--risk)}
+textarea.args{display:block;width:100%;min-height:72px;resize:vertical;border:1px solid var(--control-line);border-radius:var(--r1);background:var(--surface);color:var(--fg);font:400 var(--fs-2)/1.5 var(--font-mono);padding:6px var(--s2)}
+.pk-rules{list-style:none;margin:0;padding:0;display:grid;gap:2px;font-size:var(--fs-2)}
+.pk-rules li{display:flex;gap:var(--s2);align-items:baseline}
+.pk-rules li::before{content:"";flex:none;width:5px;height:5px;border-radius:50%;background:var(--muted);translate:0 -2px}
+.pk-rules code,.sc-rule code{font:400 .93em var(--font-mono);background:var(--surface-2);padding:0 4px;border-radius:4px}
+.picker .acts{display:flex;justify-content:flex-end;gap:var(--s2);flex-wrap:wrap}
+
+/* URL confirm: JRWP-649 patch, typed box → rail → canonical box. */
+.patch.canon .box .url{font:400 var(--fs-2)/20px var(--font-mono)}
+mark.chg{color:inherit;background:color-mix(in srgb,var(--warn) 20%,transparent);border-radius:3px;box-shadow:inset 0 -2px 0 var(--warn)}
+del.drop{color:var(--warn);text-decoration:line-through 2px;background:color-mix(in srgb,var(--warn) 20%,transparent);border-radius:3px;padding:0 1px}
+.chg-chips{display:flex;flex-wrap:wrap;gap:var(--s1);margin-top:var(--s2)}
+.chg-chips .chip.tag{gap:6px}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;background:color-mix(in srgb,var(--warn) 20%,transparent);box-shadow:inset 0 -2px 0 var(--warn)}
+.sw.drop{box-shadow:none;background:linear-gradient(var(--warn),var(--warn)) center/100% 2px no-repeat,color-mix(in srgb,var(--warn) 20%,transparent)}
+.canon-dd{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2)}
+.canon-dd .after{font-size:var(--fs-2)}
+
+/* Add command live preview */
+.cmd-prev{margin:0;display:grid;gap:var(--s2);padding:var(--s3);border-radius:var(--r1);background:var(--surface-2)}
+.cmd-prev>div{display:grid;grid-template-columns:40px minmax(0,1fr);gap:var(--s2);align-items:center}
+.cmd-prev dt{font-size:var(--fs-1);font-weight:500;color:var(--muted)}
+.cmd-prev dd{margin:0;min-width:0;display:flex;flex-wrap:wrap;gap:var(--s1) var(--s2);align-items:center}
+.cmd-prev .box{padding:4px 8px;background:var(--surface);font-size:var(--fs-2)}
+.cmd-prev .box.run{background:var(--accent-soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent)}
+.cmd-prev .fwarn{margin:0}
+.cmdline{font:400 var(--fs-2)/20px var(--font-mono)}
+.srv.tool .cmdline,.cline .cmdline{font-size:var(--fs-1);line-height:18px}
+code.arg{display:inline-block;max-width:100%;overflow-wrap:anywhere;padding:0 5px;border-radius:4px;font:400 var(--fs-1)/20px var(--font-mono);background:var(--surface);box-shadow:inset 0 0 0 1px var(--line)}
+
+/* Save check: expands up from the save bar; bottom sheet on phones. */
+.save-area{position:sticky;bottom:0;z-index:2}
+.save-area .savebar{position:relative}
+#tool-save-check{position:absolute;bottom:100%;left:0;right:0;pointer-events:none}
+.savecheck{pointer-events:auto}
+.sc-wrap{display:grid;justify-items:end;padding:0 var(--s5) var(--s2)}
+.savecheck{width:min(560px,100%);display:grid;gap:var(--s3);padding:var(--s4);background:var(--surface);border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));border-radius:var(--r2);box-shadow:var(--shadow-1);max-height:min(70dvh,600px);overflow:auto}
+.savecheck h3{font-size:var(--fs-3)}
+.sc-list{list-style:none;margin:0;padding:0;display:grid;gap:var(--s2)}
+.sc-item{display:grid;gap:6px;padding:var(--s3);border-radius:var(--r1);background:var(--surface-2)}
+.sc-item>div{display:grid;grid-template-columns:40px minmax(0,1fr);gap:var(--s2);align-items:baseline;font-size:var(--fs-2)}
+.sc-item>.sc-t{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2)}
+.sc-item .k{font-size:var(--fs-1);font-weight:500;color:var(--muted)}
+.sc-rule{margin:0;font-size:var(--fs-2)}
+.savecheck .acts{display:flex;justify-content:flex-end;gap:var(--s2)}
+
+/* States */
+.tools-empty{display:flex;align-items:center;gap:var(--s3);padding:var(--s4) var(--s3)}
+.tools-empty .jack{width:40px;height:40px;flex:none;border-radius:50%;display:grid;place-items:center;background:var(--surface-2);color:var(--muted)}
+.tools-empty .jack svg{width:18px;height:18px}
+.tools-empty p{margin:2px 0 0}
+.tools .banner{margin-bottom:var(--s2)}
+.banner.note{background:var(--surface-2);color:var(--fg)}
+
+@media (max-width:640px){
+  /* Fixed slots on every row. Line 1: marker · name · source (pinned right) · ⋯. The source slot fits short set chips on one line
+     and caps their width at 65%. Long chips and tool names wrap inside their own slots.
+     Line 2: status · route strip (pinned to the row's right edge). Then target, hint, extras, action. */
+  .srv.tool{grid-template-columns:22px minmax(0,1fr) auto 44px;grid-template-areas:"mk title title more" ". stat strip strip" ". tgt tgt tgt" ". hint hint hint" ". x x x" ". act act act";column-gap:var(--s2);row-gap:2px}
+  .srv.tool .t{display:grid;grid-template-columns:minmax(0,1fr) fit-content(65%);align-items:start;column-gap:var(--s2)}
+  .srv.tool .srcs{justify-self:end;justify-content:flex-end;min-height:22px;text-align:right}
+  .srv.tool .meta{display:contents}
+  .srv.tool .meta>.mcp-status{grid-area:stat;align-self:start;padding-top:3px;line-height:18px}
+  .srv.tool .meta>.target{grid-area:tgt}
+  .srv.tool .meta>.hint{grid-area:hint}
+  .srv.tool .meta>.mcp-dot{display:none}
+  .srv.tool>.rstrip{grid-area:strip;justify-self:end;align-self:start}
+  .srv.tool>.more{align-self:start;margin:-11px -8px -11px 0}
+  .srv.tool .act{margin-top:var(--s2)}
+  .srv.tool .act .btn{flex:1;justify-content:center}
+  .fork .k{min-width:0;flex-basis:100%}
+  .fork>li{padding-left:28px}
+  .fork>li::before{width:18px}
+  .tool-add>.add{min-height:44px;padding-left:var(--s3)}
+  .tool-add.open{padding:var(--s2)}
+  .picker{padding:var(--s3)}
+  .pk-opt{min-height:44px}
+  .pk-opt .side .kbd,.pk-keys{display:none}
+  .pk-opt:not(.active,:hover,:focus-within) .side .ib{opacity:1}
+  .pk-form{grid-template-columns:minmax(0,1fr)}
+  .pk-foot .btn,.picker .acts .btn{flex:1;justify-content:center}
+  textarea.args{font-size:16px}
+  .sc-wrap{padding:0}
+  .savecheck{width:100%;border-radius:var(--r2) var(--r2) 0 0;border-bottom:0}
+  .savecheck .acts .btn{flex:1;justify-content:center}
+  .tools-count{flex-basis:100%}
+}
+
+.tool-route-bridge{position:relative}
+.tool-route-bridge::before{content:"";position:absolute;left:var(--route-rail-start);top:calc(-1 * var(--s2));bottom:-1px;width:3px;background:var(--accent)}
+.tool-route-bridge::after{content:"";position:absolute;left:12px;bottom:-1px;width:calc(var(--route-rail-start) - 9px);height:3px;background:var(--accent)}
+.tool-route-bridge{--route-rail-start:46px;padding-left:calc(var(--route-rail-start) + 13px)}
+.tools .reach .acts .btn,.tools .mcp-wait .acts .btn{max-width:100%}
+.pk-opt .side{white-space:normal;text-align:right}
+.pk-option-wrap{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+.pk-option-wrap .pk-delete{margin-right:var(--s1)}
+@media (hover:hover) and (min-width:641px){
+  .pk-option-wrap:not(:hover,:focus-within,:has(.active)) .pk-delete{opacity:0}
+}
+.picker form{display:grid;gap:var(--s3)}
+.tools-count{font-variant-numeric:tabular-nums}
+.srv.tool{transition:background var(--dur) var(--ease),box-shadow var(--dur) var(--ease)}
+.pk-form [aria-invalid=true]{border-color:var(--risk)}
+.tools .pk-search input:focus-visible,.tools .tool-add>.add:focus-visible{outline-offset:-2px}
+.tool-error{padding:var(--s2) var(--s3)}
+@media (max-width:640px){
+  .tool-route-bridge{--route-rail-start:23px}
+  .tools button:not(.chip){min-height:44px}
+  .tools .more>.ib,.tools .pk-head>.ib{min-width:44px}
+  .rstrip{max-width:112px}
+  .pk-opt{grid-template-columns:22px minmax(0,1fr) auto}
+}
 </style>
 </head>
 <body>
@@ -1058,7 +1288,7 @@ details.undo[open] summary{margin-bottom:var(--s3)}
   <button class="tab" role="tab" id="tab-review" aria-controls="panel" aria-selected="false" aria-label="Needs review" data-tab="review" tabindex="-1"><span class="long">Needs review</span><span class="short">Review</span> <span class="badge" id="review-count" hidden></span></button>
 </nav>
 <main><div id="connection"></div><div id="host-build-warnings" class="stack"></div><div id="cli-updates"></div><section id="panel" role="tabpanel" aria-labelledby="tab-classes" tabindex="0"></section></main>
-<footer id="savebar" class="savebar" hidden></footer>
+<div class="save-area"><div id="tool-save-check"></div><footer id="savebar" class="savebar" hidden></footer></div>
 <div id="toast" class="toast" role="status" hidden></div>
 <div id="announcer" class="sr-only" role="status"></div>
 <dialog id="dialog" class="card dialog-panel" aria-labelledby="dialog-title"></dialog>
@@ -1169,6 +1399,11 @@ function chip(text, tone = '', title = '') {
   return el('span', { class: `chip ${tone}`, title: title || text }, el('span', {}, text));
 }
 
+function wrappedTarget(parts) {
+  return el('span', { class: 'url' }, parts.filter(Boolean).map(piece => piece.startsWith(' ')
+    ? piece : [el('span', { class: 'url-piece' }, piece), el('wbr')]));
+}
+
 const providerGlyphs = {
   // Lobe Icons 1.106.0 (MIT), icons/claude.svg.
   claude: 'M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z',
@@ -1255,6 +1490,11 @@ function toast(text, removal) {
 function undoRoute() {
   const removal = removedRoute;
   if (!removal || saving) return;
+  if (typeof removal === 'function') {
+    hideToast();
+    removal();
+    return;
+  }
   const { cls, index, route } = removal;
   hideToast();
   if (!draft.classes.includes(cls)) return;
@@ -1447,6 +1687,7 @@ function acceptConfig(snapshot, keep = selected?.name) {
   const keepGroup = selectedGroup?.name;
   const accountsChanged = saved && JSON.stringify(saved.accounts) !== JSON.stringify(snapshot.config.accounts);
   if (removedRoute) hideToast();
+  classTools.reset();
   configProblem = undefined;
   saved = snapshot.config;
   if (snapshot.revision !== revision) {
@@ -1825,7 +2066,9 @@ function focusProblem() {
 }
 
 function renderSaveBar() {
+  classTools.sync();
   const bar = byId('savebar');
+  const review = classTools.renderSaveCheck();
   bar.hidden = !isDirty() && !saveError;
   if (bar.hidden) return;
   const note = selected && !classOrigins.has(selected) ? `· ${selected.name || 'Class'} is new` : '';
@@ -1835,9 +2078,10 @@ function renderSaveBar() {
     errors.size && triedSave ? button('Show first', focusProblem, { class: 'lnk' }) :
       note && el('span', { class: 'muted small lbl-long' }, note),
     el('span', { class: 'sp' }),
-    button('Discard', discard, { class: 'btn ghost', disabled: saving }),
+    button('Discard', discard, { class: 'btn ghost', disabled: saving || review }),
     button([saving ? 'Saving…' : 'Save', el('span', { class: 'kbd', 'aria-hidden': 'true' }, '⌘S')], persist,
-      { class: 'btn pri', disabled: saving || !isDirty() }));
+      { id: 'save-config', class: review ? 'btn' : 'btn pri', disabled: saving || !isDirty(),
+        'aria-expanded': String(review), 'aria-controls': 'tool-save-check' }));
 }
 
 function changed(focusId) {
@@ -1849,7 +2093,7 @@ function changed(focusId) {
   void checkRoutes();
 }
 
-async function persist() {
+async function persist(approval) {
   if (!isDirty() || saving) return;
   saveError = undefined;
   triedSave = true;
@@ -1866,6 +2110,7 @@ async function persist() {
   panel.inert = true;
   renderSaveBar();
   try {
+    if (!await classTools.maySave(approval)) return;
     const config = structuredClone(draft);
     for (const group of config.groups ?? []) if (group.mode === 'manual') delete group.mode;
     acceptConfig(await api('config', { method: 'PUT', data: { config, revision } }));
@@ -1875,14 +2120,17 @@ async function persist() {
     void checkAccounts();
     if (setupAccount) focusId = `account-check-${setupAccount.id}`;
   } catch (error) {
-    if (error.field) problem(error.field, error.message);
-    else saveError = error.message;
-    announce(error.message);
+    if (classTools.showSaveError(error)) focusId = 'class-tools-heading';
+    else {
+      if (error.field) problem(error.field, error.message);
+      else saveError = error.message;
+      announce(error.message);
+    }
   } finally {
     saving = false;
     panel.inert = false;
-    render(focusId);
-    if (errors.size) focusProblem();
+    render(classTools.saveFocus() ?? focusId);
+    if (errors.size && !focusId) focusProblem();
     void checkRoutes();
   }
 }
@@ -2647,9 +2895,10 @@ function classEditor(cls) {
         el('span', { class: 'muted meta status-date', title: 'Every run checks account status again.' }, recentLabel())),
       el('div', { id: 'capability-fixes' }, capabilityFixes(cls)),
       cls.routes.length > 0 && el('ol', { class: 'routes' }, cls.routes.map((route, position) => routeCard(cls, route, position, path))),
-      el('div', { class: `route-add${cls.routes.length ? '' : ' route-empty'}` },
+      el('div', { class: `route-add${cls.routes.length ? ' tool-route-bridge' : ' route-empty'}` },
         !cls.routes.length && el('p', { class: 'muted small' }, 'No routes yet. A class needs at least one.'),
         add, mark(add, path + '.routes'))),
+    classTools.section(cls),
     advancedClass(cls, path));
 }
 
@@ -5974,6 +6223,8 @@ function hostDetail(host, data) {
       hostSteps(host, host.undo, data, 'undo')));
 }
 
+const appLabels = { multica: 'Multica', acp: 'OpenBot', cli: 'CLI', switchboard: 'Classes' };
+
 const signIns = (() => {
   const limit = 10 * 60_000;
   const pollDelay = 2_000;
@@ -6014,25 +6265,28 @@ const signIns = (() => {
     ? ["Switchboard won't connect while ", el('code', {}, variable), ' is set in its environment. Remove it and restart Switchboard.']
     : errorCopy(error)[1];
 
-  const appLabels = { multica: 'Multica', acp: 'OpenBot', cli: 'CLI', switchboard: 'Classes' };
   const openBotHint = 'OpenBot and other ACP apps, such as Orca chat';
   const sortOrder = ['sign-in-again', 'needs-sign-in', 'signed-in', 'unsupported'];
   const notes = new Map();
   const rowIds = new Map();
   let view, loadError, request, pollTimer, deadlineTimer, elapsedTimer;
-  let signingIn, signingOut, pendingTarget, inApps = false;
+  let signingIn, signingOut, pendingTarget, classTarget, inApps = false;
 
   function rowId(server, suffix = '') {
+    if (classTarget?.server.resource === server.resource) return classTarget.id + suffix;
     if (!rowIds.has(server.resource)) rowIds.set(server.resource, rowIds.size + 1);
     return 'mcp-row-' + rowIds.get(server.resource) + suffix;
   }
 
   function show(focus) {
-    if (connectView && !expired) render(focus);
+    if (expired) return;
+    if (classTarget) classTools.renderEditor(focus);
+    else if (connectView) render(focus);
   }
 
   function isSelected() {
-    return selectedHost === 'sign-ins' && (!connectMobileList || !narrow());
+    return classTarget ? classTools.visibleClass() === classTarget.cls :
+      selectedHost === 'sign-ins' && (!connectMobileList || !narrow());
   }
 
   const narrow = () => typeof matchMedia === 'function' && matchMedia('(max-width:640px)').matches;
@@ -6052,6 +6306,7 @@ const signIns = (() => {
 
   function close() {
     leave();
+    classTarget = undefined;
     inApps = false;
     request = undefined;
     clearTimeout(pollTimer);
@@ -6059,7 +6314,7 @@ const signIns = (() => {
 
   function schedule() {
     clearTimeout(pollTimer);
-    if (inApps && (view?.probing || signingIn?.phase === 'waiting')) {
+    if ((inApps && view?.probing) || signingIn?.phase === 'waiting') {
       pollTimer = setTimeout(() => void load(), pollDelay);
     }
   }
@@ -6109,7 +6364,7 @@ const signIns = (() => {
   }
 
   function load(resort = false) {
-    inApps = true;
+    inApps = !classTarget;
     clearTimeout(pollTimer);
     if (request) {
       request.resort ||= resort;
@@ -6156,8 +6411,9 @@ const signIns = (() => {
         if (changed || focus || current.resort) show(signingOut || success ? undefined : focus);
         if (success) {
           if (!signingOut) byId(rowId(success, '-title'))?.focus({ preventScroll: true });
-          notify(success, `Signed in to ${success.host}.`);
+          notify(success, `✓ Signed in to ${success.host}`);
         }
+        if (classTarget && focus) classTools.reload();
       } catch {
         if (request !== current || expired) return;
         if (signingIn?.phase === 'waiting') {
@@ -6187,6 +6443,17 @@ const signIns = (() => {
     notes.delete(server.resource);
     show();
     try {
+      if (classTarget) {
+        const next = await api('mcp-auth');
+        if (signingIn !== attempt || expired) return;
+        const current = next.servers.find(item => item.resource === server.resource);
+        if (current?.status === 'signed-in') {
+          clearSignIn();
+          classTools.reload();
+          return;
+        }
+        server.lastError = current?.lastError;
+      }
       const { authorizeUrl, resource, issuer, scope } = await api('mcp-auth/sign-in', {
         method: 'POST', data: { resource: server.resource },
       });
@@ -6334,8 +6601,7 @@ const signIns = (() => {
     const cut = text.search(/(?<!\/)\/(?!\/)/);
     const host = cut < 0 ? text : text.slice(0, cut + 1);
     const path = cut < 0 ? '' : text.slice(cut + 1);
-    const parts = [...host.split(/(?<=[./])(?!\/)/), ...path.split(/(?<=\/)/)].filter(Boolean);
-    return el('span', { class: 'url' }, parts.map(piece => [el('span', { class: 'url-piece' }, piece), el('wbr')]));
+    return wrappedTarget([...host.split(/(?<=[./])(?!\/)/), ...path.split(/(?<=\/)/)]);
   }
 
   function scopes(scope, label) {
@@ -6412,7 +6678,8 @@ const signIns = (() => {
     el('div', { class: 'acts' }, button('Cancel', () => closeCard(server), { disabled: busy }),
       button(out ? busy ? 'Signing out…' : 'Sign out' : 'Continue in browser ↗',
         out ? () => void signOut() : continueInBrowser, {
-          id: rowId(server, '-confirm'), class: out ? 'btn danger' : 'btn pri', 'aria-disabled': busy ? 'true' : undefined,
+          id: rowId(server, '-confirm'), class: out ? 'btn danger' : classTarget ? 'btn' : 'btn pri',
+          'aria-disabled': busy ? 'true' : undefined,
         })));
   }
 
@@ -6526,8 +6793,990 @@ const signIns = (() => {
             el('span', { class: 'muted' }, "Servers that need a sign-in show up here after an agent run uses them or after you add them to a class."))));
   }
 
+  function classRow(cls, tool, id, allow) {
+    if (!tool?.url) return {};
+    const same = classTarget?.cls === cls && classTarget?.id === id && classTarget.server.resource === tool.url;
+    const phase = same ? signingIn?.phase : undefined;
+    const server = same ? classTarget.server : { resource: tool.url, host: new URL(tool.url).host,
+      status: tool.status, hosts: tool.hosts, usedBy: { classes: tool.classes, sets: tool.sets } };
+    const canSign = allow && ['needs-sign-in', 'sign-in-again'].includes(tool.status);
+    const note = same && notes.get(tool.url);
+    return {
+      phase,
+      action: canSign && (!phase || phase === 'checking') &&
+        button(phase ? 'Checking server…' : tool.status === 'sign-in-again' ? 'Sign in again' : 'Sign in', () => {
+          if (signInBlocked()) return;
+          classTarget = { cls, server, id };
+          void check(server);
+        }, { id: id + '-action', 'aria-disabled': signInBlocked() ? 'true' : undefined }),
+      detail: phase === 'confirm' ? reachCard(server, false) :
+        phase === 'waiting' ? waitPanel(server) : note ? rowNote(server, note) : null,
+    };
+  }
+
+  function syncClass(cls) {
+    if (!classTarget) return;
+    const { server, id } = classTarget;
+    if (classTarget.cls !== cls || !byId(id)) close();
+  }
+
   window.addEventListener('pagehide', close);
-  return { load, entry, detail, open, leave, close };
+  return { load, entry, detail, open, leave, close, classRow, syncClass, urlText };
+})();
+
+const classTools = (() => {
+  const urlError = 'Use an https address (http only for localhost) with no ?query, #fragment or user:password@.';
+  const nameError = 'Use letters, numbers, - or _ (up to 64).';
+  const secretError = "Switchboard doesn't store headers or keys for tools. Keep this server in Multica or OpenBot.";
+  const genericError = "Something in this class's tools can't be saved. Remove the marked row and add it again.";
+  const toolField = /^(?:toolServers\b|toolSets\b|classes\[\d+\](?: \([^)]+\))?\.tools\b)/;
+  const shortProviders = { claude: 'Claude', codex: 'Codex', 'opencode-go': 'Go', agy: 'agy' };
+  const labels = new Intl.ListFormat('en', { type: 'disjunction' });
+  const dot = () => el('span', { class: 'mcp-dot', 'aria-hidden': 'true' }, '·');
+  const target = signIns.urlText;
+  const rowId = name => 'class-tool-' + name;
+  const argsCopy = () => ['Arguments are saved in plain text in ', el('code', {}, 'config.json'),
+    " and are passed to each provider's MCP settings."];
+
+  let editor, picker, previewTimer, viewTimer, requested, view, viewError, lit, litTimer;
+  let saveCheck, saveIssue;
+
+  function visibleClass() {
+    return !expired && pane === 'classes' && !connectView && !usageView && !setup && !selectedGroup &&
+      (!mobileList || typeof matchMedia !== 'function' || !matchMedia('(max-width:640px)').matches) ? selected : undefined;
+  }
+
+  function locateIssue(error, config) {
+    if (!error.field || !toolField.test(error.field)) return;
+    const field = error.field.replace(/^(classes\[\d+\]) \([^)]+\)/, '$1');
+    const server = /^toolServers\[(\d+)\](?:\.(.*))?$/.exec(field);
+    const ref = /^classes\[(\d+)\]\.tools(?:\[(\d+)\](?:\.(server|set))?)?$/.exec(field);
+    const problem = { message: genericError };
+    if (server) {
+      const entry = config.toolServers?.[server[1]];
+      const key = server[2];
+      problem.server = entry?.name;
+      const reason = typeof error.error === 'string' ? error.error : '';
+      if (key === 'name') problem.message = reason.endsWith('duplicate identifier')
+        ? `Another tool or set is already called ${entry?.name}.` : nameError;
+      else if (key === 'url') problem.message = urlError;
+      else if (key === 'command') problem.message = entry?.command ? 'Use a full path, like /usr/local/bin/tool, or a bare name, like tool.' : 'Enter a command.';
+      else if (key === 'cwd') problem.message = 'Use a full folder path that starts with / and has no `..`.';
+      else if (key === 'args') problem.message = 'Use at most 64 arguments.';
+      else if (/^args\[\d+\]$/.test(key ?? '')) problem.message = `Argument ${Number(key.slice(5, -1)) + 1} is too long (max 4,096 characters).`;
+      else if (key && key !== 'type') problem.message = secretError;
+      problem.input = key?.startsWith('args') ? 'args' : key;
+    } else if (ref) {
+      const cls = config.classes[ref[1]];
+      const entry = cls?.tools?.[ref[2]];
+      Object.assign(problem, { className: cls?.name, ref: Number(ref[2]) });
+      if (ref[2] === undefined) problem.message = 'A class can list up to 30 tools.';
+      else if (!ref[3]) problem.message = 'This tool entry is broken. Remove it and add it again.';
+      else {
+        const name = entry?.[ref[3]];
+        problem.message = typeof error.error === 'string' && error.error.endsWith('duplicate identifier')
+          ? `${name} is already in this class.` :
+          ref[3] === 'set' ? `Set ${name} doesn't exist anymore. Remove it.` :
+            `${name} isn't in the tool list anymore. Remove it.`;
+      }
+    } else if (field === 'toolServers') {
+      problem.message = "Switchboard holds up to 30 tool servers. Delete one you don't use from the picker.";
+    }
+    return problem;
+  }
+
+  function showSaveError(error) {
+    const issue = locateIssue(error, draft);
+    if (!issue) return false;
+    saveIssue = issue;
+    saveError = 'Can’t save class tools.';
+    const cls = draft.classes.find(item => item.name === issue.className ||
+      item.tools?.some(ref => ref?.server === issue.server && issue.server !== undefined));
+    if (cls) {
+      selected = cls;
+      selectedGroup = undefined;
+      mobileList = false;
+      setup = undefined;
+      pane = 'classes';
+      connectView = usageView = undefined;
+    }
+    announce(issue.message);
+    return true;
+  }
+
+  const requestView = config => api('class-tools', { method: 'POST', data: { config } });
+
+  function renderEditor(focusId) {
+    if (!editor || visibleClass() !== editor) return;
+    const old = byId('class-tools');
+    if (!old) return;
+    const active = document.activeElement;
+    const restore = old.contains(active) ? active.id : undefined;
+    const selection = restore && selectionOf(active);
+    if (!focusId && openMenu?.trigger && old.contains(openMenu.trigger)) return;
+    old.replaceWith(section(editor));
+    if (picker?.form) updateForm(picker);
+    const field = focusId || restore;
+    if (!field) return;
+    const node = byId(field);
+    node?.focus({ preventScroll: !focusId });
+    if (!focusId && selection) node?.setSelectionRange?.(...selection);
+  }
+
+  function selectionOf(node) {
+    return typeof node.selectionStart === 'number' ? [node.selectionStart, node.selectionEnd] : undefined;
+  }
+
+  function sync() {
+    const cls = visibleClass();
+    signIns.syncClass(cls);
+    if (cls !== editor) {
+      clearTimeout(previewTimer);
+      clearTimeout(viewTimer);
+      picker = undefined;
+      requested = undefined;
+      viewError = undefined;
+      editor = cls;
+    }
+    if (!cls) return;
+    if (picker?.form) updateForm(picker);
+    const key = JSON.stringify(draft);
+    if (key === requested?.key) return;
+    const first = requested === undefined;
+    const current = { key, until: Date.now() + 60_000 };
+    requested = current;
+    viewError = undefined;
+    clearTimeout(viewTimer);
+    viewTimer = setTimeout(() => void refresh(current), first ? 0 : 400);
+  }
+
+  async function refresh(current) {
+    if (current !== requested) return;
+    const config = JSON.parse(current.key);
+    try {
+      const next = await requestView(config);
+      if (current !== requested) return;
+      for (const entry of next.catalog) {
+        if (entry.inDraft && entry.type === 'http') {
+          entry.inputUrl = config.toolServers?.find(tool => tool.name === entry.name)?.url;
+        }
+      }
+      view = next;
+      viewError = undefined;
+      if (next.oauthSupported && next.classes.find(cls => cls.class === editor.name)?.tools.some(tool =>
+        tool.status === 'unknown' && next.catalog.some(server => server.inDraft && server.name === tool.name && server.saved)) &&
+        Date.now() < current.until) {
+        viewTimer = setTimeout(() => void refresh(current), 2000);
+      }
+    } catch (error) {
+      if (current !== requested) return;
+      viewError = locateIssue(error, config) ?? { load: true };
+    }
+    renderEditor();
+  }
+
+  function reload() {
+    requested = undefined;
+    sync();
+  }
+
+  function localTools(cls) {
+    const byName = new Map();
+    for (const ref of cls.tools ?? []) {
+      const set = draft.toolSets?.find(set => set.name === ref?.set);
+      const from = set ? { kind: 'set', set: set.name } : { kind: 'direct' };
+      for (const name of set?.servers ?? (ref?.server ? [ref.server] : [])) {
+        const sources = byName.get(name) ?? [];
+        sources.push(from);
+        byName.set(name, sources);
+      }
+    }
+    const remote = view?.classes.find(item => item.class === cls.name);
+    return [...byName].flatMap(([name, from]) => {
+      const server = draft.toolServers?.find(entry => entry.name === name);
+      if (!server) return [];
+      const info = view?.catalog.find(entry => entry.inDraft && entry.name === name);
+      const current = info && sameDefinition(server, info);
+      const known = current ? info : { ...server, saved: saved.toolServers?.some(entry => sameDefinition(entry, server)),
+        status: 'unknown', classes: [], sets: [], hosts: [] };
+      const effective = current && remote?.tools.find(tool => tool.name === name);
+      return [{ ...effective, name, from, server: known }];
+    });
+  }
+
+  function sameDefinition(a, b) {
+    if (a.name !== b.name || a.type !== b.type) return false;
+    if (a.type === 'http') return a.url === (b.inputUrl ?? b.url);
+    return !commandChanges(a, b).length;
+  }
+
+  function commandChanges(a, b) {
+    if (!a || a.type !== 'stdio') return ['New'];
+    return [
+      a.command !== b.command && 'Command changed',
+      JSON.stringify(a.args ?? []) !== JSON.stringify(b.args ?? []) && 'Args changed',
+      a.cwd !== (b.cwdDefault ? undefined : b.cwd) && 'Folder changed',
+    ].filter(Boolean);
+  }
+
+  function rowStatus(tool) {
+    const status = tool.server.status;
+    if (viewError?.load) return ['unk', '?', 'Not checked'];
+    if (tool.conflict) return ['held', '!', 'Name conflict'];
+    if (tool.server.resolvedCommand === null) return ['held', '!', "Switchboard can't find this command"];
+    if (!tool.server.saved) return ['held', '', 'Not saved yet',
+      status === 'signed-in' ? 'Save to use · already signed in' :
+        tool.server.type === 'http' && !['open', 'unsupported'].includes(status) ? 'Save to sign in' : 'Save to use'];
+    if (status === 'signed-in') return ['ok', '✓', 'Signed in'];
+    if (status === 'local') return ['ok', '✓', 'Local command'];
+    if (status === 'open') return ['ok', '✓', 'No sign-in needed'];
+    if (status === 'needs-sign-in') return ['held', '', 'Not signed in'];
+    if (status === 'sign-in-again') return ['held', '!', 'Sign-in expired', 'Runs continue without it'];
+    if (status === 'unsupported') return ['unk', '?', 'Not supported yet'];
+    return ['unk', '?', view?.oauthSupported === false || Date.now() >= requested?.until ? 'Not checked' : 'Checking…'];
+  }
+
+  function routeTiles(routes, tool, tone, misses) {
+    if (!routes.length) return null;
+    const name = tool.name;
+    const eligible = tone === 'ok' ? routes.filter(route => route.provider !== 'agy').map(route => route.label) : [];
+    const label = [
+      eligible.length ? `Runs get ${name} on ${eligible.join(' and ')}.` :
+        tone === 'held' ? `Runs use this class without ${name}.` : `Switchboard hasn't confirmed which routes get ${name}.`,
+      routes.some(route => route.provider === 'agy') && `agy routes run without ${name}.`,
+    ].filter(Boolean).join(' ');
+    return el('span', { class: 'rstrip' + (tone === 'ok' ? '' : ' held'), role: 'img', 'aria-label': label, title: label },
+      routes.map(({ provider, label }) => el('span', {
+        class: ['rs', provider === 'agy' && 'off', misses.some(miss => miss.provider === provider) && 'miss'].filter(Boolean).join(' '),
+        title: provider === 'agy' ? `agy routes run without ${name}` : label,
+      }, tile(provider, true, true))));
+  }
+
+  function appNames(hosts) {
+    return [...new Set(hosts.map(key => appLabels[key]).filter(Boolean))].join(' · ');
+  }
+
+  function collision(tool) {
+    const { hostUrls, lastRun } = tool.conflict;
+    const branch = (side, label, address, status) => el('li', { class: side },
+      el('span', { class: 'k' }, label), el('span', { class: 'box' }, target(address)),
+      chip(status, side === 'app' ? 'ok' : 'tag muted'));
+    return [
+      el('ul', { class: 'fork', role: 'list' },
+        branch('this', 'This class', tool.server.url ?? tool.server.resolvedCommand ?? tool.server.command, 'held back'),
+        hostUrls.map(url => branch('app', appNames(view.catalog.find(entry => !entry.inDraft && entry.url === url)?.hosts ?? []) ||
+          'The app', url, 'runs'))),
+      el('p', { class: 'fork-fix' },
+        !hostUrls.length && `An app also sends a tool named ${tool.name}; runs use the app's. `,
+        'Rename this one so runs get both.', lastRun && el('span', { class: 'when' }, ' Happened on the last run.')),
+    ];
+  }
+
+  function missCause(cause) {
+    if (/^(?:failed to start|startup (?:failed|timed out)|timed out|sign-in required|name conflict|unsupported by this provider|connection (?:failed|closed)|not on this route)$/i.test(cause)) return cause;
+    return 'failed to start';
+  }
+
+  function classMiss({ cause, provider }) {
+    const text = cause === 'sign-in required' ? 'skipped, needed sign-in' : !provider ? missCause(cause) :
+      cause === 'unsupported by this provider' ? 'not supported on ' + (providers[provider] ?? provider) :
+        "didn't start on " + (providers[provider] ?? provider);
+    return el('span', { class: 'lr', title: missCause(cause) }, el('span', { class: 'dot', 'aria-hidden': 'true' }), 'Last run: ' + text);
+  }
+
+  function checkout(warn) { return warn && chip('In a Git checkout', 'warn'); }
+  function folder(server) {
+    return server.cwdDefault || !server.cwd ? 'Private Switchboard folder' : server.cwd;
+  }
+  function sourceChip(name) {
+    return chip([el('span', { class: 'mcp-set-label' }, 'SET'), '\u00a0', name], 'tag mono', 'Set ' + name);
+  }
+
+  function serverTarget(server) {
+    if (server.type !== 'stdio') return target(server.url);
+    const command = server.resolvedCommand ?? server.command;
+    const args = (server.args ?? []).map(arg => arg || '""');
+    const parts = [command, ...args].join(' ').split(/( +)|(?<=\/)/);
+    return el('span', { class: 'break' }, wrappedTarget(parts));
+  }
+
+  function toolRow(cls, tool, status, routes, run, issue) {
+    const { server, name, from } = tool;
+    const id = rowId(name);
+    const misses = run?.unavailable.filter(item => item.source === 'class' && item.name === name) ?? [];
+    const signIn = signIns.classRow(cls, server, id, view?.oauthSupported && server.saved && !tool.conflict && !viewError);
+    const [tone, glyph, label, hint] = status;
+    const direct = from.some(source => source.kind === 'direct');
+    const removals = direct ? [{ server: name }] : from.map(source => ({ set: source.set }));
+    const command = server.type === 'stdio';
+    const action = tool.conflict ? button('Rename', () => openForm(cls, 'rename', server), { id: id + '-rename' }) : signIn.action;
+    const textStatus = signIn.phase === 'waiting' ? 'Signing in…' : label;
+    const extras = [
+      command && el('div', { class: 'cline' }, el('span', { class: 'k' }, 'In'),
+        el('span', { class: 'cmdline break' }, target(folder(server))), checkout(server.inCheckout?.cwd)),
+      ...misses.map(classMiss),
+      tool.conflict && collision(tool),
+      issue?.server === name && el('p', { class: 'ferr' }, issue.message),
+      signIn.detail,
+    ].filter(Boolean);
+    return el('li', { class: `srv tool ${tone}${lit === name ? ' lit' : ''}${issue?.server === name ? ' bad' : ''}`, id,
+      'aria-busy': signIn.phase === 'checking' ? 'true' : undefined },
+    marker(signIn.phase === 'waiting' ? 'acc spin' : tone === 'held' ? (glyph ? 'warn' : 'mcp-ring') : tone, glyph),
+    el('div', { class: 't' }, el('b', { id: id + '-title', tabindex: 0 }, name),
+      el('span', { class: 'srcs' }, from.map(source => source.kind === 'direct'
+        ? el('span', { class: 'src' }, 'Direct') : sourceChip(source.set)))),
+    el('div', { class: 'meta' }, el('strong', { class: 'mcp-status ' + (tone === 'held' ? 'warn' : tone === 'unk' ? 'muted' : tone) }, textStatus),
+      !tool.conflict && [dot(), el('span', { class: 'target' }, serverTarget(server), checkout(server.inCheckout?.command))],
+      hint && [dot(), el('span', { class: 'hint' }, hint)]),
+    el('div', { class: 'act' }, action),
+    routeTiles(routes, tool, tone, misses),
+    menuButton('⋯', 'Actions for ' + name, [
+      ['Edit…', () => openForm(cls, command ? 'command' : 'url', server)],
+      ['Rename…', () => openForm(cls, 'rename', server)],
+      ...removals.map(ref => [ref.server ? `Remove from ${cls.name}` : `Remove set ${ref.set} from ${cls.name}`,
+        () => removeRef(cls, ref, name)]),
+    ], id + '-actions', 'ib'),
+    extras.length > 0 && el('div', { class: 'x' }, extras));
+  }
+
+  function hostLine(run) {
+    return el('div', { class: 'hostline' },
+      el('p', { class: 'hl-lead' }, 'Runs also get the tools the app forwards.'),
+      run ? el('div', { class: 'hl-run' },
+        el('span', { class: 'k' }, 'Last run · ' + ageLabel(Date.parse(run.started))),
+        run.host.map(name => hostChip(run, name))) : el('div', { class: 'hl-run muted small' }, 'No runs yet'));
+  }
+
+  function hostChip(run, name) {
+    const misses = run.unavailable.filter(entry => entry.source === 'host' && entry.name === name);
+    const app = appLabels[run.platform] ?? 'the app';
+    if (misses.length) {
+      const providersMissed = [...new Set(misses.map(miss => miss.provider).filter(Boolean))];
+      const all = misses.some(miss => !miss.provider) ||
+        run.providers?.length && run.providers.every(provider => providersMissed.includes(provider));
+      const message = misses.map(miss => miss.provider
+        ? `Didn't run on ${providers[miss.provider] ?? miss.provider}: ${missCause(miss.cause)}`
+        : `Didn't run: ${missCause(miss.cause)}`).join('. ');
+      return el('span', { class: 'hl-off', tabindex: 0, title: message },
+        el('span', { class: 'hl-off', 'aria-hidden': 'true' }, chip(name, 'tag muted mono hollow'), el('span', { class: 'jack' }),
+          el('span', { class: 'why' }, all ? "didn't run" : 'not on ' + labels.format(providersMissed.map(key => shortProviders[key] ?? key)))),
+        el('span', { class: 'sr-only' }, `${name}, from ${app}, ${all ? "didn't run on any route. " : ''}${message}.`));
+    }
+    if (run.replaced.includes(name)) return el('span', { class: 'hl-rep', tabindex: 0,
+      title: `This class's ${name} replaces the one from ${app}.` },
+    el('span', { class: 'hl-rep', 'aria-hidden': 'true' }, chip(el('s', {}, name), 'tag muted mono', name),
+      el('span', { class: 'mini-wire' }), el('span', { class: 'to' }, 'this class')),
+    el('span', { class: 'sr-only' }, `${name}, from ${app}, replaced by this class's ${name}.`));
+    return chip(name, 'tag muted mono');
+  }
+
+  function badRef(cls, issue) {
+    const ref = cls.tools?.[issue.ref];
+    const name = ref?.server ?? ref?.set ?? 'Tool entry';
+    return el('li', { class: 'srv tool bad' }, marker('err', '✕'),
+      el('div', { class: 't' }, el('b', {}, name)),
+      el('div', { class: 'meta' }, el('span', { class: 'mcp-status risk' }, issue.message)),
+      el('div', { class: 'act' }, button('Remove', () => removeRefAt(cls, issue.ref, name))));
+  }
+
+  function plugIcon() {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    const path = document.createElementNS(ns, 'path');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    path.setAttribute('d', 'M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0V7zM12 17v5');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '2');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    svg.append(path);
+    return svg;
+  }
+
+  function section(cls) {
+    const allTools = localTools(cls);
+    const issue = saveIssue ?? viewError;
+    const bad = Boolean(issue?.className === cls.name && Number.isInteger(issue.ref));
+    const tools = allTools.filter(tool => !bad || cls.tools[issue.ref]?.server !== tool.name);
+    const states = tools.map(rowStatus);
+    const held = states.filter(([tone]) => tone === 'held').length;
+    const routes = cls.routes.flatMap(route => {
+      const account = routeAccount(route);
+      return account ? [{ provider: account.provider, label: route.group ?? account.id }] : [];
+    });
+    const agy = routes.some(route => route.provider === 'agy');
+    const loading = !view && !viewError;
+    const active = picker?.cls === cls;
+    const run = view?.classes.find(item => item.class === cls.name)?.lastRun;
+    const unmatched = issue && !issue.load && !bad && !tools.some(tool => issue.server === tool.name);
+    return el('section', { id: 'class-tools', class: 'tools' + (cls.routes.length ? '' : ' nohead'),
+      'aria-labelledby': 'class-tools-heading', 'aria-busy': loading ? 'true' : undefined },
+    el('div', { class: 'tools-head' },
+      el('div', { class: 'row' }, el('h2', { id: 'class-tools-heading', tabindex: -1 }, 'Tools'),
+        el('span', { class: 'muted small' }, 'every route gets these')),
+      !loading && el('span', { class: 'tools-count', title: tools.flatMap((tool, index) =>
+        states[index][0] === 'held' ? [tool.name + ': ' + states[index][2]] : []).join(' · ') },
+      el('b', { class: 'num' }, tools.length + Number(bad)),
+      tools.length + Number(bad) === 1 ? ' tool' : ' tools', held > 0 && [' · ', el('span', { class: 'held' }, held + ' held back')]),
+      agy && el('p', { class: 'tools-legend' }, el('span', { class: 'rstrip legend', 'aria-hidden': 'true' },
+        el('span', { class: 'rs off' }, tile('agy', true, true))), 'agy routes run without these tools')),
+    viewError?.load && banner("Couldn't load tools.", 'risk', button('Try again', reload, { id: 'retry-class-tools' })),
+    view?.oauthSupported === false && banner('Sign-ins work on macOS only for now. Open and command tools still work.', 'note'),
+    unmatched && el('p', { role: 'alert', class: 'tool-error ferr' }, issue.message),
+    el('ul', { class: 'srvs tools-list', role: 'list' },
+      loading ? ['skel-70', 'skel-40', 'skel-90'].map(width => el('li', { class: 'srv tool sk', 'aria-hidden': 'true' },
+        marker('unk', '?'), el('div', { class: 't' }, el('span', { class: 'skeleton ' + width })))) :
+        tools.length || bad ? [tools.map((tool, index) => toolRow(cls, tool, states[index], routes, run, issue)), bad && badRef(cls, issue)] :
+          el('li', { class: 'tools-empty' }, el('span', { class: 'jack', 'aria-hidden': 'true' }, plugIcon()),
+            el('div', {}, el('strong', {}, 'No tools yet'), el('p', { class: 'small muted' }, 'Runs still get the tools the app forwards.'))),
+      el('li', { class: 'tool-add' + (active ? ' open' : '') },
+        active ? pickerScreen(picker) : button('+ Add tool', () => openPicker(cls), { id: 'add-class-tool', class: 'add' }))),
+    hostLine(run));
+  }
+
+  function editDraft(focusId) {
+    saveIssue = undefined;
+    saveError = undefined;
+    saveCheck = undefined;
+    render(focusId);
+  }
+
+  function writeServer(config, cls, server, previous) {
+    const list = config.toolServers ??= [];
+    if (!previous) {
+      list.push(server);
+      (cls.tools ??= []).push({ server: server.name });
+      return true;
+    }
+    const index = list.findIndex(item => item.name === previous);
+    if (index < 0) return false;
+    list[index] = server;
+    if (server.name !== previous) {
+      for (const item of config.classes) for (const ref of item.tools ?? []) {
+        if (ref?.server === previous) ref.server = server.name;
+      }
+      for (const set of config.toolSets ?? []) set.servers = set.servers.map(name => name === previous ? server.name : name);
+    }
+    return true;
+  }
+
+  function addServer(cls, server, previous) {
+    if (!writeServer(draft, cls, server, previous)) return;
+    picker = undefined;
+    clearTimeout(litTimer);
+    lit = server.name;
+    editDraft(rowId(server.name) + '-title');
+    litTimer = setTimeout(() => { lit = undefined; byId(rowId(server.name))?.classList.remove('lit'); }, 1400);
+    announce(previous ? `Updated ${server.name}. Not saved yet.` : `Added ${server.name}. Not saved yet.`);
+  }
+
+  function removeRef(cls, ref, name) {
+    const index = cls.tools?.findIndex(item => item && JSON.stringify(item) === JSON.stringify(ref));
+    if (index >= 0) removeRefAt(cls, index, name);
+  }
+
+  function removeRefAt(cls, index, name) {
+    const before = localTools(cls).map(tool => tool.name);
+    const [ref] = cls.tools.splice(index, 1);
+    const after = localTools(cls).map(tool => tool.name);
+    const next = after[Math.max(0, before.indexOf(name))] ?? after.at(-1);
+    editDraft(next ? rowId(next) + '-title' : 'add-class-tool');
+    const message = `Removed ${ref?.set ?? name}. Its sign-in stays.`;
+    toast(message, () => {
+      if (!draft.classes.includes(cls) || cls.tools.some(item => JSON.stringify(item) === JSON.stringify(ref))) return;
+      cls.tools.splice(index, 0, ref);
+      editDraft(rowId(name) + '-title');
+    });
+    announce(message);
+  }
+
+  function openPicker(cls) {
+    picker = { cls, mode: 'list', query: '', active: 0 };
+    renderEditor('tool-search');
+  }
+
+  function searchIcon() {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    const path = document.createElementNS(ns, 'path');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    path.setAttribute('d', 'M16 16l5 5M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Z');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '2');
+    path.setAttribute('stroke-linecap', 'round');
+    svg.append(path);
+    return svg;
+  }
+
+  function closePicker(focusId = picker?.returnFocus ?? 'add-class-tool') {
+    clearTimeout(previewTimer);
+    picker = undefined;
+    renderEditor(focusId);
+  }
+
+  function nameFromUrl(value) {
+    try {
+      return new URL(value).hostname.split('.').slice(0, -1)
+        .find(part => !['mcp', 'api', 'www'].includes(part.toLowerCase()))?.toLowerCase() ?? '';
+    } catch { return ''; }
+  }
+
+  function openForm(cls, mode, tool, typedUrl = '') {
+    const stored = tool && draft.toolServers.find(server => server.name === tool.name);
+    const url = stored?.url ?? typedUrl;
+    picker = {
+      cls, mode, previous: stored?.name, stored,
+      returnFocus: stored ? rowId(stored.name) + '-actions' : 'add-class-tool',
+      form: { name: stored?.name ?? nameFromUrl(url), url, command: stored?.command ?? '',
+        args: stored?.args?.join('\n') ?? '', cwd: stored?.cwd ?? '' },
+      autoName: !stored,
+    };
+    renderEditor(mode === 'url' && url && !picker.form.name ? 'tool-form-name' :
+      mode === 'url' && url ? 'tool-form-url' : 'tool-form-name');
+    queuePreview(picker);
+  }
+
+  function pickerScreen(state) {
+    if (state.mode === 'confirm') return urlConfirmation(state);
+    if (state.form) return toolForm(state);
+    const listId = 'tool-picker-list';
+    const search = input(state.query, { id: 'tool-search', type: 'search', autocomplete: 'off',
+      placeholder: 'Search saved and seen tools', 'aria-label': 'Search saved and seen tools',
+      role: 'combobox', 'aria-expanded': 'true', 'aria-autocomplete': 'list', 'aria-controls': listId,
+      onkeydown: event => pickerKey(event, state),
+    }, value => {
+      state.query = value;
+      state.error = undefined;
+      state.active = 0;
+      updatePicker(state, byId('tool-search'));
+    });
+    const list = el('div', { id: listId, class: 'pk-list', role: 'listbox', 'aria-label': 'Tool servers' });
+    const feedback = el('p', { id: 'tool-picker-message', class: 'pk-none', role: 'status' });
+    updatePicker(state, search, list, feedback);
+    return el('section', { class: 'picker', 'aria-labelledby': 'tool-picker-heading' },
+      pickerHead(`Add a tool to ${state.cls.name}`, () => closePicker()),
+      el('div', { class: 'pk-search' }, searchIcon(), search), list, feedback,
+      el('div', { class: 'pk-foot' },
+        button('Add by URL…', () => openForm(state.cls, 'url'), { id: 'tool-picker-url' }),
+        button('Add command…', () => openForm(state.cls, 'command'), { id: 'tool-picker-command' })));
+  }
+
+  function pickerHead(text, close) {
+    return el('div', { class: 'pk-head' }, el('h3', { id: 'tool-picker-heading', tabindex: -1 }, text),
+      icon('×', 'Close tool picker', close));
+  }
+
+  function pickerOptions(state) {
+    const selectedNames = new Set(localTools(state.cls).map(tool => tool.name));
+    const query = state.query.trim().toLowerCase();
+    const options = (view?.catalog ?? []).filter(server =>
+      server.inDraft ? draft.toolServers?.some(entry => sameDefinition(entry, server)) :
+        !draft.toolServers?.some(entry => entry.type === 'http' && entry.url === server.url));
+    const known = new Set(options.filter(option => option.inDraft).map(option => option.name));
+    for (const tool of draft.toolServers ?? []) {
+      if (!known.has(tool.name)) options.unshift({ ...tool, inDraft: true, status: 'unknown',
+        classes: draft.classes.filter(cls => cls.tools?.some(ref => ref.server === tool.name)).map(cls => cls.name) });
+    }
+    const matching = options.filter(tool => [tool.name, tool.url, tool.command, ...(tool.seenAs ?? [])]
+      .some(value => value?.toLowerCase().includes(query)));
+    const result = matching.sort((a, b) => Number(b.inDraft) - Number(a.inDraft) || a.name.localeCompare(b.name))
+      .map(server => ({ server, disabled: server.inDraft && selectedNames.has(server.name),
+        group: server.inDraft ? 'Saved' : 'Seen in apps' }));
+    const typed = state.query.trim();
+    if (/^https?:\/\/[^\s?#]+$/i.test(typed) && !typed.includes('@')) result.push({ typed, group: 'Add a server' });
+    return result;
+  }
+
+  function updatePicker(state, search, list = byId('tool-picker-list'), feedback = byId('tool-picker-message')) {
+    const options = pickerOptions(state);
+    const enabled = options.map((item, index) => item.disabled ? -1 : index).filter(index => index >= 0);
+    if (!enabled.includes(state.active)) state.active = enabled[0];
+    const groups = [];
+    for (const group of ['Saved', 'Seen in apps', 'Add a server']) {
+      const children = options.flatMap((option, index) => option.group === group ? [pickerOption(state, option, index)] : []);
+      if (children.length) groups.push(el('div', { role: 'group', 'aria-label': group },
+        el('div', { class: 'pk-g', 'aria-hidden': 'true' }, group), children));
+    }
+    list.replaceChildren(...groups);
+    const feedbackText = state.error || (!options.length && state.query
+      ? `No saved or seen tool matches “${state.query}”.` : !options.length ? 'No saved or seen tools yet.' : '');
+    feedback.textContent = feedbackText;
+    feedback.hidden = !feedbackText;
+    if (state.active !== undefined) search.setAttribute('aria-activedescendant', 'tool-option-' + state.active);
+    else search.removeAttribute('aria-activedescendant');
+  }
+
+  function safeToDelete(server) {
+    return server?.inDraft && !draft.classes.some(cls => cls.tools?.some(ref => ref.server === server.name)) &&
+      !draft.toolSets?.some(set => set.servers.includes(server.name));
+  }
+
+  function pickerOption(state, option, index) {
+    const { server, typed, disabled } = option;
+    const active = index === state.active;
+    const seen = server && !server.inDraft;
+    const detail = seen ? `Seen in ${appNames(server.hosts) || 'an app'} as ${server.name}` :
+      server?.classes?.length ? 'Used by ' + server.classes.join(', ') : 'Not used';
+    const [tone, glyph] = server && ['signed-in', 'open', 'local'].includes(server.status) ? ['ok', '✓'] :
+      server && ['needs-sign-in', 'sign-in-again'].includes(server.status) ? ['mcp-ring', ''] : ['unk', '?'];
+    return el('div', { class: 'pk-option-wrap', role: 'presentation' },
+      el('div', { class: 'pk-opt' + (active ? ' active' : ''), role: 'option', id: 'tool-option-' + index,
+        'aria-selected': String(active), 'aria-disabled': disabled ? 'true' : undefined,
+        onclick: () => { if (!disabled) choose(state, option); } },
+      marker(tone, glyph),
+      el('span', { class: 'n' }, typed ? ['Add by URL: ', target(typed)] : server.name,
+        seen && el('span', { class: 'seen' }, ' · ' + detail)),
+      server && el('span', { class: 'u' }, serverTarget(server)),
+      server && el('span', { class: 'side' }, disabled ? 'In this class' : seen ? '' : detail)),
+      safeToDelete(server) && icon('×', 'Delete unused server ' + server.name, () => deleteUnused(server), { class: 'ib pk-delete' }));
+  }
+
+  function pickerKey(event, state) {
+    const options = pickerOptions(state);
+    const enabled = options.map((item, index) => item.disabled ? -1 : index).filter(index => index >= 0);
+    const position = enabled.indexOf(state.active);
+    if (['ArrowUp', 'ArrowDown'].includes(event.key)) {
+      event.preventDefault();
+      if (!enabled.length) return;
+      const next = position + (event.key === 'ArrowDown' ? 1 : -1);
+      state.active = enabled[(next + enabled.length) % enabled.length];
+      updatePicker(state, event.currentTarget);
+      byId('tool-option-' + state.active)?.scrollIntoView?.({ block: 'nearest' });
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      if (position >= 0) choose(state, options[state.active]);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      if (!state.query) closePicker();
+      else {
+        event.currentTarget.value = state.query = '';
+        state.error = undefined;
+        updatePicker(state, event.currentTarget);
+      }
+    } else if (event.key === 'Backspace' && (event.metaKey || event.ctrlKey)) {
+      const server = options[state.active]?.server;
+      if (safeToDelete(server)) {
+        event.preventDefault();
+        deleteUnused(server);
+      }
+    }
+  }
+
+  function choose(state, { server, typed }) {
+    const { cls } = state;
+    if (typed) return openForm(cls, 'url', undefined, typed);
+    if (state !== picker || !server) return;
+    if ((cls.tools?.length ?? 0) >= 30) state.error = 'A class can list up to 30 tools.';
+    else if (server.inDraft) {
+      if (localTools(cls).some(tool => tool.name === server.name)) return;
+      (cls.tools ??= []).push({ server: server.name });
+      picker = undefined;
+      editDraft(rowId(server.name) + '-title');
+      announce(`Added ${server.name}. Not saved yet.`);
+      return;
+    } else if ((draft.toolServers?.length ?? 0) >= 30) {
+      state.error = "Switchboard holds up to 30 tool servers. Delete one you don't use from the picker.";
+    } else if ([...(draft.toolServers ?? []), ...(draft.toolSets ?? [])].some(entry => entry.name === server.name)) {
+      state.error = `Another tool or set is already called ${server.name}.`;
+    } else {
+      addServer(cls, { name: server.name, type: 'http', url: server.url });
+      return;
+    }
+    updatePicker(state, byId('tool-search'));
+  }
+
+  function deleteUnused(server) {
+    if (!safeToDelete(server) || !picker) return;
+    const index = draft.toolServers.findIndex(entry => entry.name === server.name);
+    if (index < 0) return;
+    const [removed] = draft.toolServers.splice(index, 1);
+    editDraft('tool-search');
+    toast(`Deleted ${server.name}.`, () => {
+      if ([...(draft.toolServers ?? []), ...(draft.toolSets ?? [])].some(entry => entry.name === removed.name)) return;
+      draft.toolServers.splice(index, 0, removed);
+      editDraft('tool-search');
+    });
+    announce(`Deleted ${server.name}.`);
+  }
+
+  function candidate(state) {
+    const { name, url, command, args, cwd } = state.form;
+    if (state.mode === 'rename') return { ...state.stored, name: name.trim() };
+    if (state.mode === 'url') return { name: name.trim(), type: 'http', url: url.trim() };
+    const argv = args === state.stored?.args?.join('\n') ? state.stored.args : args ? args.split('\n') : [];
+    return { name: name.trim(), type: 'stdio', command: command.trim(), ...(argv.length ? { args: argv } : {}),
+      ...(cwd.trim() ? { cwd: cwd.trim() } : {}) };
+  }
+
+  function candidateConfig(state, server) {
+    const config = structuredClone(draft);
+    writeServer(config, config.classes[draft.classes.indexOf(state.cls)], server, state.previous);
+    return config;
+  }
+
+  function formField(state, name, label, hint) {
+    const id = 'tool-form-' + name;
+    const attrs = { id, autocomplete: 'off', spellcheck: 'false',
+      placeholder: name === 'cwd' ? 'Private Switchboard folder' : undefined };
+    const change = value => {
+      state.form[name] = value;
+      if (name === 'name') state.autoName = false;
+      if (name === 'url' && state.autoName) {
+        state.form.name = nameFromUrl(value);
+        byId('tool-form-name').value = state.form.name;
+      }
+      queuePreview(state);
+    };
+    const control = name === 'args'
+      ? el('textarea', { ...attrs, class: 'args', oninput: event => change(event.target.value) }, state.form.args)
+      : input(state.form[name], attrs, change);
+    return el('div', { class: ['args', 'cwd'].includes(name) ? 'wide' : undefined },
+      el('label', { class: 'lbl', for: id }, label, hint && el('span', { class: 'muted' }, ' · ' + hint)),
+      control, el('div', { id: id + '-error', class: 'ferr', hidden: true }));
+  }
+
+  function toolForm(state) {
+    const rename = state.mode === 'rename';
+    const command = state.mode === 'command';
+    return el('section', { class: 'picker', 'aria-labelledby': 'tool-picker-heading', onkeydown: event => {
+      if (event.key === 'Escape') { event.preventDefault(); cancelForm(state); }
+    } },
+    pickerHead(rename ? `Rename ${state.previous}` : command ? 'Add command' : 'Add by URL', () => closePicker()),
+    el('form', { onsubmit: event => { event.preventDefault(); confirmForm(state); } },
+      el('div', { class: 'pk-form' },
+        formField(state, 'name', 'Name'),
+        !rename && (command ? [
+          formField(state, 'command', 'Command'), formField(state, 'args', 'Arguments', 'one per line'),
+          formField(state, 'cwd', 'Folder', 'optional'),
+        ] : formField(state, 'url', 'URL'))),
+      el('p', { id: 'tool-form-error', class: 'ferr', role: 'alert', hidden: true }),
+      rename ? el('p', { class: 'muted small' }, 'Renames it in every class and set that uses it.') :
+        el('ul', { class: 'pk-rules' },
+          el('li', {}, "Switchboard doesn't store API keys here."),
+          command && el('li', {}, argsCopy()),
+          el('li', {}, 'Servers that need an API key stay in Multica or OpenBot.')),
+      command && el('div', { id: 'tool-command-preview' }, commandPreview(state.preview?.server ?? candidate(state), state.pending),
+        el('span', { class: 'sr-only', id: 'tool-preview-status', 'aria-live': 'polite' })),
+      el('div', { class: 'acts' },
+        button('Cancel', () => cancelForm(state)),
+        el('button', { type: 'submit', class: 'btn', id: 'tool-form-submit', disabled: !state.preview },
+          rename ? 'Rename' : command ? state.previous ? 'Apply' : `Add to ${state.cls.name}` : 'Continue'))));
+  }
+
+  function cancelForm(state) {
+    if (state.previous) closePicker();
+    else openPicker(state.cls);
+  }
+
+  function queuePreview(state) {
+    clearTimeout(previewTimer);
+    state.preview = state.error = state.request = undefined;
+    const server = candidate(state);
+    const ready = Boolean(server.name && (state.mode === 'rename' || server.url || server.command));
+    state.pending = ready;
+    if (!server.name && state.form.name) state.error = { input: 'name', message: nameError };
+    if (!ready && state.form.name && state.mode === 'command') state.error = { input: 'command', message: 'Enter a command.' };
+    updateForm(state);
+    if (!ready) return;
+    const config = candidateConfig(state, server);
+    const request = { configKey: JSON.stringify(draft) };
+    state.request = request;
+    previewTimer = setTimeout(async () => {
+      try {
+        const response = await requestView(config);
+        if (picker !== state || state.request !== request || !state.pending) return;
+        const info = response.catalog.find(entry => entry.inDraft && entry.name === server.name);
+        state.preview = { server: info, definition: server, configKey: request.configKey };
+      } catch (error) {
+        if (picker !== state || state.request !== request || !state.pending) return;
+        state.error = locateIssue(error, config) ?? { message: "Couldn't check this tool. Check the draft and try again." };
+      }
+      state.pending = false;
+      updateForm(state);
+    }, 400);
+  }
+
+  function updateForm(state) {
+    if (picker !== state || state.mode === 'confirm') return;
+    for (const name of ['name', 'url', 'command', 'args', 'cwd']) {
+      if (!Object.hasOwn(state.form, name) || state.mode === 'rename' && name !== 'name' ||
+          state.mode === 'url' && !['url', 'name'].includes(name) ||
+          state.mode === 'command' && name === 'url') continue;
+      const input = byId('tool-form-' + name);
+      const message = byId('tool-form-' + name + '-error');
+      if (!input || !message) continue;
+      const issue = state.error?.input === name ? state.error.message : '';
+      message.textContent = issue;
+      message.hidden = !issue;
+      if (issue) {
+        input.setAttribute('aria-invalid', 'true');
+        input.setAttribute('aria-describedby', message.id);
+      } else {
+        input.removeAttribute('aria-invalid');
+        input.removeAttribute('aria-describedby');
+      }
+    }
+    const submit = byId('tool-form-submit');
+    if (submit) submit.disabled = !state.preview;
+    const general = byId('tool-form-error');
+    if (general) {
+      general.textContent = state.error?.input ? '' : state.error?.message ?? '';
+      general.hidden = !general.textContent;
+    }
+    if (state.mode !== 'command') return;
+    const preview = byId('tool-command-preview');
+    if (!preview) return;
+    const live = byId('tool-preview-status');
+    const server = state.preview?.server;
+    preview.replaceChildren(commandPreview(server ?? candidate(state), state.pending), live);
+    if (server && server.resolvedCommand !== state.announced) {
+      state.announced = server.resolvedCommand;
+      announce(server.resolvedCommand ? 'Runs ' + server.resolvedCommand : "Switchboard can't find this command", live);
+    }
+  }
+
+  function commandPreview(server, pending = false) {
+    const part = (label, value) => el('div', {}, el('dt', {}, label), el('dd', {}, value));
+    return el('dl', { class: 'cmd-prev' },
+      part('Runs', pending ? 'Resolving…' : server.resolvedCommand === null
+        ? [el('span', { class: 'box' }, target(server.command)), el('span', { class: 'fwarn' }, "Switchboard can't find this command")] :
+        server.resolvedCommand ? [el('span', { class: 'box run' }, target(server.resolvedCommand)), checkout(server.inCheckout?.command)] :
+          server.command ? el('span', { class: 'box' }, target(server.command)) : '—'),
+      part('Args', server.args?.length ? server.args.map(arg => el('code', { class: 'arg' }, arg || '""')) : '—'),
+      part('In', [target(folder(server)), checkout(server.inCheckout?.cwd)]));
+  }
+
+  function confirmForm(state) {
+    const result = state.preview;
+    if (picker !== state || !result?.server) return;
+    if (result.configKey !== JSON.stringify(draft)) return queuePreview(state);
+    if (state.mode === 'url') {
+      state.mode = 'confirm';
+      renderEditor('tool-picker-heading');
+    } else addServer(state.cls, result.definition, state.previous);
+  }
+
+  function urlChanges(typed, canonical) {
+    const before = /^(https?):\/\/([^/]+)(.*)$/i.exec(typed);
+    const after = /^(https?):\/\/([^/]+)(.*)$/i.exec(canonical);
+    if (!before || !after || typed === canonical) return { marked: target(typed), changes: [] };
+    const [, scheme, authority, path] = before;
+    const [, normalizedScheme, normalizedAuthority, normalizedPath] = after;
+    const changes = [];
+    const mark = (value, label) => { changes.push(label); return el('mark', { class: 'chg' }, target(value)); };
+    const drop = (value, label) => { changes.push(label); return el('del', { class: 'drop' }, value); };
+    const address = authority.replace(/:\d+$/, '');
+    const port = authority.slice(address.length);
+    const removePort = port && !normalizedAuthority.endsWith(port);
+    const trail = path.endsWith('/') && !normalizedPath.endsWith('/');
+    const inputPath = trail ? path.slice(0, -1) : path;
+    const marked = [
+      scheme === normalizedScheme ? scheme : mark(scheme, 'scheme lowercased'), '://',
+      address === address.toLowerCase() ? target(address) : mark(address, 'host lowercased'),
+      removePort ? drop(port, `port ${port} dropped`) : port,
+      inputPath === normalizedPath ? target(inputPath) : mark(inputPath, 'path tidied'),
+      trail && drop('/', 'trailing / dropped'),
+    ];
+    if (!changes.length) return { marked: mark(typed, 'address normalized'), changes };
+    return { marked, changes };
+  }
+
+  function urlConfirmation(state) {
+    const { definition, server } = state.preview;
+    const { marked, changes } = urlChanges(definition.url, server.url);
+    const back = () => {
+      state.mode = 'url';
+      renderEditor('tool-form-url');
+      queuePreview(state);
+    };
+    return el('section', { class: 'picker reach', 'aria-labelledby': 'tool-picker-heading', onkeydown: event => {
+      if (event.key === 'Escape') { event.preventDefault(); back(); }
+    } },
+    pickerHead('Check the address', () => closePicker()),
+    el('dl', { class: 'patch canon' },
+      el('div', { class: 'node iss' }, el('dt', {}, 'You typed'),
+        el('dd', {}, el('div', { class: 'box break' }, el('span', { class: 'url' }, marked)),
+          changes.length > 0 && el('div', { class: 'chg-chips' }, changes.map(change => chip(change, 'tag muted'))))),
+      el('div', { class: 'node srvn' }, el('dt', {}, 'Switchboard will use'),
+        el('dd', { class: 'canon-dd' }, el('div', { class: 'box' }, target(server.url)),
+          !changes.length && chip('Exactly as you typed it', 'ok')))),
+    el('p', { class: 'small break' }, 'Switchboard will connect to ', target(server.url), ' after you save.'),
+    el('div', { class: 'acts' }, button('Cancel', back),
+      button(state.previous ? 'Apply' : `Add to ${state.cls.name}`, () => {
+        if (state.preview.configKey !== JSON.stringify(draft)) return back();
+        addServer(state.cls, { ...definition, url: server.url }, state.previous);
+      })));
+  }
+
+  function renderSaveCheck() {
+    const node = byId('tool-save-check');
+    if (saveCheck && saveCheck.key !== JSON.stringify(draft)) saveCheck = undefined;
+    node.replaceChildren();
+    if (!saveCheck) return false;
+    const review = saveCheck;
+    const cancel = () => {
+      saveCheck = undefined;
+      renderSaveBar();
+      byId('save-config')?.focus();
+    };
+    node.append(el('div', { class: 'sc-wrap' },
+      el('section', { class: 'savecheck', 'aria-labelledby': 'tool-save-heading', onkeydown: event => {
+        if (event.key === 'Escape') { event.preventDefault(); cancel(); }
+      } },
+      el('h3', { id: 'tool-save-heading', tabindex: -1 }, `Check ${review.commands.length} command${review.commands.length === 1 ? '' : 's'} before you save`),
+      el('ul', { class: 'sc-list' }, review.commands.map(({ server, changes }) => el('li', { class: 'sc-item' },
+        el('div', { class: 'sc-t' }, el('strong', { class: 'mono break' }, server.name),
+          changes.map(change => chip(change, 'acc nodot')),
+          el('span', { class: 'muted break' }, 'Used by ' + (server.classes.join(', ') || 'no classes'))),
+        commandPreview(server)))),
+      el('p', { class: 'sc-rule' }, argsCopy()),
+      el('div', { class: 'acts' }, button('Cancel', cancel),
+        button('Save', () => void persist(review), { class: 'btn pri', disabled: saving })))));
+    return true;
+  }
+
+  async function maySave(approval) {
+    if (picker?.form) {
+      saveError = picker.error?.message ?? 'Finish or cancel the tool form before saving.';
+      announce(saveError);
+      return false;
+    }
+    if (saveCheck) {
+      if (approval !== saveCheck || approval.key !== JSON.stringify(draft)) return false;
+      saveCheck = undefined;
+      return true;
+    }
+    const commands = (draft.toolServers ?? []).filter(server => server.type === 'stdio').map(server => ({
+      server, changes: commandChanges(saved.toolServers?.find(item => item.name === server.name), server),
+    })).filter(item => item.changes.length);
+    if (!commands.length) return true;
+    const key = JSON.stringify(draft);
+    try {
+      const view = await requestView(JSON.parse(key));
+      if (key !== JSON.stringify(draft) || expired) return false;
+      saveCheck = { key, commands: commands.map(item => ({ ...item,
+        server: view.catalog.find(entry => entry.inDraft && entry.name === item.server.name) })) };
+    } catch (error) {
+      if (!showSaveError(error)) {
+        saveError = "Couldn't check the commands. Try saving again.";
+        announce(saveError);
+      }
+    }
+    return false;
+  }
+
+  function saveFocus() {
+    return saveCheck ? 'tool-save-heading' : picker?.form ? 'tool-picker-heading' : undefined;
+  }
+
+  function reset() {
+    saveIssue = saveCheck = undefined;
+  }
+
+  return { section, sync, reload, reset, renderEditor, visibleClass, renderSaveCheck, showSaveError, maySave, saveFocus };
 })();
 
 function connectPage() {
