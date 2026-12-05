@@ -1084,6 +1084,42 @@ const streamRoutes = [
   ['opencode-go', 'opencode-go/deepseek-v4.1-flash', 'max', { overageOffConfirmed: true }, 'bash', 'write', 'task'],
 ];
 
+const idleWatchdogMs = 10 * 60_000;
+
+for (const [scenario, reason] of [
+  ['lets a long tool finish', undefined],
+  ['detects idle after the tool result', 'Provider stream idle timeout'],
+  ['enforces the tool deadline', 'Agent tool call exceeded the 60-minute limit'],
+]) {
+  test(`Antigravity watchdog ${scenario}`, { timeout: 8_000 }, async t => {
+    const waitForResult = scenario === 'detects idle after the tool result';
+    const f = fixture(t, [
+      account('primary', 'agy', waitForResult ? 'watchdog-idle' : 'watchdog-open', { riskAccepted: true }),
+      account('fallback'),
+    ], coding(route('primary', 'gemini-test', 'low'), route('fallback')), { git: true });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const result = await runClass('coding', { cwd: f.cwd, platform: 'cli', prompt: 'fixture prompt', signal: t.signal }, {
+      event(event) {
+        if (event.type === 'tool' && event.tool.name === 'run_command') {
+          if (!waitForResult) t.mock.timers.tick(reason ? 60 * 60_000 : idleWatchdogMs + 1);
+          writeFileSync(join(f.cwd, 'watchdog-tool-complete'), '');
+        }
+        if (waitForResult && event.type === 'tool_result') t.mock.timers.tick(idleWatchdogMs);
+      },
+    });
+    assert.deepEqual(result.log.attempts.map(attempt => attempt.account), ['primary'],
+      result.log.attempts[0]?.reason);
+    assert.equal(result.log.outcome, reason ? 'review' : 'ok', result.message);
+    assert.equal(result.log.attempts[0].outcome, reason ? 'other' : 'ok');
+    if (reason) {
+      assert.equal(result.log.attempts[0].reason, reason);
+      assert.ok(result.message.includes(reason), result.message);
+    } else {
+      assert.equal(result.message, 'ok');
+    }
+  });
+}
+
 test('shim preserves native Claude tool pairing and usage while bounding display data', async t => {
   const f = fixture(t, [account('route', 'claude', 'native-tools')], coding(route('route')));
   const run = await f.shim();
