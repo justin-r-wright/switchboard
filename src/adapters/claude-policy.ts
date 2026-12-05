@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { privateContextRoot } from '../context.js';
 import { childPath, resolveExecutable } from '../executables.js';
 import { applyClaudeMcpSignIns } from '../mcp-auth.js';
-import { stdioCommand, type McpConfig, type McpServer } from '../mcp.js';
+import { claudeConfigServers, stdioCommand, type McpConfig, type McpServer } from '../mcp.js';
 import { redact } from '../redact.js';
 import type { Account, ClaudeRefusalKind, ClaudeSettingsRefusal, Job } from '../types.js';
 import { collect, defaultBins, environment, ProviderError } from './process.js';
@@ -210,17 +210,66 @@ function parseSettings(value: string, source: string): Settings {
   }
 }
 
-function parseMcpConfig(value: string): { config: McpConfig; empty: boolean } {
+type HostMcpConfig = { config: McpConfig; source: string; empty: boolean };
+
+function parseMcpConfig(value: string): HostMcpConfig {
   try {
     if (Buffer.byteLength(value) > settingsLimit) throw invalidMcpConfig();
     const data: unknown = JSON.parse(value);
     if (!dictionary(data) || !Object.keys(data).every(key => key === 'mcpServers')) throw invalidMcpConfig();
     const servers = data.mcpServers === undefined ? {} : data.mcpServers;
     if (!dictionary(servers) || !Object.values(servers).every(dictionary)) throw invalidMcpConfig();
-    return { config: { mcpServers: servers }, empty: Object.keys(servers).length === 0 };
+    return { config: { mcpServers: servers }, source: value, empty: Object.keys(servers).length === 0 };
   } catch {
     throw invalidMcpConfig();
   }
+}
+
+// The source has already passed JSON.parse. Whole string tokens keep quoted
+// delimiters out of the depth count, and repeated keys have the same last-wins rule.
+function rawJsonMembers(source: string) {
+  const members = new Map<string, { member: string; value: string }>();
+  let depth = 0;
+  let name: string | undefined;
+  let memberStart = 0;
+  let valueStart = 0;
+  for (const { 0: token, index } of source.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|[{}[\]:,]/g)) {
+    if (depth === 1) {
+      if (name === undefined && token.startsWith('"')) {
+        name = JSON.parse(token);
+        memberStart = index;
+      } else if (token === ':') {
+        valueStart = index + 1;
+      } else if (name !== undefined && (token === ',' || token === '}')) {
+        members.set(name, {
+          member: source.slice(memberStart, index).trimEnd(),
+          value: source.slice(valueStart, index).trim(),
+        });
+        name = undefined;
+      }
+    }
+    if (token === '{' || token === '[') depth++;
+    if (token === '}' || token === ']') depth--;
+  }
+  return members;
+}
+
+function serializeMcpConfig(config: McpConfig | undefined, host: HostMcpConfig | undefined): string {
+  const resolved = config ? applyClaudeMcpSignIns(config) : { mcpServers: {} };
+  if (!host || host.empty) return JSON.stringify(resolved);
+  const hostServers = rawJsonMembers(host.source).get('mcpServers');
+  if (!hostServers) throw invalidMcpConfig();
+  const raw = rawJsonMembers(hostServers.value);
+  const members = Object.entries(resolved.mcpServers).map(([name, server]) => {
+    // The merge and sign-in substitution retain the original object for entries they keep.
+    if (server === host.config.mcpServers[name]) {
+      const original = raw.get(name);
+      if (!original) throw invalidMcpConfig();
+      return original.member;
+    }
+    return `${JSON.stringify(name)}:${JSON.stringify(server)}`;
+  });
+  return `{"mcpServers":{${members.join(',')}}}`;
 }
 
 // Servers an ACP host supplies with the session are explicit inline host definitions.
@@ -336,7 +385,7 @@ function insideGit(path: string) {
   }
 }
 
-function readMcpConfigFile(value: string, cwd: string, gitEnvironment: () => NodeJS.ProcessEnv, hasWorkspace: boolean): McpConfig {
+function readMcpConfigFile(value: string, cwd: string, gitEnvironment: () => NodeJS.ProcessEnv, hasWorkspace: boolean): HostMcpConfig {
   if (value.trim() !== value || value.split('/').includes('..') || value.split(sep).includes('..')) {
     throw invalidMcpConfig();
   }
@@ -364,8 +413,8 @@ function readMcpConfigFile(value: string, cwd: string, gitEnvironment: () => Nod
       if (!absolute && !within(cwd, realPath)) throw invalidMcpConfig();
       const bytes = readBoundedFd(fd, settingsLimit);
       if (!bytes) throw invalidMcpConfig();
-      const { config, empty } = parseMcpConfig(bytes.toString('utf8'));
-      if (empty) return config;
+      const host = parseMcpConfig(bytes.toString('utf8'));
+      if (host.empty) return host;
       if (!absolute) throw untrustedMcpConfig();
       const uid = process.getuid?.();
       if (typeof uid !== 'number' || !Number.isSafeInteger(uid) || uid < 0) throw untrustedMcpConfig();
@@ -375,7 +424,7 @@ function readMcpConfigFile(value: string, cwd: string, gitEnvironment: () => Nod
       }
       const forbidden = hasWorkspace ? gitCheckoutRoots(cwd, gitEnvironment).forbidden : [cwd];
       if (forbidden.some(root => within(root, realPath)) || insideGit(realPath)) throw untrustedMcpConfig();
-      return config;
+      return host;
     } finally {
       closeSync(fd);
     }
@@ -385,20 +434,20 @@ function readMcpConfigFile(value: string, cwd: string, gitEnvironment: () => Nod
   }
 }
 
-function readMcpConfig(value: string, cwd: string, gitEnvironment: () => NodeJS.ProcessEnv, hasWorkspace: boolean): McpConfig {
+function readMcpConfig(value: string, cwd: string, gitEnvironment: () => NodeJS.ProcessEnv, hasWorkspace: boolean): HostMcpConfig {
   return /^\s*[\[{]/.test(value)
-    ? parseMcpConfig(value).config
+    ? parseMcpConfig(value)
     : readMcpConfigFile(value, cwd, gitEnvironment, hasWorkspace);
 }
 
 export function readHostMcpConfig(value: string, cwd: string, gitEnv: NodeJS.ProcessEnv): McpConfig {
-  return readMcpConfig(value, cwd, () => gitEnv, true);
+  return readMcpConfig(value, cwd, () => gitEnv, true).config;
 }
 
 function hostOptions(account: Account, job: Job | undefined, cwd: string) {
   const forwarded: string[] = [];
   let settings: Settings | undefined;
-  let mcpConfig: McpConfig | undefined;
+  let mcpConfig: HostMcpConfig | undefined;
   const args = job?.claudeArgs ?? ['--disallowedTools', 'AskUserQuestion'];
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
@@ -550,8 +599,20 @@ export function claudeLaunchPolicy(account: Account, job?: Job) {
     throw claudeRefusal('check the selected Claude configuration and workspace directories, then sign in again.');
   }
   const selected = { ...account, bin, home };
-  const { forwarded, settings, mcpConfig: flagMcp } = hostOptions(selected, job, cwd ?? home);
-  const mcpConfig = flagMcp ?? (job?.mcpServers?.length ? acpMcpConfig(job.mcpServers) : undefined);
+  const { forwarded, settings, mcpConfig: hostMcp } = hostOptions(selected, job, cwd ?? home);
+  const flagMcp = hostMcp?.config;
+  let mcpConfig = flagMcp ?? (job?.mcpServers?.length ? acpMcpConfig(job.mcpServers) : undefined);
+  if (flagMcp && job?.classMcpServers?.length) {
+    const additions = acpMcpConfig(job.classMcpServers).mcpServers;
+    // Only replace entries still matching the host snapshot read by the shim.
+    const original = new Map(claudeConfigServers(flagMcp).servers.map(server => [server.name, server]));
+    mcpConfig = { mcpServers: { ...flagMcp.mcpServers } };
+    for (const [name, server] of Object.entries(additions)) {
+      const replaced = job.classReplaced?.includes(name) && original.has(name) &&
+        isDeepStrictEqual(original.get(name), job.hostMcpServers?.find(entry => entry.name === name));
+      if (!Object.hasOwn(mcpConfig.mcpServers, name) || replaced) mcpConfig.mcpServers[name] = server;
+    }
+  }
   let env: Record<string, string>;
   try {
     const inherited = environment(selected);
@@ -606,7 +667,7 @@ export function claudeLaunchPolicy(account: Account, job?: Job) {
         { mode: 0o600, flag: 'wx' },
       );
       const mcpPath = join(dir, 'mcp-config.json');
-      writeFileSync(mcpPath, JSON.stringify(mcpConfig ? applyClaudeMcpSignIns(mcpConfig) : { mcpServers: {} }), {
+      writeFileSync(mcpPath, serializeMcpConfig(mcpConfig, hostMcp), {
         mode: 0o600, flag: 'wx',
       });
       verify(workdir);

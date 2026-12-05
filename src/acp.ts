@@ -232,11 +232,20 @@ export async function serveAcp(fixedClass?: string): Promise<void> {
       }, {
         event(event: NormEvent) {
           if (event.type === 'host_tool_unavailable') {
-            if (!event.required && !noticed.has(event.name)) {
-              noticed.add(event.name);
+            if (event.source === 'class' && event.cause === 'name conflict') return;
+            const key = `${event.source ?? 'host'}:${event.name}`;
+            if (!event.required && !noticed.has(key)) {
+              noticed.add(key);
               flushText();
-              const text = `Switchboard: continuing without ${event.name} (${event.cause}). Reconnect it in ${hostName ?? 'the host app'} to use its tools again.\n\n`;
-              sendUpdate(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+              let text = `Switchboard: continuing without ${event.name} (${event.cause}). Reconnect it in ${hostName ?? 'the host app'} to use its tools again.`;
+              if (event.source === 'class' && event.cause === 'sign-in required') {
+                text = `Switchboard: continuing without ${event.name} (sign-in required). Sign in to it in Switchboard → Connect apps.`;
+              } else if (event.source === 'class' && event.cause === 'unsupported by this provider') {
+                text = `Switchboard: continuing without ${event.name}. It isn't available on this route.`;
+              } else if (event.source === 'class') {
+                text = `Switchboard: continuing without ${event.name} (${event.cause}). Check it in Switchboard → Classes.`;
+              }
+              sendUpdate(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `${text}\n\n` } });
             }
             return;
           }

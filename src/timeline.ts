@@ -20,7 +20,7 @@ type Event =
   | { type: 'handoff'; attempt: number; text: string }
   | { type: 'tool'; attempt: number; id: string; name: string; summary: string; input?: string }
   | { type: 'tool_end'; attempt: number; id: string; status: 'ok' | 'error'; ms?: number; output?: string }
-  | { type: 'host_tool_unavailable'; attempt: number; name: string; cause: string; required: boolean }
+  | { type: 'host_tool_unavailable'; attempt: number; name: string; cause: string; required: boolean; source?: 'class' }
   | { type: 'text'; attempt: number; text: string }
   | { type: 'error'; attempt?: number; message: string }
   | ({ type: 'usage'; attempt: number; account: string; sessionMode?: 'fresh' | 'resumed' | 'failover_handoff';
@@ -256,7 +256,7 @@ export function openTimeline(run: string, prompt: string, sessions = trackSessio
     try {
       if (event.type === 'host_tool_unavailable') {
         flushText();
-        stage({ type: event.type, attempt, name: event.name, cause: event.cause, required: event.required }, now);
+        stage({ ...event, attempt }, now);
         return;
       }
       if (event.type === 'tool' || event.type === 'tool_start') {

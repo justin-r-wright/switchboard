@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { analyticsHistory } from './analytics.js';
 import { detectCapabilities } from '../capabilities.js';
+import { classToolServer, classToolsView } from '../class-tools.js';
 import { cliVersions, type LatestLookup } from '../cli-versions.js';
 import { absoluteAccount, autoOrder, ConfigError, configPath, memberReset, object } from '../config.js';
 import { staleHostWarnings } from '../host-builds.js';
@@ -11,6 +12,7 @@ import {
   discoverAccounts, doctor, listModels, listTemplates, loadConfig, readRuns, routeStatus, saveConfig, validateConfig,
   type Account, type Class, type Config, type DoctorResult, type Group,
 } from '../index.js';
+import { readMcpAuthIndex, syncClassMcpServers } from '../mcp-auth.js';
 import { readClaudePreflights } from '../state.js';
 import { hasProviderLog, readProviderLog, readTimeline, runIdPattern } from '../timeline.js';
 import type { UsageFailure } from '../types.js';
@@ -117,6 +119,21 @@ function configSnapshot() {
   } catch (error) {
     throw new ConfigError(configPath(), error instanceof ConfigError ? error.message : 'Could not read config.json');
   }
+}
+
+function indexSavedTools() {
+  return syncClassMcpServers(() => (loadConfig({ settingsDraft: true, readOnly: true })?.toolServers ?? []).map(classToolServer));
+}
+
+async function savedToolConfig() {
+  const read = () => loadConfig({ settingsDraft: true, readOnly: true });
+  try {
+    const saved = read();
+    if (!saved?.toolServers?.some(server => server.type === 'http')) return saved;
+    // Keep Connect apps available so tokens can be removed even if the index is full.
+    await indexSavedTools().catch(() => {});
+    return read();
+  } catch { return null; }
 }
 
 function connection(account: Account) {
@@ -359,16 +376,29 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
 
     switch (endpoint) {
       case 'GET /api/mcp-auth':
-        return json(response, 200, await oauth.list());
+        return json(response, 200, await oauth.list(await savedToolConfig()));
       case 'POST /api/mcp-auth/sign-in':
       case 'POST /api/mcp-auth/sign-out': {
         const { resource } = await body(request, 8192);
-        const result = endpoint.endsWith('/sign-in') ? await oauth.start(resource, port) : await oauth.end(resource);
+        const result = endpoint.endsWith('/sign-in') ? await oauth.start(resource, port, await savedToolConfig()) : await oauth.end(resource);
         if (result.status === 429) response.setHeader('Retry-After', '2');
         return json(response, result.status, result.body);
       }
       case 'GET /api/config':
         return json(response, 200, configSnapshot());
+      case 'POST /api/class-tools': {
+        const { config } = await body(request);
+        let draft: Config;
+        try { draft = validateConfig(config); }
+        catch (error) {
+          if (!(error instanceof ConfigError)) throw error;
+          return json(response, 400, { error: error.message, field: error.path });
+        }
+        const saved = await savedToolConfig();
+        oauth.scheduleProbes(saved, true);
+        return json(response, 200, classToolsView(draft, saved ?? empty, readMcpAuthIndex().servers,
+          readRuns(Number.MAX_SAFE_INTEGER, { readOnly: true }), oauth.supported));
+      }
       case 'PUT /api/config': {
         const { config, revision } = await body(request);
         if (configSnapshot().revision !== revision) {
@@ -378,7 +408,8 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
         try {
           validated = validateConfig(config);
         } catch (error) {
-          if (!(error instanceof ConfigError) || !isGroupConfigError(error.path, config)) throw error;
+          if (!(error instanceof ConfigError) || (!/^(?:toolServers\b|toolSets\b|classes\[\d+\]\.tools\b)/.test(error.path) &&
+              !isGroupConfigError(error.path, config))) throw error;
           return json(response, 400, { error: error.message, field: error.path, configPath: configPath() });
         }
         for (const [classIndex, cls] of validated.classes.entries()) {
@@ -389,6 +420,7 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
           }
         }
         saveConfig(validated);
+        await indexSavedTools();
         report = undefined;
         return json(response, 200, configSnapshot());
       }

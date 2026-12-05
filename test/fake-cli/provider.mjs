@@ -411,6 +411,12 @@ if (provider === 'claude') {
         }));
       }
       if (mode === 'mcp-snapshot') writeFileSync('claude-mcp-snapshot.json', readFileSync(mcpState.mcpArg), { mode: 0o600 });
+      if (mode === 'mcp-class-snapshot') {
+        writeFileSync('claude-mcp-snapshot.json', readFileSync(mcpState.mcpArg), { mode: 0o600 });
+        const local = mcpState.mcpMap.mcpServers.docs;
+        const result = spawnSync(local.command, local.args, { env: { ...process.env, ...local.env }, timeout: 3000 });
+        if (result.status !== 0) process.exit(92);
+      }
       if (mode === 'gateway-update') {
         const content = message.message.content;
         const turn = typeof content === 'string' ? content : content[0].text;
@@ -727,6 +733,16 @@ if (provider === 'claude') {
           const error = { codexErrorInfo: 'usageLimitExceeded' };
           notify('error', { error, willRetry: false });
           notify('turn/completed', { turn: { id: 't1', status: 'failed', error } });
+        } else if (mode === 'mcp-host-class-cap') {
+          const local = hostMcp.docs;
+          const result = spawnSync(local.command, local.args, { cwd: local.cwd, env: { ...process.env, ...local.env }, timeout: 3000 });
+          if (result.status !== 0) process.exit(92);
+          const error = { codexErrorInfo: 'usageLimitExceeded' };
+          notify('turn/completed', { turn: { id: 't1', status: 'failed', error } });
+        } else if (mode === 'mcp-host-class-echo') {
+          const message = 'Startup diagnostic ' + JSON.stringify(hostMcp);
+          console.error(message);
+          notify('turn/completed', { turn: { id: 't1', status: 'failed', error: { codexErrorInfo: 'other', message } } });
         } else if (mode === 'mcp-host-start') {
           const { local, sentry } = hostMcp;
           const localResult = spawnSync(local.command, local.args, { env: { ...process.env, ...local.env }, encoding: 'utf8', timeout: 3000 });
@@ -1039,6 +1055,12 @@ if (provider === 'claude') {
             return;
           }
         }
+        if (mode === 'go-mcp-class-cap') {
+          const local = goConfig.mcp.docs;
+          const [command, ...args] = local.command;
+          const result = spawnSync(command, args, { env: { ...process.env, ...local.environment }, timeout: 3000 });
+          if (result.status !== 0) return res.writeHead(500).end();
+        }
         const reply = mode === 'inspect-context' ? inspectContext(parsed.parts?.[0]?.text ?? '') : 'ok';
         if (mode === 'inspect-context') writeFileSync(`${process.env.XDG_STATE_HOME}/inspect.json`, reply);
         else appendFileSync('go-turn', 'started\n');
@@ -1048,7 +1070,7 @@ if (provider === 'claude') {
         }
         res.writeHead(204).end();
         event('session.status', { status: { type: 'busy' } });
-        if (mode === 'cap') {
+        if (mode === 'cap' || mode === 'go-mcp-class-cap') {
           event('session.status', { status: { type: 'retry', action: { reason: 'account_rate_limit' }, next: reset * 1000 } });
         } else if (mode === 'credits') {
           event('session.error', { error: { name: 'CreditsError', data: { statusCode: 401 } } });

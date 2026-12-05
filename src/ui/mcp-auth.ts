@@ -1,11 +1,13 @@
 import type { ServerResponse } from 'node:http';
 import {
-  authEntry, authErrors, authIndexFull, mcpAuthSupported, readMcpAuthIndex, recoverOrphanTokens,
+  authEntry, authErrors, authIndexFull, canonicalUrl, mcpAuthSupported, readMcpAuthIndex, recoverOrphanTokens,
   sha256, storeSignIn, tokenPath, updateAuthEntry,
 } from '../mcp-auth.js';
 import { lstatSync } from 'node:fs';
 import { beginMcpSignIn, exchangeCode, OAuthError, probeAuth, signInTtlMs, signOut, unsafeNetworkEnv } from '../mcp-oauth.js';
 import { keychainStore, SecretStoreError, type SecretStore } from '../secret-store.js';
+import { toolReferences } from '../class-tools.js';
+import type { Config } from '../types.js';
 
 export type McpAuthOptions = { store?: SecretStore; fetch?: typeof fetch };
 const probeIntervalMs = 10 * 60_000;
@@ -31,13 +33,15 @@ export function uiMcpAuth(options: McpAuthOptions = {}) {
   const exchanging = new Map<string, Set<AbortController>>();
   let recovery: Promise<void> | undefined;
 
-  function scheduleProbes() {
-    if (unsafeNetworkEnv(process.env)) return;
+  function scheduleProbes(saved: Config | null, onlySaved = false) {
+    if (!supported || unsafeNetworkEnv(process.env)) return;
+    const resources = savedResources(saved);
     const now = Date.now();
     for (const [resource, last] of probed) if (now - last >= probeIntervalMs) probed.delete(resource);
     for (const entry of readMcpAuthIndex().servers) {
       if (probes.size >= 4) return;
       const { resource, status, probedAt } = entry;
+      if (!resources.has(resource) && (onlySaved || !entry.hosts.some(host => host !== 'switchboard'))) continue;
       if (!['unknown', 'needs-sign-in', 'open'].includes(status) || probes.has(resource) || preparing.has(resource) ||
           now - Math.max(probed.get(resource) ?? 0, Date.parse(probedAt ?? '') || 0) < probeIntervalMs) continue;
       probes.add(resource);
@@ -46,11 +50,11 @@ export function uiMcpAuth(options: McpAuthOptions = {}) {
     }
   }
 
-  async function list() {
+  async function list(saved: Config | null) {
     if (supported) {
       recovery ??= recoverOrphanTokens(store).catch(() => {}).finally(() => { recovery = undefined; });
       await recovery;
-      scheduleProbes();
+      scheduleProbes(saved);
     }
     const index = readMcpAuthIndex();
     const servers = index.servers.filter(({ status, resource }) => {
@@ -59,14 +63,18 @@ export function uiMcpAuth(options: McpAuthOptions = {}) {
       catch { return false; }
     }).map(({ resource, names, hosts, status, issuer, scope, signedInAt, refreshedAt, lastError }) => ({
       resource, host: new URL(resource).host, names, hosts, status, issuer, scope, signedInAt, refreshedAt, lastError,
+      usedBy: toolReferences(saved, new Set(saved?.toolServers?.flatMap(server =>
+        server.type === 'http' && canonicalUrl(server.url) === resource ? [server.name] : []))),
     }));
     return { supported, probing: probes.size > 0, full: authIndexFull(index), servers };
   }
 
-  async function start(resource: unknown, port: number) {
+  async function start(resource: unknown, port: number, saved: Config | null) {
     if (!supported) return { status: 400, body: { error: 'unsupported_platform' } };
     const entry = typeof resource === 'string' && authEntry(resource);
-    if (!entry) return { status: 404, body: { error: 'unknown_server' } };
+    if (!entry || (!savedResources(saved).has(entry.resource) && !entry.hosts.some(host => host !== 'switchboard'))) {
+      return { status: 404, body: { error: 'unknown_server' } };
+    }
     const variable = unsafeNetworkEnv(process.env);
     if (variable) return { status: 400, body: { error: 'unsafe_environment', variable } };
     if (preparing.size >= activeSignInLimit || preparing.has(entry.resource)) {
@@ -148,5 +156,9 @@ export function uiMcpAuth(options: McpAuthOptions = {}) {
       if (!exchanges.size) exchanging.delete(resource);
     }
   }
-  return { list, start, end, callback };
+  return { supported, scheduleProbes, list, start, end, callback };
+}
+
+function savedResources(saved: Config | null) {
+  return new Set(saved?.toolServers?.flatMap(server => server.type === 'http' ? [canonicalUrl(server.url)!] : []));
 }

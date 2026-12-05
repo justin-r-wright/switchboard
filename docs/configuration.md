@@ -32,11 +32,39 @@ Edit `config.json` by hand. Here's a one-route example. Set `home` to the Claude
 
 The next run reads the current file. `templates/` contains nine examples with placeholder accounts. Copy the routes you want and map each account to your own sign-in location. `null` uses the model's default thinking level. A class may set `requires`, such as `["browser"]`, to match the capabilities you list in each account's `provides`. `bin` can point to a custom executable. Switchboard looks up `bin` and the default CLI names, and Git, only in absolute `PATH` entries outside the job's checkout. Empty and relative entries are ignored. If no trusted executable is found, the run stops with a setup error and does not fall back.
 
-A class can set `requiredHostTools` to a list of host MCP server names, such as `["posthog", "linear-app"]`, or `["*"]` to require every forwarded server. The list is empty by default and applies to Codex and OpenCode Go routes. If a required server fails to start, the attempt ends before processing the prompt. Switchboard records the server name and follows the class's fallback settings. The requirement is checked for servers forwarded to the provider.
+A class can set `requiredHostTools` to a list of host or class MCP server names, such as `["posthog", "linear-app"]`, or `["*"]` to require every tool. The list is empty by default. On Codex and OpenCode Go, if a required server fails to start, the attempt ends before processing the prompt. Switchboard records the server name and follows the class's fallback settings.
 
 When a Switchboard MCP sign-in needs renewal, attempts skip that server. If the
-class lists the server in `requiredHostTools`, or uses `["*"]` to require every
-host server, the run stops before its first attempt until you sign in again.
+class requires the server, the run stops before its first attempt until you sign in again.
+
+### Class tools
+
+Add servers to the optional top-level `toolServers` list. A class can reference a server directly or reference a named group from `toolSets`. This example adds a set and a command server to a class.
+
+```json
+{
+  "version": 1,
+  "accounts": [{ "id": "claude", "provider": "claude", "home": "claude-home" }],
+  "toolServers": [
+    { "name": "search", "type": "http", "url": "https://search.example.test/mcp" },
+    { "name": "docs", "type": "stdio", "command": "docs-mcp", "args": ["--stdio"] }
+  ],
+  "toolSets": [{ "name": "research", "servers": ["search"] }],
+  "classes": [{
+    "name": "coding",
+    "routes": [{ "account": "claude", "model": "haiku", "effort": null }],
+    "tools": [{ "set": "research" }, { "server": "docs" }]
+  }]
+}
+```
+
+Sets expand in listed order. If a server is listed more than once, its first position is used. Editing a set affects every class that references it. The limits are 30 servers, 20 sets, 30 servers per set and 30 references per class. Server and set names share a namespace.
+
+HTTP tool URLs require HTTPS or loopback HTTP, without a query, fragment or credentials. Save the configuration before starting an OAuth sign-in from Connect apps. A single sign-in is shared by classes using the same canonical URL. Keep servers that require custom headers or environment secrets in the host app.
+
+For command tools, use an absolute executable path or a bare command name. Bare names resolve through the same restricted `PATH` used by provider launches. Specify an absolute `cwd` to choose the working directory. Otherwise the tool runs in Switchboard's private `mcp-tools` state directory, outside the job workspace. Arguments are saved in plain text in `config.json` and passed to each provider's MCP settings. Keep credentials out of arguments.
+
+Runs combine the class tools with the host's tools. A class HTTP tool replaces a host tool of the same name only if both target the same canonical URL and the class tool is signed in. A class command tool can replace a matching host command when its command, arguments, directory and environment match. Otherwise the host keeps its tool, and `switchboard log` records the name conflict. Rename the class tool to use both. A class tool waiting for sign-in is withheld, with any same-name host tool preserved. Antigravity runs skip class tools, and routes that cannot run a required class tool are skipped.
 
 ## Accounts and billing
 

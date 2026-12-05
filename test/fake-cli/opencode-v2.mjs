@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -45,6 +46,11 @@ export function fakeOpenCodeV2(args, mode) {
       assert.equal(req.method, 'PUT');
       const { config } = await read();
       const name = req.url.split('/').at(-1);
+      if (mode === 'go-v2-mcp-class-cap' && name === 'docs') {
+        const [command, ...args] = config.command;
+        const result = spawnSync(command, args, { cwd: config.cwd, env: { ...process.env, ...config.environment }, timeout: 3000 });
+        assert.equal(result.status, 0);
+      }
       mcpNames.push(name);
       appendFileSync('go-mcp.jsonl', JSON.stringify({ name, config }) + '\n');
       return res.writeHead(204).end();
@@ -101,7 +107,7 @@ export function fakeOpenCodeV2(args, mode) {
       send({ id: 'msg_current' });
       const data = { sessionID: info.id, assistantMessageID: 'msg_assistant' };
       event('session.step.started', { ...data, model });
-      if (mode === 'go-v2-cap') {
+      if (mode === 'go-v2-cap' || mode === 'go-v2-mcp-class-cap') {
         event('session.retry.scheduled', { ...data, error: {
           type: 'APIError', status: 429, response: { body: '{"name":"GoUsageLimitError"}' }, retryAfterMs: 60_000,
         } });
