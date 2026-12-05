@@ -6148,8 +6148,11 @@ const signIns = (() => {
           focus = row ? rowId(row, '-title') : 'mcp-sign-ins-title';
           pendingTarget = undefined;
         }
-        if (changed || focus || current.resort) show(signingOut ? undefined : focus);
-        if (success) notify(success, `Signed in to ${success.host}.`);
+        if (changed || focus || current.resort) show(signingOut || success ? undefined : focus);
+        if (success) {
+          if (!signingOut) byId(rowId(success, '-title'))?.focus({ preventScroll: true });
+          notify(success, `Signed in to ${success.host}.`);
+        }
       } catch {
         if (request !== current || expired) return;
         if (signingIn?.phase === 'waiting') {
