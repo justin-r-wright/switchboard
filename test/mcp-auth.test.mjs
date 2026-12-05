@@ -32,12 +32,18 @@ const mcp = (method, id, params) => ({ jsonrpc: '2.0', method, id, params });
 const refreshes = f => f.requests.filter(req => req.path === '/token' && req.body.grant_type === 'refresh_token');
 const tokenRequests = f => f.requests.filter(req => req.path === '/token');
 
-function isolated(t) {
+function isolated(t, defaultState = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'switchboard-mcp-auth-')));
-  const state = join(root, 'state');
+  const fixtureHome = join(root, 'home');
+  const state = defaultState ? join(fixtureHome, '.local', 'state') : join(root, 'state');
   const config = join(root, 'config');
-  const before = { XDG_STATE_HOME: process.env.XDG_STATE_HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+  const before = { HOME: process.env.HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME,
+    XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
   Object.assign(process.env, { XDG_STATE_HOME: state, XDG_CONFIG_HOME: config });
+  if (defaultState) {
+    process.env.HOME = fixtureHome;
+    delete process.env.XDG_STATE_HOME;
+  }
   t.after(() => {
     for (const [key, value] of Object.entries(before)) {
       if (value === undefined) delete process.env[key];
@@ -55,8 +61,8 @@ function isolated(t) {
   return { root, state, config, keys, keyHistory, store };
 }
 
-async function setup(t, options) {
-  const state = isolated(t);
+async function setup(t, { defaultState = false, ...options } = {}) {
+  const state = isolated(t, defaultState);
   const fixture = await startOAuthMcpFixture(options);
   t.after(fixture.close);
   const server = createUiServer({ secret: sessionSecret, mcpAuth: { store: state.store, fetch } }).server;
@@ -155,6 +161,18 @@ test('mcp auth canonicalizes eligible endpoints and preserves pre-authenticated 
     assert.equal(oauthResource(http(target)), undefined);
   }
   assert.equal(oauthResource(http('https://x.test/mcp', { AuThOriZaTion: 'Bearer fixture' })), undefined);
+});
+
+test('mcp auth explicitly passes the Switchboard state root to the proxy', async t => {
+  for (const defaultState of [true, false]) await t.test(defaultState ? 'default state' : 'configured state', t => {
+    const { state } = isolated(t, defaultState);
+    const resource = 'https://fixture.invalid/mcp';
+    const index = { v: 1, servers: [{ resource, names: ['echo'], hosts: ['multica'],
+      lastSeen: '2026-01-01T00:00:00.000Z', status: 'signed-in' }] };
+    const [proxy] = applyMcpSignIns([http(resource)], index).servers;
+    assert.equal(proxy.type, 'stdio');
+    assert.equal(proxy.env.XDG_STATE_HOME, state);
+  });
 });
 
 test('mcp auth discovery, confidential client, callback guard, and no stored OAuth secrets', async t => {
@@ -757,6 +775,20 @@ test('mcp auth withholds optional tools on Claude, Codex, and OpenCode and stops
     assert.deepEqual(log.attempts, []);
     assert.match(JSON.stringify(output), /echo needs you to sign in again/);
   }
+});
+
+test('mcp proxy loads the Switchboard sign-in under OpenCode account state', async t => {
+  for (const defaultState of [true, false]) await t.test(defaultState ? 'default state' : 'configured state', async t => {
+    const f = await setup(t, { defaultState });
+    await f.signIn();
+    const keys = Object.fromEntries([...f.keys].map(([id, key]) => [id, key.toString('hex')]));
+    atomicJson(join(f.state, '..', 'fixture-keys.json'), keys);
+    const { code, stderr, output } = await shimRun(f, [['opencode-go', 'go-mcp-oauth']]);
+    assert.equal(code, 0, stderr + '\n' + JSON.stringify(output));
+    const calls = f.requests.filter(req => req.body?.method === 'tools/call');
+    assert.deepEqual(calls.map(req => req.body.params.arguments.text), ['opencode fixture']);
+    assert.equal(calls[0].headers.authorization, 'Bearer ' + f.access);
+  });
 });
 
 test('mcp auth survives Codex to OpenCode failover without disclosing OAuth credentials', async t => {
