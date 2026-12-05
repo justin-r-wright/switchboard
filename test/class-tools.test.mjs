@@ -155,11 +155,12 @@ function isolated(t, routes = [['claude', 'mcp-snapshot']]) {
     ['--import', resolve('test/go-usage-stub.mjs'), resolve(entry), ...args],
     { cwd, env: { ...childEnv, ...extraEnv }, timeout: 20_000 });
   const cli = (...args) => execFileSync(process.execPath, [resolve('dist/cli.js'), ...args], { cwd, env: childEnv, encoding: 'utf8', timeout: 10000 });
-  async function shim({ name = 'coding', hostTools, path = childEnv.PATH } = {}) {
+  async function shim({ name = 'coding', hostTools, inline = false, path = childEnv.PATH } = {}) {
     const extra = [];
     if (hostTools) {
-      atomicJson(settings, { mcpServers: hostTools });
-      extra.push('--strict-mcp-config', '--mcp-config', settings);
+      const source = typeof hostTools === 'string' ? hostTools : JSON.stringify({ mcpServers: hostTools });
+      if (!inline) writeFileSync(settings, source, { mode: 0o600 });
+      extra.push('--strict-mcp-config', '--mcp-config', inline ? source : settings);
     }
     const proc = child('dist/shim/claude.js',
       ['-p', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json', '--model', name, ...extra],
@@ -236,8 +237,10 @@ for (const major of [1, 2]) {
     setTools(f.draft, [http('search'), stdio('docs', { args: [cdRecords] })]);
     saveConfig(f.draft);
     assert.deepEqual(loadConfig(), JSON.parse(JSON.stringify(f.draft)));
-    const original = { command: 'host-fixture', args: ['--keep'], env: { HOST_NOTE: 'opaque value' }, privateField: { order: [2, 1] } };
-    const raw = { local: original, legacy: { type: 'sse', url: 'https://host.example.test/events' } };
+    const local = String.raw`"loc\u0061l" : { "command" : "host-fixture", "args" : [ "\u0061" ],
+      "env" : { "HOST_NOTE" : "opaque value" }, "privateField" : { "order" : [2, 1], "text" : "},\"{" } }`;
+    const legacy = `"legacy" : { "type" : "sse", "url" : "https://host.example.test/events" }`;
+    const raw = `{ "mcpServers" : { ${local}, ${legacy} } }`;
     const run = await f.shim({ hostTools: raw, path: [untrusted, trusted, process.env.PATH].join(':') });
     assert.equal(run.code, 0, run.stderr + '\n' + run.stdout);
     assert.deepEqual(run.log.attempts.map(({ provider, outcome }) => [provider, outcome]),
@@ -245,20 +248,21 @@ for (const major of [1, 2]) {
     const codex = jsonFile(join(f.cwd, 'codex-host-mcp.json'));
     const goRecords = jsonLines(join(f.cwd, 'go-mcp.jsonl'));
     const goMcp = major === 1 ? goRecords[0].mcp : Object.fromEntries(goRecords.map(row => [row.name, row.config]));
-    const claude = jsonFile(join(f.cwd, 'claude-mcp-snapshot.json')).mcpServers;
+    const claudeSnapshot = readFileSync(join(f.cwd, 'claude-mcp-snapshot.json'));
+    const claude = JSON.parse(claudeSnapshot).mcpServers;
     for (const config of [codex, goMcp, claude]) {
       assert.deepEqual(Object.keys(config).filter(name => name !== 'legacy'), ['local', 'search', 'docs']);
       assert.equal(config.search.url, f.draft.toolServers[0].url);
     }
-    assert.equal(JSON.stringify(claude.local), JSON.stringify(original));
-    assert.deepEqual(claude.legacy, raw.legacy);
+    assert.ok(claudeSnapshot.includes(Buffer.from(local)), 'Claude rewrote the local host entry bytes');
+    assert.ok(claudeSnapshot.includes(Buffer.from(legacy)), 'Claude rewrote the skipped host entry bytes');
     const dir = realpathSync(defaultToolCwd());
     assert.equal(statSync(dir).mode & 0o777, 0o700);
     assert.deepEqual(readFileSync(cdRecords, 'utf8').trim().split('\n'), [dir, dir, dir]);
     assert.equal(existsSync(marker), false);
     assert.deepEqual(run.log.tools, { host: ['local', 'legacy'], class: ['search', 'docs'] });
     for (const artifact of [JSON.stringify(run.log), JSON.stringify(run.timeline), run.stderr, f.cli('doctor', '--json')]) {
-      for (const secret of [f.draft.toolServers[0].url, cdRecords, dir, 'fixture-tool', original.env.HOST_NOTE]) {
+      for (const secret of [f.draft.toolServers[0].url, cdRecords, dir, 'fixture-tool', 'opaque value']) {
         assert.equal(artifact.includes(secret), false, 'tool details in diagnostics');
       }
     }
@@ -293,11 +297,17 @@ test('class tools preserve raw skipped Claude entries and replace a signed-in sa
   const [search] = f.draft.toolServers;
   await recordMcpServers([{ ...search, headers: {} }], 'multica');
   await updateAuthEntry(search.url, entry => { entry.status = 'signed-in'; });
-  const raw = { search: { type: 'http', url: search.url + '/', headers: { Authorization: 'Bearer fixture' } } };
-  const replaced = await f.shim({ hostTools: raw });
+  const hostSearch = `"search" : { "type" : "http", "url" : ${JSON.stringify(search.url + '/')},
+    "headers" : { "Authorization" : "Bearer fixture" } }`;
+  const neighbor = String.raw`"neighbor" : { "command" : "host-fixture", "args" : [ "\u0061" ] }`;
+  const raw = `{ "mcpServers" : { ${hostSearch}, ${neighbor} } }`;
+  const replaced = await f.shim({ hostTools: raw, inline: true });
   assert.equal(replaced.code, 0, replaced.stderr);
   assert.deepEqual(replaced.log.tools.replaced, ['search']);
-  const providerConfig = jsonFile(join(f.cwd, 'claude-mcp-snapshot.json')).mcpServers;
+  const snapshot = readFileSync(join(f.cwd, 'claude-mcp-snapshot.json'));
+  const providerConfig = JSON.parse(snapshot).mcpServers;
+  assert.ok(snapshot.includes(Buffer.from(neighbor)), 'Claude rewrote the neighboring host entry bytes');
+  assert.ok(!snapshot.includes(Buffer.from('Bearer fixture')), 'Claude copied the replaced host credentials');
   assert.equal(providerConfig.search.env.SWITCHBOARD_MCP_URL, search.url);
   assert.equal(providerConfig.search.env.SWITCHBOARD_MCP_HEADERS, undefined);
 });
