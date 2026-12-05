@@ -8,6 +8,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { isDeepStrictEqual } from 'node:util';
 import { privateContextRoot } from '../context.js';
 import { childPath, resolveExecutable } from '../executables.js';
+import { applyClaudeMcpSignIns } from '../mcp-auth.js';
 import { stdioCommand, type McpConfig, type McpServer } from '../mcp.js';
 import { redact } from '../redact.js';
 import type { Account, ClaudeRefusalKind, ClaudeSettingsRefusal, Job } from '../types.js';
@@ -605,7 +606,7 @@ export function claudeLaunchPolicy(account: Account, job?: Job) {
         { mode: 0o600, flag: 'wx' },
       );
       const mcpPath = join(dir, 'mcp-config.json');
-      writeFileSync(mcpPath, JSON.stringify(mcpConfig ?? { mcpServers: {} }), {
+      writeFileSync(mcpPath, JSON.stringify(mcpConfig ? applyClaudeMcpSignIns(mcpConfig) : { mcpServers: {} }), {
         mode: 0o600, flag: 'wx',
       });
       verify(workdir);

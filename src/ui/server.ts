@@ -15,6 +15,7 @@ import { readClaudePreflights } from '../state.js';
 import { hasProviderLog, readProviderLog, readTimeline, runIdPattern } from '../timeline.js';
 import type { UsageFailure } from '../types.js';
 import { defaultUiPort, loopback, newSecret, uiAccess, uiSecret } from './access.js';
+import { uiMcpAuth, type McpAuthOptions } from './mcp-auth.js';
 import { copySignIn, reuseOffer, signInInstructions } from './sign-in.js';
 
 export { defaultUiPort };
@@ -90,16 +91,16 @@ function rejectLarge(request: IncomingMessage, response: ServerResponse, message
   request.resume();
 }
 
-async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
+async function body(request: IncomingMessage, limit = maxBody): Promise<Record<string, unknown>> {
   if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
     throw new HttpError(415, 'Expected JSON');
   }
-  if (Number(request.headers['content-length']) > maxBody) throw new HttpError(413, 'Draft is too large');
+  if (Number(request.headers['content-length']) > limit) throw new HttpError(413, 'Draft is too large');
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > maxBody) throw new HttpError(413, 'Draft is too large');
+    if (size > limit) throw new HttpError(413, 'Draft is too large');
     chunks.push(chunk);
   }
   try {
@@ -168,7 +169,10 @@ function isGroupConfigError(field: string, config: unknown): boolean {
   return Object.hasOwn(route, 'group') || (route === entry && !Object.hasOwn(route, 'account'));
 }
 
-export function createUiServer({ latest, secret = newSecret() }: { latest?: LatestLookup; secret?: string } = {}) {
+export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
+  latest?: LatestLookup; secret?: string; mcpAuth?: McpAuthOptions;
+} = {}) {
+  const oauth = uiMcpAuth(mcpAuth);
   const page = readFileSync(new URL('../../src/ui/index.html', import.meta.url), 'utf8');
   const hash = (tag: string) => `'sha256-${digest(page.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))![1], 'base64')}'`;
   const csp = "default-src 'none'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -320,6 +324,7 @@ export function createUiServer({ latest, secret = newSecret() }: { latest?: Late
     }
     const url = new URL(request.url ?? '/', `http://${host}`);
     const endpoint = `${request.method} ${url.pathname}`;
+    if (endpoint === 'GET /oauth/callback') return oauth.callback(url.searchParams, response);
     const authorization = request.headers.authorization;
     if (endpoint === 'GET /connect') {
       response.setHeader('Content-Security-Policy', connectCsp);
@@ -353,6 +358,15 @@ export function createUiServer({ latest, secret = newSecret() }: { latest?: Late
     if (!authenticated || !access.hasBrowserProof(request.headers['switchboard-browser-proof'])) return unauthorized();
 
     switch (endpoint) {
+      case 'GET /api/mcp-auth':
+        return json(response, 200, await oauth.list());
+      case 'POST /api/mcp-auth/sign-in':
+      case 'POST /api/mcp-auth/sign-out': {
+        const { resource } = await body(request, 8192);
+        const result = endpoint.endsWith('/sign-in') ? await oauth.start(resource, port) : await oauth.end(resource);
+        if (result.status === 429) response.setHeader('Retry-After', '2');
+        return json(response, result.status, result.body);
+      }
       case 'GET /api/config':
         return json(response, 200, configSnapshot());
       case 'PUT /api/config': {
@@ -467,7 +481,7 @@ export function createUiServer({ latest, secret = newSecret() }: { latest?: Late
         const checked = report
           ? { ...report.result, accounts: report.result.accounts.filter(result =>
             accounts.some(account => account.id === result.id && report?.connections.has(connection(account)))) }
-          : { configPath: configPath(), configured: false, accounts: [], warnings: [], hostBuildWarnings: [], hostTools: [] };
+          : { configPath: configPath(), configured: false, accounts: [], warnings: [], hostBuildWarnings: [], hostTools: [], mcpSignIns: [] };
         const detection = includeCapabilities
           ? new Map(accounts.map(account => [account, detectCapabilities(account)])) : undefined;
         const routes = selected ? routeStatus(selected, checked, accounts, detection, groups) : [];

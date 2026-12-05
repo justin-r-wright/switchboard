@@ -34,6 +34,10 @@ The next run reads the current file. `templates/` contains nine examples with pl
 
 A class can set `requiredHostTools` to a list of host MCP server names, such as `["posthog", "linear-app"]`, or `["*"]` to require every forwarded server. The list is empty by default and applies to Codex and OpenCode Go routes. If a required server fails to start, the attempt ends before processing the prompt. Switchboard records the server name and follows the class's fallback settings. The requirement is checked for servers forwarded to the provider.
 
+When a Switchboard MCP sign-in needs renewal, attempts skip that server. If the
+class lists the server in `requiredHostTools`, or uses `["*"]` to require every
+host server, the run stops before its first attempt until you sign in again.
+
 ## Accounts and billing
 
 | Provider | Account `home` | Eligibility |

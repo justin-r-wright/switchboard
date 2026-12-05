@@ -236,3 +236,29 @@ Summary of all 16 surveyed hosts across the three Switchboard entry points (sour
 | **Aider** | OpenAI-compatible / LiteLLM HTTP APIs (`OPENAI_API_BASE`, `OPENAI_API_KEY`, `--model openai/<name>`) | **None** | Not supported without an OpenAI-compatible HTTP endpoint. | `not supported` | [Aider OpenAI-compatible APIs](https://aider.chat/docs/llms/openai-compat.html) |
 | **Goose** | HTTP LLM providers, ACP *server* (`goose acp`), 4 configurable CLI providers (`CLAUDE_CODE_COMMAND`, `CURSOR_AGENT_COMMAND`, `CODEX_COMMAND`, `GEMINI_CLI_COMMAND`), and 5 fixed-binary ACP adapters (`claude-acp`, `codex-acp`, `amp-acp`, `pi-acp`, `copilot-acp`) | **None** | Not supported: CLI providers expect persistent/provider-specific protocols and `--system-prompt-file` / control `initialize`; fixed ACP adapters hard-code binary names and flags. | `not supported` | [Goose CLI Providers](https://goose-docs.ai/docs/guides/cli-providers/), [Goose ACP Providers](https://goose-docs.ai/docs/guides/acp-providers/), [`claude_code.rs` (`8256b9a`)](https://github.com/aaif-goose/goose/blob/8256b9ac9ffae7d19ef1db1f57e37f84c44915bd/crates/goose/src/providers/claude_code.rs#L255-L258), [`copilot_acp.rs` (`8256b9a`)](https://github.com/aaif-goose/goose/blob/8256b9ac9ffae7d19ef1db1f57e37f84c44915bd/crates/goose/src/providers/copilot_acp.rs#L58-L79) |
 | **Conductor** | Four built-in harnesses (Claude Code, Codex, Cursor, OpenCode); `claude_code_executable_path` replaces Claude globally for every session | **None** | Not supported cleanly: no custom ACP client and no documented CLI subset matching `switchboard-claude`. | `not supported` | [Conductor Harnesses](https://www.conductor.build/docs/reference/harnesses), [Claude Code Harness](https://www.conductor.build/docs/reference/harnesses/claude-code), [Managed Settings](https://www.conductor.build/docs/reference/settings/managed#supported-keys) |
+
+
+## Signing in to MCP servers
+
+Switchboard can share an OAuth sign-in across Claude, Codex and OpenCode Go on
+macOS, including after failover. A server qualifies when its URL uses HTTPS or
+loopback HTTP and has no query, fragment, user information or Authorization
+header. Its protected-resource metadata must name the exact canonical server
+URL. The authorization server must support dynamic client registration and
+PKCE with S256. Servers already signed in through OpenBot keep using OpenBot's
+own sign-in.
+
+The macOS Keychain holds one encryption key per server. Switchboard encrypts
+the tokens on disk with that key, so copying the state directory alone gives
+you no usable credentials. Any process running as your user can read the key,
+just as it can read Claude Code's and Codex's stored credentials.
+
+**Sign in again** means Switchboard needs renewed access. Runs skip that server
+until you sign in again in Connect apps, unless the class requires it. Signing
+out removes the key and encrypted tokens and asks the server to revoke the
+tokens when it supports revocation. An already issued access token can keep
+working on the server until it expires if revocation fails or is unavailable.
+
+Switchboard refuses OAuth connections when a TLS, resolver or proxy override is
+set. Settings identifies the variable. Unset it in the environment that
+launches Switchboard and restart Settings before trying again.

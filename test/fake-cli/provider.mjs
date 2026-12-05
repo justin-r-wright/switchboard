@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -31,6 +32,18 @@ function checkReadContext(input) {
   const output = 'fixture private read result\nAuthorization: [redacted]\nPASSWORD=[redacted]\nend of fixture';
   if (!/(?:^|\n)original fixture request\n{2,3}\[Switchboard handoff\]/.test(input) || data[0]?.action !== action ||
       data[0]?.output !== output || existsSync('started')) process.exit(2);
+}
+function callOAuthMcp({ command, args, env }, text) {
+  const worker = fileURLToPath(new URL('../fixtures/oauth-proxy-worker.mjs', import.meta.url));
+  const input = [
+    { method: 'initialize', id: 1, params: { protocolVersion: '2025-11-25', capabilities: {} } },
+    { method: 'notifications/initialized' },
+    { method: 'tools/call', id: 2, params: { name: 'echo', arguments: { text } } },
+  ].map(message => JSON.stringify({ jsonrpc: '2.0', ...message })).join('\n') + '\n';
+  const child = spawnSync(command, [worker, ...args], { env, input, encoding: 'utf8', timeout: 5000 });
+  if (child.status !== 0 || child.stderr) return false;
+  const replies = child.stdout.trim().split('\n').map(JSON.parse);
+  return replies.find(reply => reply.id === 2)?.result?.content?.[0]?.text === text;
 }
 const versionHome = provider === 'opencode' ? dirname(account) : account;
 const versionFile = (name, fallback) => {
@@ -709,7 +722,12 @@ if (provider === 'claude') {
             type: 'commandExecution', id: 'rg-search', command: `/bin/zsh -lc '  rg "--pre-glob=*.txt" pattern .'`,
           } });
         }
-        if (mode === 'mcp-host-start') {
+        if (mode === 'mcp-host-oauth-cap') {
+          if (!callOAuthMcp(Object.values(hostMcp)[0], 'codex fixture')) process.exit(92);
+          const error = { codexErrorInfo: 'usageLimitExceeded' };
+          notify('error', { error, willRetry: false });
+          notify('turn/completed', { turn: { id: 't1', status: 'failed', error } });
+        } else if (mode === 'mcp-host-start') {
           const { local, sentry } = hostMcp;
           const localResult = spawnSync(local.command, local.args, { env: { ...process.env, ...local.env }, encoding: 'utf8', timeout: 3000 });
           if (localResult.status !== 0 || localResult.stdout.trim() !== 'stdio started') process.exit(92);
@@ -1004,6 +1022,14 @@ if (provider === 'claude') {
         if (parsed.model.providerID !== 'opencode-go') {
           res.writeHead(400).end();
           return;
+        }
+        if (mode === 'go-mcp-oauth') {
+          const tool = Object.values(goConfig.mcp)[0];
+          const [command, ...args] = tool.command;
+          if (!callOAuthMcp({ command, args, env: tool.environment }, 'opencode fixture')) {
+            res.writeHead(500).end();
+            return;
+          }
         }
         const reply = mode === 'inspect-context' ? inspectContext(parsed.parts?.[0]?.text ?? '') : 'ok';
         if (mode === 'inspect-context') writeFileSync(`${process.env.XDG_STATE_HOME}/inspect.json`, reply);

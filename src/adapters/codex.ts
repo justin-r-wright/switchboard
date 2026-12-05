@@ -420,7 +420,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
       const done = new Promise<Failure | undefined>(resolve => { finished = resolve; });
       let errorEvent: Failure | undefined;
       const prompt = prependContextPointer(job.prompt, pointer);
-      const redactValue = mcpRedactor(job.mcpServers);
+      const redactValue = mcpRedactor(job.originalMcpServers ?? job.mcpServers);
       const turnFailure = (error?: Fields) => codexFailure(error, {
         observedCause: server.observedCause(),
         redactMessage(message) {

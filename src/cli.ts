@@ -95,6 +95,9 @@ async function main(args: string[]) {
         const action = required ? ' Required by the class on Codex routes.' : '';
         console.log(`Host tool ${name}${host ? ` (${host})` : ''}: unavailable (${cause}), last failed ${lastFailed} in run ${run}. Reconnect it in the host app, then start a new turn.${action}`);
       }
+      for (const { resource, status } of result.mcpSignIns) {
+        if (status === 'sign-in-again') console.log(`MCP server ${resource} needs you to sign in again in Switchboard → Connect apps.`);
+      }
       for (const account of result.accounts) {
         const status = account.blocked ? 'blocked' : account.usable ? 'ready' : account.reason ?? 'unavailable';
         console.log(`${account.id} (${account.provider}): ${status}; subscription: ${account.subscription ?? 'unknown'}; overage guard: ${account.overageGuard}`);
