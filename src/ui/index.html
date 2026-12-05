@@ -883,6 +883,147 @@ details.undo[open] summary{margin-bottom:var(--s3)}
   .hfields .fnote{grid-column:1/-1;margin-top:0}
   details.undo summary{line-height:44px}
 }
+
+/* ---------- MCP sign-ins ---------- */
+.si-head .si-title{display:flex;align-items:center;gap:var(--s2)}
+.si-status{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);margin-top:var(--s2)}
+.si-status .src{font-size:var(--fs-1);color:var(--muted)}
+.mcp-probe{display:inline-flex;align-items:center;gap:6px;font-size:var(--fs-1);color:var(--muted)}
+.mcp-probe .bar{width:48px;height:3px}
+.si-body{display:grid;gap:var(--s3)}
+
+.srvs{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:var(--r1);background:var(--surface)}
+.srv{display:grid;grid-template-columns:22px minmax(0,1fr) auto;grid-template-areas:"mk title act" ". meta act" ". x x";column-gap:var(--s2);row-gap:2px;padding:var(--s3)}
+.srv+.srv{border-top:1px solid var(--line)}
+.srv>.mk{grid-area:mk;justify-self:center;margin-top:4px}
+.srv .t{grid-area:title;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);min-height:22px;min-width:0}
+.srv .t b{min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.srv.unsupported .t b{color:var(--muted)}
+.srv .meta{grid-area:meta;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);font-size:var(--fs-1);color:var(--muted);min-width:0}
+.srv .mcp-issuer{min-width:0;overflow-wrap:anywhere}
+.srv .act{grid-area:act;align-self:center;display:flex;gap:var(--s2)}
+.srv .x{grid-area:x;min-width:0;margin-top:var(--s2)}
+.mcp-status{font-weight:500}
+.mcp-status.ok{color:var(--ok)} .mcp-status.warn{color:var(--warn)} .mcp-status.acc{color:var(--accent)} .mcp-status.risk{color:var(--risk)}
+.mcp-dot{color:var(--muted)}
+.srv:hover{background:var(--surface-2)}
+.srv.open{background:color-mix(in srgb,var(--accent) 4%,var(--surface));box-shadow:inset 3px 0 0 var(--accent)}
+.mk.mcp-ring{background:transparent;box-shadow:inset 0 0 0 1.5px var(--warn)}
+.srv .meta .scopes{display:inline-flex;flex-wrap:wrap;gap:var(--s1);margin-top:0}
+.scope{display:inline-flex;align-items:center;min-width:0;min-height:20px;max-width:100%;padding:0 6px;border-radius:var(--r1);font:500 var(--fs-1) var(--font-mono);background:var(--accent-soft);color:var(--accent)}
+
+/* signed-in "Used by" one-line strip: apps split by ·, class/set chips grouped after Classes */
+.uses{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) 6px;font-size:var(--fs-1)}
+.uses .plug{position:relative;width:26px;height:10px;flex:none}
+.uses .plug::before{content:"";position:absolute;left:0;right:8px;top:3.5px;height:3px;background:var(--accent);border-radius:2px}
+.uses .plug::after{content:"";position:absolute;right:0;top:0;width:10px;height:10px;box-sizing:border-box;border-radius:50%;border:2px solid var(--accent);background:var(--surface)}
+.uses .app{font-weight:600;color:var(--fg)}
+.uses .grp{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--s1)}
+.mcp-set-label{font-family:var(--font-sans);font-size:var(--fs-1);font-weight:500;color:var(--muted)}
+
+/* The reach diagram follows its container so the full URLs fit alongside the navigation. */
+.reach{container:reach/inline-size;display:grid;gap:var(--s4);min-width:0;padding:var(--s4);border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));border-radius:var(--r2);background:var(--surface);box-shadow:var(--shadow-1);animation:mcp-open calc(var(--dur) * 1.5) var(--ease)}
+@keyframes mcp-open{from{opacity:0;transform:translateY(-4px)}}
+.reach h3{font-size:var(--fs-3)}
+.reach h3 .url{font-family:var(--font-mono);font-weight:600}
+/* Keep each URL piece together unless it is wider than the available line. */
+.url{overflow-wrap:normal;word-break:normal}
+.url .url-piece{display:inline-block;max-width:100%;overflow-wrap:anywhere}
+.patch{--rail:12px;margin:0;display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"iss" "srv" "used"}
+.patch dd{margin:0}
+.node{position:relative;min-width:0}
+.node.iss{grid-area:iss} .node.srvn{grid-area:srv} .node.used{grid-area:used}
+.node>dt{font-size:var(--fs-1);font-weight:500;color:var(--muted);padding-bottom:var(--s1)}
+.box{width:fit-content;max-width:100%;padding:8px 10px;border-radius:var(--r1);background:var(--surface-2)}
+.box>.url{display:block;font:400 var(--fs-2)/20px var(--font-mono)}
+.node.srvn .box{position:relative;background:var(--accent-soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent)}
+.scopes{display:flex;flex-wrap:wrap;gap:var(--s1);align-items:center;margin-top:var(--s2)}
+.scopes .k{font-size:var(--fs-1);font-weight:500;color:var(--muted);margin-right:var(--s1)}
+.node.srvn .scope{background:var(--surface)}
+/* Rail (stacked): one 3px line at x = --rail runs box edge -> box edge.
+   Labels sit beside it (padding-left 28px), never across it. Jack where it plugs into the server box. */
+.node.srvn>dt,.node.used>dt{position:relative;padding:var(--s3) 0 var(--s1) 28px}
+.node.srvn>dt::before,.node.used>dt::before{content:"";position:absolute;left:var(--rail);top:0;bottom:0;width:3px;background:var(--accent);animation:drawv calc(var(--dur) * 2) var(--ease) both}
+.node.srvn>dt::after{content:"";position:absolute;z-index:1;left:calc(var(--rail) - 3.5px);bottom:-5px;width:10px;height:10px;box-sizing:border-box;border-radius:50%;border:2px solid var(--accent);background:var(--surface)}
+@keyframes drawv{from{clip-path:inset(0 0 100% 0)}}
+@keyframes drawh{from{clip-path:inset(0 100% 0 0)}}
+/* Row form: issuer -> server on one line, the bus drops from the server box. */
+@container reach (min-width:760px){
+  .patch{grid-template-columns:fit-content(calc(50% - 18px)) minmax(0,1fr);column-gap:36px;grid-template-areas:"iss srv" "iss used"}
+  .node.iss{align-self:start}
+  .node.srvn>dt{padding:0 0 var(--s1)}
+  .node.srvn>dt::before,.node.srvn>dt::after{display:none}
+  .node.srvn .box::before{content:"";position:absolute;right:100%;top:16.5px;width:36px;height:3px;background:var(--accent);animation:drawh calc(var(--dur) * 2) var(--ease) both}
+  .node.srvn .box::after{content:"";position:absolute;left:-5px;top:13px;width:10px;height:10px;box-sizing:border-box;border-radius:50%;border:2px solid var(--accent);background:var(--surface)}
+}
+/* Bus: continues the rail at the same x. Each item draws its own spine segment;
+   the last stops at its stub however far its chips wrap. */
+.bus{list-style:none;margin:0;padding:0}
+.bus>li{position:relative;display:flex;align-items:flex-start;gap:6px;min-height:32px;padding:5px 0 5px calc(var(--rail) + 30px);background:linear-gradient(var(--accent),var(--accent)) no-repeat var(--rail) 0/3px 100%}
+.bus>li:last-child{background-size:3px 17.5px}
+.bus>li::before{content:"";position:absolute;left:var(--rail);top:14.5px;width:18px;height:3px;background:var(--accent)}
+.bus>li::after{content:"";position:absolute;left:calc(var(--rail) + 16px);top:11px;width:10px;height:10px;box-sizing:border-box;border-radius:50%;border:2px solid var(--accent);background:var(--surface)}
+.bus .app{flex:none;font-weight:600;font-size:var(--fs-2);line-height:22px;margin-right:2px}
+.bus .items{display:flex;flex-wrap:wrap;gap:var(--s1);min-width:0;flex:1 1 0}
+.bus .items .chip{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.reach-effect{margin:0;font-size:var(--fs-2);text-wrap:pretty}
+.reach-effect.warn{color:var(--warn)}
+.reach .acts{display:flex;justify-content:flex-end;gap:var(--s2);flex-wrap:wrap}
+
+/* Signing in… */
+.mcp-wait{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s2) var(--s3);align-items:center;padding:var(--s2) var(--s3);border-radius:var(--r1);background:var(--accent-soft)}
+.mcp-wait .txt{font-size:var(--fs-2);display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--s1) var(--s3)}
+.mcp-wait .txt .num{color:var(--accent);font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.mcp-wait .bar{grid-column:1;margin-top:2px}
+.mcp-wait .acts{grid-column:2;grid-row:1/3;display:flex;gap:var(--s1)}
+.mcp-wait .btn.ghost{color:var(--accent)}
+.mk.acc.spin{animation:mcp-pulse 1.2s var(--ease) infinite}
+@keyframes mcp-pulse{50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 25%,transparent)}}
+@media (prefers-reduced-motion:reduce){.mk.acc.spin,.reach,.node>dt::before,.node .box::before{animation:none}}
+
+.mcp-note{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s2);align-items:start;padding:var(--s2) var(--s3);border-radius:var(--r1);font-size:var(--fs-2)}
+.mcp-note.warn{background:color-mix(in srgb,var(--warn) 12%,var(--surface));color:var(--warn)}
+.mcp-note.risk{background:color-mix(in srgb,var(--risk) 10%,var(--surface));color:var(--risk)}
+.mcp-note code{color:var(--fg);background:var(--surface);padding:0 4px;border-radius:4px}
+
+
+.sign-ins-entry svg,.sign-ins-empty svg{width:14px;height:14px;flex:none;color:var(--muted)}
+.sign-ins-divider{height:1px;background:var(--line);margin:var(--s2) var(--s3)}
+.sign-ins-entry .skeleton{width:85px;margin:0}
+.sign-ins-empty{display:grid;justify-items:center;gap:var(--s2)}
+.sign-ins-empty .jack{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:var(--surface-2)}
+.mcp-detail .help{color:var(--muted)}
+.mcp-detail .skeleton{margin:0}
+.mcp-detail .srv .act:empty{display:none}
+.mcp-detail button.chip{border:0;font:inherit;cursor:pointer}
+.mcp-detail .uses .grp{min-width:0}
+.mcp-detail .mcp-more{flex-basis:100%;overflow-wrap:anywhere}
+.mcp-detail .mcp-note:not(.warn,.risk){background:var(--surface-2);color:var(--fg)}
+.reach .btn.danger{background:var(--risk);border-color:var(--risk);color:var(--surface)}
+.reach .btn.danger:hover{filter:brightness(1.08)}
+.mcp-wait .bar{height:4px;align-self:start}
+.mcp-wait .bar::-webkit-progress-value{background:var(--accent)}
+.mcp-wait .bar::-moz-progress-bar{background:var(--accent)}
+@media (max-width:640px){
+  .mcp-detail :is(.btn,.back){min-height:44px;height:auto}
+  .mcp-detail button.chip{position:relative}
+  .mcp-detail button.chip::before{content:"";display:block;position:absolute;inset:50% auto auto 50%;width:100%;min-width:44px;height:44px;background:transparent;transform:translate(-50%,-50%)}
+  .mcp-detail .ib{width:44px;height:44px}
+  .mcp-detail .help{position:relative}
+  .mcp-detail .help::before{content:"";position:absolute;inset:-15px}
+  .htool .mcp-sign-in-link{min-height:44px;display:inline-flex;align-items:center}
+  .srv{grid-template-columns:22px minmax(0,1fr);grid-template-areas:"mk title" ". meta" ". x" ". act"}
+  .srv.open{grid-template-areas:"mk title" ". meta" "x x"}
+  .srv .act{margin-top:var(--s2)}
+  .srv .meta :is(.scopes,.mcp-issuer){flex-basis:100%}
+  .srv .meta :is(.mcp-dot.pre,.mcp-dot.iss){display:none}
+  .reach{padding:var(--s3)}
+  .reach .acts{flex-wrap:nowrap}
+  .reach .acts .btn{justify-content:center;text-align:center}
+  .mcp-wait{grid-template-columns:minmax(0,1fr)}
+  .mcp-wait .acts{grid-column:1;grid-row:auto;flex-wrap:wrap}
+  .mcp-wait .acts .btn{flex:1;justify-content:center}
+}
 </style>
 </head>
 <body>
@@ -907,7 +1048,7 @@ details.undo[open] summary{margin-bottom:var(--s3)}
       </div>
     </div>
   </div>
-  <span class="chip ok hide-s" title="Listening on 127.0.0.1 only. This session works until switchboard ui stops.">Local only</span>
+  <span class="chip ok hide-s" title="Listening on 127.0.0.1 only.">Local only</span>
 </header>
 <nav class="tabs" role="tablist" aria-label="Settings">
   <button class="tab" role="tab" id="tab-classes" aria-controls="panel" aria-selected="true" data-tab="classes">Classes <span class="count" id="class-count"></span></button>
@@ -983,7 +1124,7 @@ let discovery;
 let statusGeneration = 0, statuses = [], groupRouteStatuses = new Map();
 let errors = new Map(), triedSave = false, saveError, saving = false;
 let configProblem, expired = false, connectionLost = false, loading = false, loadGeneration = 0;
-let toastTimer, toastRemaining, toastDeadline, removedRoute, openMenu, session;
+let toastTimer, toastRemaining, toastDeadline, removedRoute, openMenu;
 let usageView, usageReport, usageError, usagePending;
 let connectView, hostsData, hostsError, hostsLoading = false, hostsGeneration = 0;
 let selectedHost = 'openbot', connectClass, connectMobileList = true;
@@ -1263,6 +1404,7 @@ function showHostBuildWarnings(warnings = []) {
 }
 
 function expire() {
+  signIns.close();
   expired = true;
   clearTimeout(claudeRunCheckTimer);
   clearTimeout(cliPollTimer);
@@ -1275,19 +1417,19 @@ function expire() {
   byId('cli-updates').replaceChildren();
   showHostBuildWarnings();
   if (dialog.open && byId('cli-run-summary')) dialog.close();
-  sessionStorage.removeItem('switchboard-session');
   document.body.classList.add('expired');
   byId('connection').replaceChildren();
   panel.replaceChildren(el('div', { class: 'full' }, el('div', { class: 'stack' },
-    el('h1', {}, 'This link has expired'), el('p', {}, 'Run ', el('code', {}, 'switchboard ui'), ' again and open the new link.'),
+    el('h1', {}, 'Open Switchboard settings'), el('p', {}, 'Run ', el('code', {}, 'switchboard ui'), ' and open the link it prints.'),
     button('Copy command', () => void copy('switchboard ui', 'Command copied.')))));
 }
 
-async function api(endpoint, { method = 'GET', data, token = session } = {}) {
+async function api(endpoint, { method = 'GET', data } = {}) {
+  const proof = localStorage.getItem('switchboard-browser-proof');
   let response;
   try {
     response = await fetch(`/api/${endpoint}`, {
-      method, headers: { Authorization: `Bearer ${token ?? ''}`, ...(data ? { 'Content-Type': 'application/json' } : {}) },
+      method, headers: { 'Switchboard-Browser-Proof': proof ?? '', ...(data ? { 'Content-Type': 'application/json' } : {}) },
       body: data ? JSON.stringify(data) : undefined, cache: 'no-store',
     });
   } catch {
@@ -1408,7 +1550,7 @@ async function checkAccounts(account, manual = Boolean(account)) {
 
 async function readClaudeRunChecks() {
   clearTimeout(claudeRunCheckTimer);
-  if (!session || expired || document.hidden || claudeRunCheckPending ||
+  if (expired || document.hidden || claudeRunCheckPending ||
       !saved?.accounts.some(account => account.provider === 'claude')) return;
   claudeRunCheckPending = true;
   let delay = 5000;
@@ -1492,13 +1634,13 @@ async function readHistory() {
 }
 
 async function retry() {
-  if (!session) return connect();
   if (!draft) return connect();
   if (!isDirty()) await readConfig();
   if (draft) {
     render();
     await Promise.all([checkAccounts(), readHistory(), readCliVersions(),
       connectView ? loadHosts() : undefined,
+      connectView ? signIns.load() : undefined,
       pane === 'analytics' && !usageView && !analyticsDetail ? loadAnalytics() : undefined]);
   }
 }
@@ -1523,6 +1665,7 @@ function updateTabs() {
 }
 
 function activate(tab, { refreshHistory = true } = {}) {
+  signIns.close();
   usageView = undefined;
   connectView = undefined;
   pane = tab.dataset.tab;
@@ -1770,7 +1913,7 @@ window.addEventListener('beforeunload', event => {
   event.returnValue = '';
 });
 window.addEventListener('focus', () => {
-  if (session && !expired && !isDirty()) void readConfig();
+  if (saved && !expired && !isDirty()) void readConfig();
 });
 document.addEventListener('keydown', event => {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's' && !dialog.open && !expired) {
@@ -5349,6 +5492,7 @@ usagePopRefresh.addEventListener('click', () => {
 function openUsage(account, trigger) {
   if (!draft || expired) return;
   setUsagePop(false);
+  signIns.close();
   connectView = undefined;
   usageView = { account, trigger, scroll: window.scrollY, signIn: new Set() };
   render('usage-heading');
@@ -5549,11 +5693,13 @@ function openConnect(trigger) {
   connectMobileList = true;
   render('connect-heading');
   void loadHosts(false);
+  void signIns.load(true);
 }
 
 function closeConnect() {
   if (!connectView) return;
   const { trigger, scroll } = connectView;
+  signIns.close();
   connectView = undefined;
   render();
   window.scrollTo(0, scroll);
@@ -5574,7 +5720,9 @@ async function loadHosts(manual = false) {
     const classes = result.classes ?? [];
     if (!classes.length) connectClass = undefined;
     else if (!classes.includes(connectClass)) connectClass = classes.includes('coding') ? 'coding' : classes[0];
-    if (!result.hosts.some(host => host.id === selectedHost)) selectedHost = result.hosts[0]?.id ?? 'openbot';
+    if (selectedHost !== 'sign-ins' && !result.hosts.some(host => host.id === selectedHost)) {
+      selectedHost = result.hosts[0]?.id ?? 'openbot';
+    }
     if (manual) announce('App status updated.');
   } catch (error) {
     if (generation !== hostsGeneration || expired) return;
@@ -5759,9 +5907,10 @@ function hostUnavailableTools(host) {
     return { tool, time: Number.isFinite(time) ? time : -Infinity };
   }).sort((a, b) => Number(b.tool.required) - Number(a.tool.required) || b.time - a.time);
   const reconnect = host.id === 'openbot' ? 'OpenBot → Marketplace → Apps' : host.id === 'orca-chat' ? 'Orca' : host.name;
+  const platform = host.id === 'multica' ? 'multica' : 'acp';
   return el('section', { class: 'host-section host-tools', 'aria-labelledby': 'host-tools-title' },
     el('h3', { id: 'host-tools-title' }, 'Unavailable tools', el('span', { class: 'help', 'aria-hidden': 'true',
-      title: `${host.name}'s MCP servers that didn't start in its latest Codex runs. Each one clears after a later run starts it.`,
+      title: `${host.name}'s MCP servers that didn't start in recent runs. Each one clears after a later run starts it.`,
     }, '?')),
     el('div', { class: 'htools' },
       el('ul', { role: 'list' }, rows.map(({ tool, time }) =>
@@ -5772,11 +5921,15 @@ function hostUnavailableTools(host) {
           Number.isFinite(time) && el('time', { datetime: tool.lastFailed, title: `Last failed ${nowLabel(tool.lastFailed, true)}` },
             el('span', { class: 'sr-only' }, 'Last failed '), ageLabel(time)),
           el('span', { class: 'why' }, el('span', { class: 'cause' }, tool.cause), ' · ',
-            tool.required ? el('span', { class: 'stop' }, "Runs stop until it's fixed") : 'Codex continued without it'),
-          runs.some(run => run.run === tool.run) && button('Open run →', () => openHostToolRun(tool.run), {
+            tool.required ? el('span', { class: 'stop' }, 'The route could not start the turn') : 'The route continued without it'),
+          tool.cause === 'sign-in required' ? button('Sign in →', () => signIns.open({ platform, name: tool.name }), {
+            class: 'lnk mcp-sign-in-link', 'aria-label': `Find the sign-in for ${tool.name}`,
+          }) : runs.some(run => run.run === tool.run) && button('Open run →', () => openHostToolRun(tool.run), {
             class: 'lnk', 'aria-label': `Open the run where ${tool.name} failed`,
           })))),
-      el('div', { class: 'fix' }, 'Reconnect in ', el('b', {}, reconnect), ', then start a new turn.')));
+      el('div', { class: 'fix' }, tools.every(tool => tool.cause === 'sign-in required')
+        ? ['Sign in under ', el('b', {}, 'Sign-ins'), ', then start a new turn.']
+        : ['Reconnect in ', el('b', {}, reconnect), ', then start a new turn.'])));
 }
 
 function hostDetail(host, data) {
@@ -5821,8 +5974,560 @@ function hostDetail(host, data) {
       hostSteps(host, host.undo, data, 'undo')));
 }
 
+const signIns = (() => {
+  const limit = 10 * 60_000;
+  const pollDelay = 2_000;
+  const help = 'Servers appear here after an agent run uses them or after you add them to a class.';
+  const full = "The list is full, so new servers your agents use won't show up here. Sign out of one you no longer use.";
+  const unavailable = 'Sign-ins work on macOS only for now.';
+  const stopped = 'Stopped waiting. If you finish in the browser, Refresh to see it.';
+  const detailsMismatch = ["Details don't match", "The server's sign-in details don't match, so Switchboard stopped."];
+  const errors = {
+    no_metadata: ['No sign-in details', "This server doesn't publish sign-in details, so Switchboard can't sign in."],
+    no_pkce: ['No PKCE', 'This server lacks the PKCE safety check Switchboard requires.'],
+    no_registration: ["Can't register apps", "This server doesn't let new apps register."],
+    resource_mismatch: ['URL not confirmed', "This server doesn't confirm this exact URL as its own."],
+    issuer_mismatch: detailsMismatch, iss_mismatch: detailsMismatch, insecure_endpoint: detailsMismatch,
+    registration_failed: ["Couldn't register", 'The server refused to register Switchboard. Try again later.'],
+    access_denied: ['Cancelled', 'The sign-in was cancelled or refused in the browser.'],
+    expired_state: ['Took too long', 'That sign-in took too long. Start again.'],
+    token_exchange_failed: ["Didn't finish", "The server didn't finish the sign-in. Try again."],
+    invalid_token_response: ['Unusable reply', "The server sent a sign-in Switchboard can't use. Try again."],
+    refresh_failed: ['Sign-in expired', 'The server stopped accepting this sign-in. Sign in again.'],
+    insufficient_scope: ['Needs more access', 'The server needs more access. Sign in again to grant it.'],
+    token_file_invalid: ['Sign-in unreadable', "The saved sign-in couldn't be read safely. Sign in again."],
+    network: ["Can't reach server", "Couldn't reach the server. Check your connection and try again."],
+    unsafe_environment: ['Unsafe setup', "Switchboard won't connect while an unsafe network setting is set in its environment. Remove it and restart Switchboard."],
+    keychain_unavailable: ['Keychain locked', "Switchboard couldn't use its Keychain item. Unlock the login keychain and try again."],
+    index_full: ['List full', full],
+    unknown_server: ['Server gone', "Switchboard doesn't know this server anymore. Refresh and try again."],
+    unsupported_platform: ['macOS only', unavailable],
+  };
+  const networkOverrides = new Set([
+    'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_EXTRA_CA_CERTS', 'NODE_OPTIONS', 'NODE_USE_ENV_PROXY',
+    'SSL_CERT_FILE', 'SSL_CERT_DIR', 'OPENSSL_CONF', 'HOSTALIASES', 'LOCALDOMAIN', 'RES_OPTIONS',
+    'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy',
+  ]);
+  const errorCopy = code => Object.hasOwn(errors, code) ? errors[code] : ['Sign-in failed', 'Sign-in failed. Try again.'];
+  const errorMessage = ({ error, variable }) => error === 'unsafe_environment' && networkOverrides.has(variable)
+    ? ["Switchboard won't connect while ", el('code', {}, variable), ' is set in its environment. Remove it and restart Switchboard.']
+    : errorCopy(error)[1];
+
+  const appLabels = { multica: 'Multica', acp: 'OpenBot', cli: 'CLI', switchboard: 'Classes' };
+  const openBotHint = 'OpenBot and other ACP apps, such as Orca chat';
+  const sortOrder = ['sign-in-again', 'needs-sign-in', 'signed-in', 'unsupported'];
+  const notes = new Map();
+  const rowIds = new Map();
+  let view, loadError, request, pollTimer, deadlineTimer, elapsedTimer;
+  let signingIn, signingOut, pendingTarget, inApps = false;
+
+  function rowId(server, suffix = '') {
+    if (!rowIds.has(server.resource)) rowIds.set(server.resource, rowIds.size + 1);
+    return 'mcp-row-' + rowIds.get(server.resource) + suffix;
+  }
+
+  function show(focus) {
+    if (connectView && !expired) render(focus);
+  }
+
+  function isSelected() {
+    return selectedHost === 'sign-ins' && (!connectMobileList || !narrow());
+  }
+
+  const narrow = () => typeof matchMedia === 'function' && matchMedia('(max-width:640px)').matches;
+
+  function clearSignIn() {
+    signingIn = undefined;
+    clearTimeout(deadlineTimer);
+    clearInterval(elapsedTimer);
+  }
+
+  function leave() {
+    if (signingIn?.phase === 'waiting') notes.set(signingIn.server.resource, { message: stopped });
+    clearSignIn();
+    if (!signingOut?.busy) signingOut = undefined;
+    pendingTarget = undefined;
+  }
+
+  function close() {
+    leave();
+    inApps = false;
+    request = undefined;
+    clearTimeout(pollTimer);
+  }
+
+  function schedule() {
+    clearTimeout(pollTimer);
+    if (inApps && (view?.probing || signingIn?.phase === 'waiting')) {
+      pollTimer = setTimeout(() => void load(), pollDelay);
+    }
+  }
+
+  function order(servers, resort) {
+    const result = [...servers].sort((a, b) => sortOrder.indexOf(a.status) - sortOrder.indexOf(b.status) ||
+      a.host.localeCompare(b.host) || a.resource.localeCompare(b.resource));
+    if (resort || !view) return result;
+    const previous = new Map(view.servers.map((server, index) => [server.resource, index]));
+    return result.sort((a, b) => (previous.get(a.resource) ?? Infinity) - (previous.get(b.resource) ?? Infinity));
+  }
+
+  function targetRow({ platform, name }) {
+    const matches = view?.servers.filter(server => server.hosts.includes(platform) && server.names.includes(name)) ?? [];
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+
+  function open(target) {
+    leave();
+    inApps = true;
+    selectedHost = 'sign-ins';
+    connectMobileList = false;
+    pendingTarget = target;
+    const row = target && targetRow(target);
+    if (row) pendingTarget = undefined;
+    show(row ? rowId(row, '-title') : narrow() ? 'mcp-sign-ins-title' : 'host-select-sign-ins');
+    void load(true);
+  }
+
+  function notify(server, text) {
+    toast(text);
+    announce(text);
+    byId(rowId(server))?.classList.add('flash');
+  }
+
+  function note(server, message, tone = '') {
+    notes.set(server.resource, { message, tone });
+  }
+
+  function finishWait(message, tone = 'warn', focus = true) {
+    const { server } = signingIn;
+    clearSignIn();
+    note(server, message, tone);
+    show(focus ? rowId(server, '-note') : undefined);
+    if (tone !== 'risk') announce(message);
+    schedule();
+  }
+
+  function load(resort = false) {
+    inApps = true;
+    clearTimeout(pollTimer);
+    if (request) {
+      request.resort ||= resort;
+      return request.done;
+    }
+    const current = { resort };
+    request = current;
+    current.done = (async () => {
+      if (loadError) {
+        loadError = false;
+        show();
+      }
+      try {
+        const next = await api('mcp-auth');
+        if (request !== current || expired) return;
+        next.servers = order(next.servers, current.resort && !signingIn && !signingOut);
+        const changed = JSON.stringify(view) !== JSON.stringify(next);
+        for (const server of next.servers) {
+          if (server.status === 'signed-in' && notes.get(server.resource)?.message === stopped) notes.delete(server.resource);
+        }
+        view = next;
+        let focus, success;
+        if (signingIn && signingIn.phase !== 'checking') {
+          const { server, phase } = signingIn;
+          const row = next.supported && next.servers.find(item => item.resource === server.resource);
+          if (!row || row.status !== server.status || row.lastError !== server.lastError) {
+            clearSignIn();
+            if (phase === 'waiting' && row?.status === 'signed-in') {
+              success = row;
+              focus = rowId(row, '-title');
+            } else if (row?.lastError) {
+              note(row, errorCopy(row.lastError)[1], 'risk');
+              focus = rowId(row, '-note');
+            } else {
+              focus = row ? rowId(row, '-title') : 'mcp-sign-ins-title';
+            }
+          }
+        }
+        if (pendingTarget && (targetRow(pendingTarget) || !next.probing)) {
+          const row = targetRow(pendingTarget);
+          focus = row ? rowId(row, '-title') : 'mcp-sign-ins-title';
+          pendingTarget = undefined;
+        }
+        if (changed || focus || current.resort) show(signingOut || success ? undefined : focus);
+        if (success) {
+          if (!signingOut) byId(rowId(success, '-title'))?.focus({ preventScroll: true });
+          notify(success, `Signed in to ${success.host}.`);
+        }
+      } catch {
+        if (request !== current || expired) return;
+        if (signingIn?.phase === 'waiting') {
+          view.probing = false;
+          finishWait(errorCopy('network')[1], 'risk');
+        } else {
+          leave();
+          loadError = true;
+          show();
+        }
+      } finally {
+        if (request === current) {
+          request = undefined;
+          if (!loadError) schedule();
+        }
+      }
+    })();
+    return current.done;
+  }
+
+  async function check(server) {
+    if (signInBlocked() || !isSelected()) return;
+    if (signingIn) clearSignIn();
+    signingOut = undefined;
+    const attempt = { server, phase: 'checking' };
+    signingIn = attempt;
+    notes.delete(server.resource);
+    show();
+    try {
+      const { authorizeUrl, resource, issuer, scope } = await api('mcp-auth/sign-in', {
+        method: 'POST', data: { resource: server.resource },
+      });
+      if (signingIn !== attempt || expired) return;
+      const target = new URL(authorizeUrl);
+      if (resource !== server.resource || !issuer || target.username || target.password ||
+          !(target.protocol === 'https:' || target.protocol === 'http:' &&
+            ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname))) {
+        throw { error: 'insecure_endpoint' };
+      }
+      Object.assign(attempt, { phase: 'confirm', authorizeUrl, issuer, scope, expires: Date.now() + limit });
+      deadlineTimer = setTimeout(() => {
+        if (signingIn === attempt) finishWait('No sign-in finished within 10 minutes. Start again.', 'warn');
+      }, limit);
+      show(rowId(server, '-reach'));
+    } catch (error) {
+      if (signingIn !== attempt || expired) return;
+      clearSignIn();
+      note(server, errorMessage(error), 'risk');
+      show();
+    }
+  }
+
+  function signInBlocked() {
+    return signingIn?.phase === 'checking' || signingIn?.phase === 'waiting' || signingOut?.busy;
+  }
+
+  function openBrowser() {
+    if (!signingIn?.authorizeUrl) return;
+    if (Date.now() >= signingIn.expires) {
+      finishWait('No sign-in finished within 10 minutes. Start again.', 'warn');
+      return;
+    }
+    // Keep the URL in this closure for Reopen and only open it from a user's click.
+    window.open(signingIn.authorizeUrl, '_blank', 'noopener,noreferrer');
+  }
+
+  function continueInBrowser() {
+    if (signingIn?.phase !== 'confirm') return;
+    openBrowser();
+    if (!signingIn) return;
+    signingIn.phase = 'waiting';
+    signingIn.started = Date.now();
+    show(rowId(signingIn.server, '-stop'));
+    announce(`Waiting for you to approve sign-in to ${signingIn.server.host} in the browser.`);
+    elapsedTimer = setInterval(updateElapsed, 1000);
+    schedule();
+  }
+
+  function updateElapsed() {
+    if (signingIn?.phase !== 'waiting') return;
+    const seconds = Math.min(limit / 1000, Math.floor((Date.now() - signingIn.started) / 1000));
+    byId(rowId(signingIn.server, '-elapsed'))?.replaceChildren(elapsedText(seconds));
+    byId(rowId(signingIn.server, '-progress'))?.setAttribute('value', seconds);
+  }
+
+  function elapsedText(seconds) {
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} / 10:00`;
+  }
+
+  function closeCard(server) {
+    if (signingOut?.busy) return;
+    if (signingOut) signingOut = undefined;
+    else clearSignIn();
+    show(rowId(server, '-action'));
+  }
+
+  function startSignOut(server) {
+    if (!isSelected() || signingOut?.busy) return;
+    if (signingIn?.phase !== 'waiting') clearSignIn();
+    signingOut = { server };
+    notes.delete(server.resource);
+    show(rowId(server, '-reach'));
+  }
+
+  async function signOut() {
+    const current = signingOut;
+    if (!current || current.busy) return;
+    const { server } = current;
+    current.busy = true;
+    show(rowId(server, '-confirm'));
+    try {
+      const result = await api('mcp-auth/sign-out', { method: 'POST', data: { resource: server.resource } });
+      if (expired) return;
+      // Ignore a list snapshot started before the sign-out completed.
+      request = undefined;
+      const row = view?.servers.find(item => item.resource === server.resource);
+      if (row) Object.assign(row, { status: result.status, scope: undefined, signedInAt: undefined, refreshedAt: undefined, lastError: undefined });
+      if (!result.revoked) note(server,
+        "Signed out. The server didn't confirm it cancelled the old access, so an already-issued token can keep working there until it expires.", 'warn');
+      signingOut = undefined;
+      if (inApps && isSelected()) {
+        show(rowId(server, '-action'));
+        notify(server, `Signed out of ${server.host}.`);
+      }
+      if (inApps) void load();
+    } catch (error) {
+      signingOut = undefined;
+      if (expired) return;
+      note(server, errorMessage(error), 'risk');
+      if (inApps && isSelected()) show(rowId(server, '-action'));
+    }
+  }
+
+  function keyIcon() {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    const path = document.createElementNS(ns, 'path');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    path.setAttribute('d', 'M14 7a5 5 0 1 1-2 8.8L8 20H4v-4l6.2-6.2A5 5 0 0 1 14 7Zm3 4h.01');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '2');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    svg.append(path);
+    return svg;
+  }
+
+  function entry() {
+    const servers = view?.supported ? view.servers : [];
+    const signed = servers.filter(server => server.status === 'signed-in').length;
+    const needs = servers.filter(server => ['needs-sign-in', 'sign-in-again'].includes(server.status) ||
+      server.status === 'signed-in' && server.lastError === 'keychain_unavailable').length;
+    const sub = loadError ? chip("Can't check", 'warn') :
+      !view ? el('span', { class: 'skeleton', 'aria-label': 'Loading sign-ins' }) :
+      !view.supported ? chip('macOS only', 'tag muted') :
+      !servers.length ? chip('None yet', 'tag muted') :
+      signed ? chip(`${signed} signed in`, 'ok') : chip('None signed in', 'tag muted');
+    return [button([
+      el('span', { class: 'n' }, keyIcon(), 'Sign-ins',
+        !loadError && needs > 0 && el('span', { class: 'badge warn', 'aria-hidden': 'true' }, needs),
+        !loadError && needs > 0 && el('span', { class: 'sr-only' }, `, ${needs} need you`)),
+      el('span', { class: 'sub' }, sub),
+    ], () => open(), { id: 'host-select-sign-ins', class: 'cl sign-ins-entry', 'aria-current': String(selectedHost === 'sign-ins') }),
+    el('div', { class: 'sign-ins-divider', 'aria-hidden': 'true' })];
+  }
+
+  function urlText(text) {
+    const cut = text.search(/(?<!\/)\/(?!\/)/);
+    const host = cut < 0 ? text : text.slice(0, cut + 1);
+    const path = cut < 0 ? '' : text.slice(cut + 1);
+    const parts = [...host.split(/(?<=[./])(?!\/)/), ...path.split(/(?<=\/)/)].filter(Boolean);
+    return el('span', { class: 'url' }, parts.map(piece => [el('span', { class: 'url-piece' }, piece), el('wbr')]));
+  }
+
+  function scopes(scope, label) {
+    const tokens = scope?.trim().split(/\s+/).filter(Boolean) ?? [];
+    return el('span', { class: 'scopes' }, label && el('span', { class: 'k' }, 'Access'),
+      tokens.length ? tokens.map(token => el('span', { class: 'scope' }, urlText(token))) :
+        chip('Default access', 'tag muted', "The server didn't list specific access."));
+  }
+
+  function groups(server) {
+    const configured = [
+      ...(server.usedBy?.classes ?? []).map(name => ({ name, set: false })),
+      ...(server.usedBy?.sets ?? []).map(name => ({ name, set: true })),
+    ];
+    return Object.entries(appLabels).filter(([key]) => server.hosts.includes(key) || key === 'switchboard' && configured.length)
+      .map(([key, name]) => ({ name, hint: key === 'acp' ? openBotHint : undefined,
+        items: key === 'switchboard' ? configured : [] }));
+  }
+
+  function useChips(items) {
+    return items.map(({ name, set }) => set
+      ? chip([el('span', { class: 'mcp-set-label' }, 'SET'), ' ', name], 'tag mono', 'Set ' + name)
+      : chip(name, 'tag mono'));
+  }
+
+  function usesStrip(server) {
+    const apps = groups(server);
+    const items = apps.flatMap(group => group.items);
+    const extra = items.slice(3).map(({ name, set }) => set ? 'Set ' + name : name);
+    const overflowLabel = `${extra.length} more: ${extra.join(', ')}`;
+    const moreId = rowId(server, '-more');
+    return el('div', { class: 'uses' }, el('span', { class: 'muted' }, 'Used by'),
+      apps.length ? [
+        el('span', { class: 'plug', 'aria-hidden': 'true' }),
+        apps.map(({ name, hint }, index) => [
+          index > 0 && el('span', { class: 'mcp-dot', 'aria-hidden': 'true' }, '·'),
+          el('span', { class: 'app', title: hint }, name),
+        ]),
+        items.length > 0 && el('span', { class: 'grp' }, useChips(items.slice(0, 3)),
+          extra.length > 0 && button('+' + extra.length, event => {
+            const list = byId(moreId);
+            list.hidden = !list.hidden;
+            event.currentTarget.setAttribute('aria-expanded', String(!list.hidden));
+          }, { class: 'chip tag', title: overflowLabel, 'aria-label': overflowLabel, 'aria-expanded': 'false', 'aria-controls': moreId }),
+          extra.length > 0 && el('span', { id: moreId, class: 'mcp-more', hidden: true }, extra.join(', '))),
+      ] : el('span', { class: 'muted' }, 'Nothing uses it right now'));
+  }
+
+  function reachCard(server, out) {
+    const { issuer, scope } = out ? server : signingIn;
+    const apps = groups(server);
+    const heading = rowId(server, '-reach');
+    const busy = out && signingOut.busy;
+    return el('section', { class: 'reach', role: 'group', 'aria-labelledby': heading, 'aria-busy': busy ? 'true' : undefined,
+      onkeydown: event => {
+        if (event.key !== 'Escape' || busy) return;
+        event.preventDefault();
+        closeCard(server);
+      },
+    },
+    el('h3', { id: heading, tabindex: -1 }, out ? 'Sign out of ' : 'Sign in to ', urlText(server.host), '?'),
+    el('dl', { class: 'patch' },
+      el('div', { class: 'node iss' }, el('dt', {}, 'Signs you in'),
+        el('dd', {}, el('div', { class: 'box' }, urlText(issuer || 'Issuer unavailable')))),
+      el('div', { class: 'node srvn' }, el('dt', {}, 'Server'),
+        el('dd', {}, el('div', { class: 'box' }, urlText(server.resource), scopes(scope, true)))),
+      el('div', { class: 'node used' }, el('dt', {}, 'Used by'),
+        el('dd', {}, el('ul', { class: 'bus', role: 'list' }, apps.length ?
+          apps.map(({ name, hint, items }) => el('li', {}, el('span', { class: 'app', title: hint }, name),
+            el('span', { class: 'items' }, useChips(items)))) : el('li', {}, 'Nothing uses it right now'))))),
+    el('p', { class: `reach-effect${out ? ' warn' : ''}` }, out
+      ? 'Runs of these classes and apps lose this server until you sign in again.'
+      : 'Every class that lists this server, and every app that sends it, can use this sign-in.'),
+    el('div', { class: 'acts' }, button('Cancel', () => closeCard(server), { disabled: busy }),
+      button(out ? busy ? 'Signing out…' : 'Sign out' : 'Continue in browser ↗',
+        out ? () => void signOut() : continueInBrowser, {
+          id: rowId(server, '-confirm'), class: out ? 'btn danger' : 'btn pri', 'aria-disabled': busy ? 'true' : undefined,
+        })));
+  }
+
+  function waitPanel(server) {
+    const seconds = Math.max(0, Math.floor((Date.now() - signingIn.started) / 1000));
+    return el('div', { class: 'mcp-wait' },
+      el('div', { class: 'txt' }, 'Waiting for you to approve in the browser',
+        el('span', { class: 'num', id: rowId(server, '-elapsed') }, elapsedText(seconds))),
+      el('progress', { class: 'bar', id: rowId(server, '-progress'), max: limit / 1000, value: seconds, 'aria-hidden': 'true' }),
+      el('div', { class: 'acts' },
+        button('Reopen sign-in tab', openBrowser, { class: 'btn ghost', id: rowId(server, '-reopen') }),
+        button('Stop waiting', () => finishWait(stopped, ''), { class: 'btn ghost', id: rowId(server, '-stop') })));
+  }
+
+  function rowNote(server, { message, tone }) {
+    return el('div', { class: `mcp-note ${tone}`, role: tone === 'risk' ? 'alert' : undefined,
+      id: rowId(server, '-note'), tabindex: -1 },
+    el('span', {}, message), icon('×', 'Dismiss message', () => {
+      notes.delete(server.resource);
+      show(rowId(server, '-action'));
+    }));
+  }
+
+  function row(server, primary) {
+    const { status, host, names, lastError, resource } = server;
+    const phase = signingIn?.server.resource === resource ? signingIn.phase : undefined;
+    const out = signingOut?.server.resource === resource;
+    const card = out || !signingOut && phase === 'confirm';
+    const [shortError, fullError] = errorCopy(lastError);
+    const signed = status === 'signed-in';
+    const locked = signed && lastError === 'keychain_unavailable';
+    const canSignIn = status === 'needs-sign-in' || status === 'sign-in-again';
+    const waiting = phase === 'waiting';
+    const checking = phase === 'checking';
+    const [mark, glyph, tone, label] = waiting ? ['acc spin', '·', 'acc', 'Signing in…'] :
+      locked ? ['warn', '!', 'warn', shortError] :
+      signed ? ['ok', '✓', 'ok', 'Signed in'] :
+      status === 'sign-in-again' ? ['warn', '!', 'warn', lastError ? shortError : 'Sign-in expired'] :
+      canSignIn ? ['mcp-ring', '', 'warn', 'Not signed in'] : ['unk', '?', 'muted', 'Not supported yet'];
+    const appChips = groups(server).map(({ name, hint }) => chip(name, 'tag muted', hint));
+    const time = Date.parse(server.signedInAt);
+    const issuer = server.issuer && new URL(server.issuer).host;
+    const feedback = notes.get(resource);
+    const errorDetail = status === 'unsupported' ? fullError :
+      status === 'sign-in-again' ? 'Runs continue without it' :
+      lastError && !signed ? el('span', { title: fullError }, 'Last try: ' + shortError) : null;
+    const meta = waiting ? appChips : signed && !locked ? [
+      Number.isFinite(time) && el('time', { datetime: server.signedInAt, title: [
+        'Signed in ' + nowLabel(server.signedInAt, true),
+        server.refreshedAt && 'refreshed ' + nowLabel(server.refreshedAt, true),
+      ].filter(Boolean).join(' · ') }, ageLabel(time)),
+      issuer && issuer !== host && [el('span', { class: 'mcp-dot iss', 'aria-hidden': 'true' }, '·'),
+        el('span', { class: 'mcp-issuer' }, 'by ' + issuer)],
+      el('span', { class: 'mcp-dot pre', 'aria-hidden': 'true' }, '·'), scopes(server.scope),
+    ] : [errorDetail, canSignIn && appChips];
+    const labelIn = status === 'sign-in-again' ? 'Sign in again' : 'Sign in';
+    return el('li', { class: `srv${status === 'unsupported' ? ' unsupported' : ''}${card ? ' open' : ''}`, id: rowId(server),
+      'aria-busy': checking ? 'true' : undefined },
+    marker(mark, glyph), el('div', { class: 't' },
+      el('b', { id: rowId(server, '-title'), title: host, tabindex: 0 }, host),
+      names.map(name => chip(name, 'tag mono'))),
+    el('div', { class: 'meta' }, el('strong', { class: `mcp-status ${tone}`,
+      title: status === 'sign-in-again' && lastError ? fullError : undefined }, label), meta),
+    el('div', { class: 'act' }, !card && !waiting && (signed
+      ? button('Sign out', () => startSignOut(server), { id: rowId(server, '-action') })
+      : canSignIn && button(checking ? 'Checking server…' : labelIn, () => void check(server), {
+        id: rowId(server, '-action'), class: primary ? 'btn pri' : 'btn',
+        'aria-disabled': signInBlocked() ? 'true' : undefined,
+        title: signingIn?.phase === 'waiting' ? `Finish or stop the sign-in for ${signingIn.server.host} first.` : undefined,
+      }))),
+    (card || waiting || signed || feedback) && el('div', { class: 'x' },
+      card ? reachCard(server, out) : waiting ? waitPanel(server) : [
+        signed && usesStrip(server),
+        locked && el('div', { class: 'mcp-note warn' }, fullError),
+        feedback && rowNote(server, feedback),
+      ]));
+  }
+
+  function detail() {
+    const servers = view?.servers ?? [];
+    const primary = !signingIn && !signingOut && servers.find(server => ['needs-sign-in', 'sign-in-again'].includes(server.status));
+    const status = [
+      ['signed-in', 'signed in', 'ok'], ['needs-sign-in', 'not signed in', 'todo'], ['sign-in-again', 'to sign in again', 'warn'],
+    ].map(([kind, label, tone]) => {
+      const count = servers.filter(server => server.status === kind).length;
+      return count > 0 && chip(`${count} ${label}`, tone);
+    });
+    const loading = !view && !loadError;
+    return el('article', { class: 'card editor mcp-detail', 'aria-labelledby': 'mcp-sign-ins-title',
+      'aria-busy': loading ? 'true' : undefined },
+    button('‹ Apps', () => {
+      leave();
+      connectMobileList = true;
+      show('host-select-sign-ins');
+    }, { id: 'back-hosts', class: 'back muted small' }),
+    el('div', { class: 'si-head' },
+      el('div', { class: 'si-title' }, el('h2', { id: 'mcp-sign-ins-title', tabindex: -1 }, 'Sign-ins'),
+        el('span', { class: 'help', title: help, 'aria-label': help, tabindex: 0 }, '?')),
+      !loadError && view?.supported && servers.length > 0 && el('div', { class: 'si-status' },
+        status, el('span', { class: 'src' }, 'One sign-in serves every app and class.')),
+      !loadError && view?.supported && view.probing && el('div', { class: 'mcp-probe', role: 'status' },
+        'Checking servers…', el('progress', { class: 'bar', 'aria-hidden': 'true' }))),
+    loadError ? banner("Couldn't load sign-ins.", 'risk',
+      button('Try again', () => void load(true), { id: 'retry-mcp-sign-ins' })) :
+      loading ? ['skel-70', 'skel-40', 'skel-90'].map(cls => el('div', { class: `skeleton ${cls}` })) :
+      !view.supported ? banner(unavailable, 'neutral') :
+      el('div', { class: 'si-body' }, view.full && banner(full, 'warn'),
+        servers.length ? el('ul', { class: 'srvs', role: 'list' }, servers.map(server => row(server, server === primary))) :
+          el('div', { class: 'insight-empty sign-ins-empty' },
+            el('span', { class: 'jack' }, keyIcon()), el('strong', {}, 'No sign-ins yet'),
+            el('span', { class: 'muted' }, "Servers that need a sign-in show up here after an agent run uses them or after you add them to a class."))));
+  }
+
+  window.addEventListener('pagehide', close);
+  return { load, entry, detail, open, leave, close };
+})();
+
 function connectPage() {
   const classes = hostsData?.classes ?? [];
+  const showingSignIns = selectedHost === 'sign-ins';
   const refreshing = hostsLoading || !hostsData;
   const picker = hostsData && classes.length > 0 && [
     el('label', { class: 'lbl', for: 'host-class' }, 'Class'),
@@ -5836,28 +6541,30 @@ function connectPage() {
       },
     }, classes.map(name => el('option', { value: name, selected: name === connectClass }, name))),
   ];
-  const refresh = !hostsError && button(refreshing ? 'Refreshing…' : '↻ Refresh', () => {
-    if (!refreshing) void loadHosts(true);
-  }, { id: 'refresh-hosts', 'aria-disabled': refreshing ? 'true' : undefined });
+  const refresh = showingSignIns
+    ? button('↻ Refresh', () => void signIns.load(true), { id: 'refresh-sign-ins' })
+    : !hostsError && button(refreshing ? 'Refreshing…' : '↻ Refresh', () => {
+      if (!refreshing) void loadHosts(true);
+      void signIns.load(true);
+    }, { id: 'refresh-hosts', 'aria-disabled': refreshing ? 'true' : undefined });
   const head = insightHead('connect-heading', 'Connect apps', "Point an app at Switchboard. Values are this machine's.",
     picker, refresh);
   head.classList.add('connect-head');
   const errorBanner = hostsError && banner(`Couldn't load setup steps. ${hostsError}`, 'risk',
     button('Try again', () => void loadHosts(true), { id: 'retry-hosts' }));
-  if (hostsError && !hostsData) {
-    return el('div', { class: 'insights connect-page' }, head, errorBanner);
-  }
-  if (!hostsData) {
+  if (!hostsData && !hostsError) {
     const skelList = el('aside', { class: 'side' }, el('div', { class: 'clist connect-skel-list' },
+      signIns.entry(),
       [1, 2, 3, 4].map(() => el('div', { class: 'cl' },
         el('div', { class: 'skeleton skel-60' }),
         el('div', { class: 'skeleton skel-40' })))));
-    const skelDetail = el('article', { class: 'card editor connect-skel-detail' },
+    const skelDetail = el('article', { class: 'card editor connect-skel-detail', 'aria-busy': 'true' },
       ['skel-70', 'skel-40', 'skel-90', 'skel-85', 'skel-60'].map(cls => el('div', { class: `skeleton ${cls}` })));
     return el('div', { class: 'insights connect-page' }, head,
-      el('div', { class: `classes${connectMobileList ? ' list-view' : ''}`, 'aria-busy': 'true' }, skelList, skelDetail));
+      el('div', { class: `classes${connectMobileList ? ' list-view' : ''}` }, skelList,
+        showingSignIns ? signIns.detail() : skelDetail));
   }
-  const noClassesBanner = !classes.length && banner([
+  const noClassesBanner = hostsData && !showingSignIns && !classes.length && banner([
     el('span', { 'aria-hidden': 'true' }, '⚠ '),
     'No classes yet, so commands show ',
     el('code', {}, '<class>'),
@@ -5867,7 +6574,8 @@ function connectPage() {
     byId('tab-classes')?.focus();
   }, { id: 'connect-add-class' }));
   const list = el('aside', { class: 'side' }, el('div', { class: 'clist' },
-    hostsData.hosts.map(host => {
+    signIns.entry(),
+    hostsData?.hosts.map(host => {
       const info = hostStatusInfo(host);
       const tools = host.status.unavailableTools;
       const unavailable = tools?.length && `${countLabel(tools.length, 'tool')} unavailable`;
@@ -5879,15 +6587,16 @@ function connectPage() {
         ] : null),
         el('span', { class: 'sub' }, info.chipNode, hostVerifiedChip(host, false)),
       ], () => {
+        signIns.leave();
         selectedHost = host.id;
         connectMobileList = false;
         const narrow = typeof matchMedia === 'function' && matchMedia('(max-width:640px)').matches;
         render(narrow ? 'host-name' : `host-select-${host.id}`);
       }, { id: `host-select-${host.id}`, class: 'cl', 'aria-current': String(host.id === selectedHost) });
     })));
-  const activeHost = hostsData.hosts.find(host => host.id === selectedHost) ?? hostsData.hosts[0];
+  const activeHost = hostsData?.hosts.find(host => host.id === selectedHost) ?? hostsData?.hosts[0];
   const grid = el('div', { class: `classes${connectMobileList ? ' list-view' : ''}` },
-    list, activeHost && hostDetail(activeHost, hostsData));
+    list, showingSignIns ? signIns.detail() : activeHost && hostDetail(activeHost, hostsData));
   return el('div', { class: 'insights connect-page' }, head, errorBanner, noClassesBanner, grid);
 }
 
@@ -6362,7 +7071,7 @@ function analyticsRunPage() {
     el('li', {}, insightTime(event.t, { class: 'meta muted' }),
       el('div', {}, el('b', {}, timelineTitle(event))),
       el('p', {}, event.type === 'host_tool_unavailable'
-        ? `${event.cause} · ${event.required ? 'the run stopped' : 'continued without it'}`
+        ? `${event.cause} · ${event.required ? 'Codex could not start the turn' : 'continued without it'}`
         : attemptReason(refusalEventAttempt(run, event), true,
         event.summary ?? event.reason ?? event.message ?? event.model ?? ''))))) :
     el('ol', { class: 'insight-timeline' }, run.attempts.map(attempt =>
@@ -6382,9 +7091,6 @@ function analyticsRunPage() {
     content));
 }
 
-let launch = new URL(location.href).searchParams.get('token');
-if (launch !== null) history.replaceState(null, '', location.pathname);
-
 async function connect() {
   if (loading || expired) return;
   loading = true;
@@ -6392,12 +7098,6 @@ async function connect() {
     if (!draft && !expired && !connectionLost) panel.replaceChildren(el('p', { class: 'muted', role: 'status' }, 'Loading…'));
   }, 300);
   try {
-    if (launch !== null) {
-      session = (await api('session', { method: 'POST', token: launch })).token;
-      sessionStorage.setItem('switchboard-session', session);
-      launch = null;
-    } else session ??= sessionStorage.getItem('switchboard-session');
-    if (!session) { expire(); return; }
     await readConfig();
     if (draft && !expired) {
       // The account check also warms the server's usage cache.

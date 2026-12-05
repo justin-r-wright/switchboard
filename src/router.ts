@@ -1,15 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { basename, isAbsolute } from 'node:path';
+import { lstatSync, realpathSync } from 'node:fs';
+import { basename, isAbsolute, relative, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { absoluteAccount, autoOrder, configPath, expandRoutes, loadConfig, memberReset } from './config.js';
 import { adapters, capScope } from './adapters/index.js';
 import { defaultBins, missingExecutableReason } from './adapters/process.js';
 import { optIn, resumeId } from './adapters/shared.js';
 import { detectCapabilities, effectiveCapabilities, type CapabilityDetection } from './capabilities.js';
+import { defaultToolCwd, mergeRunTools, resolveClassTools } from './class-tools.js';
 import { platformInstructions, prependContextPointer } from './context.js';
-import { resolveExecutable } from './executables.js';
+import { gitMarkerRoot, resolveExecutable } from './executables.js';
 import { gatewayBuild, outdatedGatewayBuild } from './gateway.js';
 import { changed, handoff, insideWorktree, snapshot, unverified } from './handoff.js';
+import { isRequiredTool } from './host-tools.js';
+import { applyMcpSignIns, readMcpAuthIndex, recordMcpServers, signInAgain } from './mcp-auth.js';
 import { mcpRedactor, redact } from './redact.js';
 import { reviewAction, sideEffect } from './sidefx.js';
 import {
@@ -17,8 +21,9 @@ import {
   recordClaudePreflight, retireCheckpoint, startCheckpoint, updatingProvider,
   type ActiveRun, type Cap, type RouteLog, type RunLog,
 } from './state.js';
+import { privateDirectory } from './storage.js';
 import { openTimeline, pruneTimelines, publishProviderLog } from './timeline.js';
-import type { Account, Attempt, Class, Config, Failure, Job, NormEvent, Preflight, Route, Session } from './types.js';
+import type { Account, Attempt, Class, Config, Failure, HostToolCause, Job, NormEvent, Preflight, Route, Session } from './types.js';
 import { reportedTokens, sessionHash, trackSessions } from './usage.js';
 
 type Hooks = {
@@ -101,7 +106,20 @@ function routeLine(attempt: RouteLog): string {
 
 function mcpUnsupported(account: Account, job: Job) {
   // agy loads MCP from the account's persistent mcp_config.json.
-  return Boolean(job.mcpServers?.length) && account.provider === 'agy';
+  return job.platform === 'acp' && Boolean((job.hostMcpServers ?? job.mcpServers)?.length) && account.provider === 'agy';
+}
+
+function prepareDefaultToolCwd(dir: string, workspace: string) {
+  try {
+    privateDirectory(dir);
+    const info = lstatSync(dir);
+    const path = realpathSync(dir);
+    const fromWorkspace = relative(realpathSync(workspace), path);
+    return info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o777) === 0o700 &&
+      (fromWorkspace === '..' || fromWorkspace.startsWith(`..${sep}`) || isAbsolute(fromWorkspace)) && !gitMarkerRoot(path);
+  } catch {
+    return false;
+  }
 }
 
 export async function runClass(className: string, job: Job, hooks: Hooks = {}): Promise<RunResult> {
@@ -112,8 +130,8 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
   };
   const checkpoint = startCheckpoint(log, job.cwd);
   const sessions = trackSessions();
-  const redactValue = mcpRedactor(job.mcpServers);
-  const timeline = openTimeline(run, job.prompt, sessions, redactValue);
+  let redactValue = mcpRedactor(job.mcpServers);
+  const timeline = openTimeline(run, job.prompt, sessions, value => redactValue(value));
   timeline.record({ type: 'run_start', v: 2, run, class: className, platform: job.platform, origin: job.origin });
   let message = 'Switchboard run failed unexpectedly';
   const active = markRunActive(log);
@@ -124,10 +142,29 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
       message = config ? `Unknown Switchboard class: ${className}` : `No config exists yet at ${configPath()}`;
       return { log, message };
     }
-    const result = await routeClass(config, selected, { ...job, runId: run }, log, hooks, timeline, sessions.observe,
+    let routedJob = { ...job, runId: run };
+    const tools = selected.tools?.length ? resolveClassTools(config, selected) : [];
+    if (tools.length || job.mcpServers?.length || job.hostMcpSkipped?.length) {
+      const status = new Map((tools.length ? readMcpAuthIndex().servers : []).map(row => [row.resource, row.status]));
+      const merged = mergeRunTools(job.mcpServers, job.hostMcpSkipped, tools, url => status.get(url));
+      log.tools = merged.record;
+      if (tools.length) {
+        const classServers = tools.map(tool => tool.server);
+        redactValue = mcpRedactor(job.mcpServers, classServers);
+        routedJob = { ...routedJob, mcpServers: merged.servers, hostMcpServers: job.mcpServers ?? [],
+          classMcpServers: merged.classServers, classReplaced: merged.record.replaced };
+        const dir = defaultToolCwd();
+        if (merged.classServers.some(server => server.type === 'stdio' && server.cwd === dir) &&
+            !prepareDefaultToolCwd(dir, job.cwd)) {
+          message = 'Switchboard could not use its private folder for class tools';
+          return { log, message };
+        }
+      }
+    }
+    const result = await routeClass(config, selected, routedJob, log, hooks, timeline, sessions.observe,
       active, checkpoint, redactValue);
-    message = result.message;
-    return { log, ...result };
+    message = log.tools?.class.length && log.outcome !== 'ok' ? redactValue(result.message) : result.message;
+    return { log, ...result, message };
   } finally {
     log.outdatedBy ??= outdatedGatewayBuild();
     log.ended = new Date().toISOString();
@@ -138,15 +175,13 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
     timeline.close();
     try {
       const hashSessionEchoes = (value: string) => sessions.hash(
-        job.mcpServers?.length ? redactValue(value) : value, 1024 ** 2,
+        job.mcpServers?.length || log.tools?.class.length ? redactValue(value) : value, 1024 ** 2,
       ) ?? '[detail omitted: could not be safely recorded]';
       await appendRun({ ...log, attempts: log.attempts.map(attempt => ({
         ...attempt,
         reason: hashSessionEchoes(attempt.reason),
         claudeUsageDiagnostic: attempt.claudeUsageDiagnostic === undefined ? undefined
           : hashSessionEchoes(sanitize(attempt.claudeUsageDiagnostic, job.prompt)),
-        modelRan: attempt.modelRan === undefined ? undefined : hashSessionEchoes(attempt.modelRan),
-        effortRan: attempt.effortRan === undefined ? undefined : hashSessionEchoes(attempt.effortRan),
         apiKeySource: attempt.apiKeySource === undefined ? undefined : hashSessionEchoes(attempt.apiKeySource),
         handoffText: attempt.handoffText === undefined ? undefined : hashSessionEchoes(attempt.handoffText),
         uncertainActions: attempt.uncertainActions?.map(hashSessionEchoes),
@@ -170,6 +205,13 @@ async function waitForUpdate(provider: Account['provider'], signal?: AbortSignal
 async function routeClass(config: Config, selected: Class, job: Job, log: RunLog, hooks: Hooks,
   timeline: ReturnType<typeof openTimeline>, observeSession: (id: string) => void, active: ActiveRun,
   checkpoint: ReturnType<typeof startCheckpoint>, redactValue: (value: string) => string) {
+  const requiredHostTools = selected.requiredHostTools ?? job.requiredHostTools;
+  const required = (name: string) => isRequiredTool(requiredHostTools, name);
+  const missingClassSignIn = log.tools?.withheld?.find(tool => tool.cause === 'sign-in required' && required(tool.name));
+  if (missingClassSignIn) return { message: `${missingClassSignIn.name} needs you to sign in in Switchboard → Connect apps` };
+  const initialAuth = await recordMcpServers(job.hostMcpServers ?? job.mcpServers ?? [], job.platform);
+  const missingSignIn = applyMcpSignIns(job.mcpServers ?? [], initialAuth, requiredHostTools).withheld.find(tool => tool.required);
+  if (missingSignIn) return { message: signInAgain(missingSignIn.name) };
   const configuredAccounts = new Map(config.accounts.map(account => [account.id, absoluteAccount(account)]));
   const accounts = new Map([...configuredAccounts].map(([id, account]) =>
     [id, { ...account, bin: resolveExecutable(account.bin ?? defaultBins[account.provider], job.cwd), checkout: job.cwd }]));
@@ -185,6 +227,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
   const multicaCli = job.platform === 'multica' && isAbsolute(cliPath) && ['multica', 'multica.exe'].includes(basename(cliPath));
   const routes = expandRoutes(config, selected);
   const autoGroups = new Set(config.groups?.filter(group => group.mode === 'auto').map(group => group.name));
+  const requiredClassTools = log.tools?.class.some(required);
   function stopForReview(actions: string[], message: string) {
     log.outcome = 'review';
     log.cwd = job.cwd;
@@ -204,7 +247,8 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     const { group, slot } = routes[i];
     let probe: Preflight | undefined;
     if (group && autoGroups.has(group) && slot !== routes[i - 1]?.slot &&
-        !mcpUnsupported(accounts.get(routes[i].account)!, job)) {
+        !mcpUnsupported(accounts.get(routes[i].account)!, job) &&
+        !(requiredClassTools && accounts.get(routes[i].account)!.provider === 'agy')) {
       // Auto groups probe all members before choosing a route. Members share a provider.
       const first = accounts.get(routes[i].account)!;
       markAttempt(active, first);
@@ -247,9 +291,29 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     }
     const route = routes[i];
     const account = accounts.get(route.account)!;
+    const oauth = account.provider === 'codex' || account.provider === 'opencode-go'
+      ? applyMcpSignIns(job.mcpServers ?? [], readMcpAuthIndex(), requiredHostTools) : undefined;
+    const requiredSignIn = oauth?.withheld.find(tool => tool.required);
+    if (requiredSignIn) return unfinished(signInAgain(requiredSignIn.name));
     const resume = resumeId(job, account);
     if (resume) observeSession(resume);
     const attempt: RouteLog = { provider: account.provider, account: account.id, model: route.model, effort: route.effort, outcome: 'skipped', reason: '' };
+    if (account.provider !== 'claude') {
+      const skipped = [...job.hostMcpSkipped ?? []];
+      if (account.provider === 'agy' && job.platform === 'multica') {
+        skipped.push(...(job.hostMcpServers ?? job.mcpServers)?.map(server => server.name) ?? []);
+      }
+      const withheld = oauth?.withheld ?? [];
+      if (skipped.length || withheld.length) {
+        attempt.hostTools = {
+          forwarded: withheld.map(tool => tool.name),
+          unavailable: [
+            ...skipped.map(name => ({ name, cause: 'unsupported by this provider' as const })),
+            ...withheld.map(({ name }) => ({ name, cause: 'sign-in required' as const })),
+          ],
+        };
+      }
+    }
     const index = log.attempts.length;
     const prior = log.attempts.at(-1);
     if (prior) timeline.record({ type: 'failover', attempt: index, from: prior.account, to: account.id,
@@ -257,6 +321,12 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     log.attempts.push(attempt);
     timeline.record({ type: 'attempt_start', attempt: index, provider: account.provider, account: account.id,
       model: route.model, effort: route.effort });
+    function reportClassUnavailable({ name, cause }: { name: string; cause: HostToolCause }) {
+      const event: NormEvent = { type: 'host_tool_unavailable', name, cause, required: required(name), source: 'class' };
+      timeline.report(index, event);
+      hooks.event?.(event, attempt);
+    }
+    for (const tool of log.tools?.withheld ?? []) reportClassUnavailable(tool);
     markAttempt(active, account);
     function finish(result?: Attempt) {
       const { outcome, reason, phase, resetAt, modelRan, effortRan, sideEffects, alarm } = attempt;
@@ -274,6 +344,11 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     }
     if (mcpUnsupported(account, job)) {
       attempt.reason = 'host tools unsupported by this provider';
+      finish();
+      continue;
+    }
+    if (account.provider === 'agy' && requiredClassTools) {
+      attempt.reason = 'required tools unsupported by this provider';
       finish();
       continue;
     }
@@ -366,7 +441,17 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     }
     const pointer = job.platform === 'multica' && account.provider === 'opencode-go' ? platformInstructions : undefined;
     const prompt = prependContextPointer(taskPrompt, pointer);
-    const report = (event: NormEvent) => {
+    if (log.tools && account.provider === 'agy') {
+      for (const { name } of job.classMcpServers ?? []) {
+        const tool = { name, provider: account.provider, cause: 'unsupported by this provider' as const };
+        const skipped = log.tools.skipped ??= [];
+        if (!skipped.some(entry => entry.name === name)) skipped.push(tool);
+        reportClassUnavailable(tool);
+      }
+    }
+    const report = (incoming: NormEvent) => {
+      const event = incoming.type === 'host_tool_unavailable' && job.classMcpServers?.some(server => server.name === incoming.name)
+        ? { ...incoming, source: 'class' as const } : incoming;
       timeline.report(index, event);
       if (event.type === 'tool') {
         const { effect, action } = sideEffect(event.tool, selected.safeCommands, multicaCli);
@@ -394,11 +479,17 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       }
       hooks.event?.(event, attempt);
     };
+    for (const tool of oauth?.withheld ?? []) {
+      report({ type: 'host_tool_unavailable', ...tool, cause: 'sign-in required' });
+    }
     let result: Attempt;
     checkpointRoute(checkpoint, account.provider, resolved);
     attempt.started = new Date().toISOString();
     try {
-      result = await adapter.run(account, resolved, { ...job, prompt, requiredHostTools: selected.requiredHostTools },
+      result = await adapter.run(account, resolved, {
+        ...job, prompt, requiredHostTools,
+        ...(oauth && job.mcpServers ? { mcpServers: oauth.servers, originalMcpServers: job.mcpServers } : {}),
+      },
         report, observeSession, preflight.binding);
     } catch {
       const reason = 'provider execution failed unexpectedly';
@@ -421,13 +512,16 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       actions.push('Workspace changes not verified (Git unavailable)');
     }
     Object.assign(attempt, {
-      outcome: result.outcome, reason: sanitize(job.mcpServers?.length ? redactValue(result.reason) : result.reason, job.prompt),
+      outcome: result.outcome, reason: sanitize(job.mcpServers?.length || log.tools?.class.length ? redactValue(result.reason) : result.reason, job.prompt),
       modelRan: result.modelRan, effortRan: result.effortRan ?? (route.effort === null ? 'default' : undefined),
       apiKeySource: result.apiKeySource, resetAt: failure?.outcome === 'cap' ? failure.resetAt : undefined, alarm: failure?.alarm,
       claudeRefusalKind: failure?.claudeRefusalKind,
       claudeSettingsRefusal: failure?.claudeSettingsRefusal,
       claudeUsageDiagnostic: failure?.claudeUsageDiagnostic,
-      hostTools: result.hostTools,
+      hostTools: result.hostTools && attempt.hostTools ? {
+        forwarded: [...new Set([...result.hostTools.forwarded, ...attempt.hostTools.forwarded])],
+        unavailable: [...result.hostTools.unavailable ?? [], ...attempt.hostTools.unavailable ?? []],
+      } : result.hostTools ?? attempt.hostTools,
       sideEffects: actions.length ? 'uncertain' : local ? 'local' : 'none',
       uncertainActions: actions.length ? actions : undefined,
     });

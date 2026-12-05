@@ -1,6 +1,7 @@
 import { closeSync, constants, fchmodSync, fstatSync, openSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
+import { canonicalUrl, mcpName } from './mcp-auth.js';
 import { atomicJson } from './storage.js';
 import type { Account, Class, Config, Provider, Route, Window } from './types.js';
 
@@ -53,6 +54,82 @@ function optionalStrings(value: unknown, path: string): void {
 function unique(id: string, seen: Set<string>, path: string): void {
   if (seen.has(id)) throw new ConfigError(path, 'duplicate identifier');
   seen.add(id);
+}
+
+function limitedArray(value: unknown, path: string, max: number): unknown[] {
+  const items = array(value, path);
+  if (items.length > max) throw new ConfigError(path, `at most ${max} entries are allowed`);
+  return items;
+}
+
+function toolName(value: unknown, path: string) {
+  const name = string(value, path, mcpName);
+  if (/\s/.test(name) || ['__proto__', 'constructor', 'prototype'].includes(name.toLowerCase())) {
+    throw new ConfigError(path, 'expected a valid identifier');
+  }
+  return name;
+}
+
+function toolReference(value: unknown, path: string, kind: 'server' | 'set', names: Set<string>) {
+  const name = toolName(value, path);
+  if (!names.has(name)) throw new ConfigError(path, `unknown ${kind} ${name}`);
+  return name;
+}
+
+function validateToolCatalog(config: Record<string, unknown>) {
+  const servers = new Set<string>();
+  const sets = new Set<string>();
+  const names = new Set<string>();
+  for (const [index, value] of (config.toolServers === undefined ? [] : limitedArray(config.toolServers, 'toolServers', 30)).entries()) {
+    const path = `toolServers[${index}]`;
+    const server = requiredObject(value, path);
+    const name = toolName(server.name, `${path}.name`);
+    unique(name, names, `${path}.name`);
+    servers.add(name);
+    if (server.type !== 'http' && server.type !== 'stdio') throw new ConfigError(`${path}.type`, 'expected http or stdio');
+    const fields = server.type === 'http' ? ['url'] : ['command', 'args', 'cwd'];
+    for (const key of Object.keys(server)) {
+      if (!['name', 'type', ...fields].includes(key)) {
+        throw new ConfigError(`${path}.${key}`, 'not supported; Switchboard stores no secrets for tool servers');
+      }
+    }
+    if (server.type === 'http') {
+      if (typeof server.url !== 'string' || !canonicalUrl(server.url)) {
+        throw new ConfigError(`${path}.url`, 'expected an https URL (http only for localhost) with no query, fragment or sign-in details');
+      }
+      continue;
+    }
+    const command = string(server.command, `${path}.command`);
+    if (!isAbsolute(command) && (!/^[A-Za-z0-9._+-]+$/.test(command) || /\s/.test(command))) {
+      throw new ConfigError(`${path}.command`, 'expected an absolute path or a bare command name');
+    }
+    if (server.args !== undefined) {
+      for (const [argIndex, arg] of limitedArray(server.args, `${path}.args`, 64).entries()) {
+        if (typeof arg !== 'string' || arg.includes('\0') || arg.length > 4096) {
+          throw new ConfigError(`${path}.args[${argIndex}]`, 'expected a string of at most 4096 characters with no NUL');
+        }
+      }
+    }
+    if (server.cwd !== undefined) {
+      const cwd = string(server.cwd, `${path}.cwd`);
+      if (!isAbsolute(cwd) || cwd.split(/[\\/]/).includes('..')) {
+        throw new ConfigError(`${path}.cwd`, 'expected an absolute path with no .. segment');
+      }
+    }
+  }
+  for (const [index, value] of (config.toolSets === undefined ? [] : limitedArray(config.toolSets, 'toolSets', 20)).entries()) {
+    const path = `toolSets[${index}]`;
+    const set = requiredObject(value, path);
+    const name = toolName(set.name, `${path}.name`);
+    unique(name, names, `${path}.name`);
+    sets.add(name);
+    const seen = new Set<string>();
+    for (const [refIndex, value] of limitedArray(set.servers, `${path}.servers`, 30).entries()) {
+      const field = `${path}.servers[${refIndex}]`;
+      unique(toolReference(value, field, 'server', servers), seen, field);
+    }
+  }
+  return { servers, sets };
 }
 
 export function validateConfig(value: unknown): Config {
@@ -114,6 +191,7 @@ function parseConfig(value: unknown, settingsDraft = false): Config {
     }
   }
   const classNames = new Set<string>();
+  const catalog = validateToolCatalog(config);
   for (const [index, entry] of array(config.classes, 'classes').entries()) {
     const path = `classes[${index}]`;
     const routeClass = requiredObject(entry, path);
@@ -123,6 +201,19 @@ function parseConfig(value: unknown, settingsDraft = false): Config {
     optionalStrings(routeClass.requires, `${field}.requires`);
     optionalStrings(routeClass.safeCommands, `${field}.safeCommands`);
     optionalStrings(routeClass.requiredHostTools, `${field}.requiredHostTools`);
+    if (routeClass.tools !== undefined) {
+      const seen = new Set<string>();
+      for (const [refIndex, value] of limitedArray(routeClass.tools, `${path}.tools`, 30).entries()) {
+        const field = `${path}.tools[${refIndex}]`;
+        const ref = requiredObject(value, field);
+        const hasServer = Object.hasOwn(ref, 'server');
+        if (hasServer === Object.hasOwn(ref, 'set') || Object.keys(ref).length !== 1) {
+          throw new ConfigError(field, 'expected exactly one of server or set');
+        }
+        const kind = hasServer ? 'server' : 'set';
+        unique(toolReference(ref[kind], `${field}.${kind}`, kind, hasServer ? catalog.servers : catalog.sets), seen, field);
+      }
+    }
     if (Array.isArray(routeClass.requiredHostTools)) {
       for (const [index, tool] of routeClass.requiredHostTools.entries()) {
         if (tool !== '*' && !/^[a-z\d_-]+$/i.test(tool)) {
