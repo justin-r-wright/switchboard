@@ -1254,6 +1254,257 @@ code.arg{display:inline-block;max-width:100%;overflow-wrap:anywhere;padding:0 5p
   .rstrip{max-width:112px}
   .pk-opt{grid-template-columns:22px minmax(0,1fr) auto}
 }
+
+/* Tool sets */
+
+/* Set glyph: a multicore cable seen end-on. Bundle row, picker option, Make a set. */
+.bxmk{grid-area:mk;justify-self:center;display:grid;place-items:center;width:22px;height:22px;color:var(--accent)}
+.bxmk svg{width:16px;height:16px;fill:currentColor}
+.srv.tool.held .bxmk,.srv.tool.bx.held .bxmk{color:var(--warn)}
+
+/* Member dots: one per member, in its marker colour. Decorative; the count text carries the meaning. */
+.mdots{display:inline-flex;align-items:center;gap:3px;flex:0 1 auto;flex-wrap:wrap;min-width:0}
+.mdots i{width:7px;height:7px;border-radius:50%;background:var(--ok)}
+.mdots i.held{background:transparent;box-shadow:inset 0 0 0 1.5px var(--warn)}
+.mdots i.warn{background:var(--warn)}
+.mdots i.unk{background:transparent;box-shadow:inset 0 0 0 1.5px var(--muted)}
+.mdots i.err{background:var(--risk)}
+.mdots i.tie{background:transparent;box-shadow:inset 0 0 0 1.5px var(--accent)}
+
+/* Bundle row: the set is one entry. Same 5 slots as a tool row: glyph | toggle | action | strip | ⋯ */
+.srv.tool.bx{grid-template-areas:"mk title act strip more" "m m m m m"}
+.bx-toggle{all:unset;box-sizing:border-box;grid-area:title;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);min-height:24px;min-width:0;cursor:pointer;border-radius:var(--r1)}
+.bx-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.bx-toggle .nm{font:600 var(--fs-3)/22px var(--font-mono);overflow-wrap:anywhere;min-width:0}
+.bx-toggle .nm .mcp-set-label{margin-right:2px}
+.bx-toggle .cnt{font-size:var(--fs-1);color:var(--muted);white-space:nowrap}
+.bx-toggle .cnt .held{color:var(--warn)}
+.bx-toggle .chev{width:16px;height:16px;color:var(--muted);flex:none;transition:rotate var(--dur) var(--ease)}
+.bx-toggle[aria-expanded=true] .chev{rotate:90deg}
+.bx-toggle[aria-disabled=true]{cursor:default}
+.bx-toggle[aria-disabled=true] .chev{opacity:.35}
+.bx-toggle:not([aria-disabled=true],.static):hover .nm{text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--control-line)}
+.srv.tool.bx>.act{align-self:center}
+.srv.tool.bx.lit{box-shadow:inset 3px 0 0 var(--accent);background:color-mix(in srgb,var(--accent) 4%,var(--surface))}
+.dlt,.fstrip .jack .d{display:inline-flex;gap:4px;font:600 var(--fs-1) var(--font-mono);font-variant-numeric:tabular-nums}
+.d.plus{color:var(--ok)} .d.minus{color:var(--risk)}
+
+/* Members hang off a short branch: trunk from the glyph, a stub to each marker. Held members get a dashed stub. */
+.bx-mem{grid-area:m;position:relative;list-style:none;margin:var(--s2) calc(-1 * var(--s3)) calc(-1 * var(--s3)) 0;padding:0 0 0 24px}
+.bx-mem::before{content:"";position:absolute;left:10px;top:-14px;height:14px;width:2px;background:var(--accent)}
+.bx-mem>li{position:relative;padding-left:0}
+.bx-mem>li::before{content:"";position:absolute;left:-14px;top:0;bottom:0;width:2px;background:var(--accent)}
+.bx-mem>li:last-child::before{bottom:auto;height:24px}
+.bx-mem>li::after{content:"";position:absolute;left:-14px;top:22px;width:18px;height:2px;background:var(--accent)}
+.bx-mem>li.held::after{background:repeating-linear-gradient(90deg,var(--control-line) 0 3px,transparent 3px 6px)}
+.bx-mem>li.tie::after{top:17px;width:16px}
+.bx-mem>li.tie:last-child::before{height:19px}
+.bx-mem>.srv:first-child{border-top:1px solid var(--line)}
+.srv.tool.bx.held .bx-mem::before,.srv.tool.bx.held .bx-mem>li::before{background:var(--control-line)}
+
+/* Tie: one line. Hollow jack = this entry is plugged in elsewhere; the link jumps to the full row. */
+.srv.tool.tie{grid-template-columns:22px minmax(0,1fr);grid-template-areas:"mk title";padding-block:var(--s2);align-items:center}
+.srv.tool.tie.removable{grid-template-columns:22px minmax(0,1fr) auto;grid-template-areas:"mk title more"}
+.srv.tool.tie>.mk.tiejack{width:10px;height:10px;margin-top:0;background:var(--surface);box-shadow:inset 0 0 0 2px var(--accent)}
+.srv.tool.tie .t{gap:var(--s2);font-size:var(--fs-2);color:var(--muted)}
+.srv.tool.tie .t b{font:500 var(--fs-2)/22px var(--font-mono);color:var(--muted)}
+.tie .go{all:unset;cursor:pointer;color:var(--accent);font-weight:500;border-radius:4px}
+.tie .go .mcp-set-label{color:var(--accent)}
+.tie .go:hover{text-decoration:underline;text-underline-offset:3px}
+.tie .go:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.srv.tool.tie>.more{align-self:center}
+
+/* Tools head: count + Make a set */
+.tools-right{gap:var(--s2)}
+.tools-count.at-limit,.tools-count.at-limit b{color:var(--warn)}
+
+/* Side list: Tool sets after Groups */
+.set-side .cl .sub{gap:6px}
+.sets-none{margin:0;padding:var(--s1) var(--s3)}
+
+/* Set editor */
+.set-editor{gap:var(--s4)}
+.set-list .srv.tool.smr{grid-template-columns:24px 22px minmax(0,1fr) auto 32px;grid-template-areas:"h mk title act more" ". . meta act more" ". . x x x";column-gap:var(--s2);padding-left:var(--s1)}
+.srv.tool.smr>.handle{grid-area:h;align-self:start;height:30px;margin-top:-4px}
+
+/* Feeds strip: the set is a plug, each class a jack on its wire. */
+.feeds{display:grid;gap:var(--s2)}
+.feeds-head{display:flex;align-items:baseline;gap:var(--s2)}
+.feeds-head h3{font-size:var(--fs-2);font-weight:600}
+.fstrip{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;align-items:center;row-gap:var(--s2)}
+.fstrip::before{content:"";width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:var(--accent);flex:none}
+.fstrip.none::before{background:transparent;box-shadow:inset 0 0 0 2px var(--control-line)}
+.fstrip>li{display:flex;align-items:center}
+.fstrip>li::before{content:"";width:14px;height:2px;background:var(--accent);flex:none}
+.fstrip>li.fadd::before,.fstrip>li.fnone::before{background:repeating-linear-gradient(90deg,var(--control-line) 0 3px,transparent 3px 6px)}
+.fstrip>li.fnone{padding-right:var(--s2)}
+.fstrip>li.fnone::before{margin-right:var(--s2)}
+.fstrip .jack{all:unset;box-sizing:border-box;cursor:pointer;display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 6px 0 12px;border:1px solid var(--line);border-radius:var(--r-pill);background:var(--surface);color:var(--fg);transition:background var(--dur) var(--ease),box-shadow var(--dur) var(--ease)}
+.fstrip .jack .jn{font:500 var(--fs-2) var(--font-mono);padding-right:6px}
+.fstrip .jack:hover{background:var(--surface-2)}
+.fstrip .jack:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.fstrip .jack.lit{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft);background:color-mix(in srgb,var(--accent) 6%,var(--surface))}
+.fstrip .jack.warned{border-color:color-mix(in srgb,var(--warn) 55%,var(--line))}
+.fstrip .jack .wb{width:16px;height:16px;border-radius:50%;display:grid;place-items:center;background:var(--warn);color:var(--surface);font:700 10px/1 var(--font-sans);margin-right:2px}
+.fstrip .jack .d{padding-right:2px}
+.fstrip .jack .pv{margin-right:2px}
+.feeds .tools-legend{margin:0}
+
+/* Delete, inline at the top of the set editor */
+.sdel{display:grid;gap:var(--s3);padding:var(--s4);border:1px solid color-mix(in srgb,var(--risk) 45%,var(--line));border-radius:var(--r2);background:color-mix(in srgb,var(--risk) 5%,var(--surface))}
+.sdel h3{font-size:var(--fs-3)}
+.sdel-lose{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2)}
+.sdel-lose .k{font-size:var(--fs-1);font-weight:500;color:var(--muted)}
+.sdel-lose .chip{cursor:default}
+.sdel .acts{display:flex;justify-content:flex-end;gap:var(--s2);flex-wrap:wrap}
+
+/* Picker: Sets section */
+.pk-opt.set .n{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.pk-opt>.bxmk{grid-area:mk}
+.pk-opt .u{font-family:var(--font-mono)}
+
+/* Save check: Classes that change (terraform-plan style). One line per class. */
+.sc-sec{display:flex;align-items:center;gap:6px;margin:0 0 var(--s2);font:600 11px/1.4 var(--font-sans);letter-spacing:.05em;text-transform:uppercase;color:var(--muted)}
+.sc-sec .num{font-variant-numeric:tabular-nums;color:var(--fg)}
+.cx-list{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.cx-row{display:grid;grid-template-columns:minmax(96px,max-content) minmax(0,1fr);gap:var(--s1) var(--s3);align-items:start;padding:var(--s2) var(--s3);border-radius:var(--r1);background:var(--surface-2)}
+.cx-row>b{font:600 var(--fs-2)/24px var(--font-mono)}
+.cx-chips{display:flex;flex-wrap:wrap;gap:var(--s1) 6px}
+.dc{display:inline-flex;align-items:center;gap:6px;min-height:24px;padding:0 9px 0 7px;border-radius:var(--r-pill);font:500 var(--fs-1) var(--font-mono);white-space:nowrap}
+.dc .sg{font:700 var(--fs-2)/1 var(--font-mono)}
+.dc.add{color:var(--fg);background:color-mix(in srgb,var(--ok) 10%,var(--surface));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ok) 35%,transparent)}
+.dc.add .sg{color:var(--ok)}
+.dc .tg{font:500 var(--fs-1) var(--font-sans);color:var(--muted)}
+.dc .tg.ok{color:var(--ok)} .dc .tg.held{color:var(--warn)}
+.dc.del s{text-decoration-thickness:1.5px}
+.cx+section{padding-top:var(--s3);border-top:1px solid var(--line)}
+
+/* Make a set */
+.mkset{margin:0 0 var(--s3) 28px;max-width:560px}
+.mk-grid{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:var(--s3)}
+.mk-grid input[type=text]{width:100%}
+.mk-pick input[type=checkbox]{width:auto;margin:0;flex:none}
+.mk-pick .mk{margin-top:0}
+.savecheck .acts{position:sticky;bottom:calc(-1 * var(--s4));margin:0 calc(-1 * var(--s4)) calc(-1 * var(--s4));padding:var(--s3) var(--s4) var(--s4);background:var(--surface);border-top:1px solid var(--line)}
+.set-lim{font-size:var(--fs-1);font-weight:500;color:var(--warn);margin-left:var(--s1);font-variant-numeric:tabular-nums}
+.mk-pick{border:0;margin:0;padding:0;display:grid;gap:2px;min-width:0}
+.mk-pick label{display:flex;align-items:center;gap:var(--s2);min-height:30px;font-size:var(--fs-2)}
+.mk-same{display:flex;align-items:center;gap:var(--s2);margin:0;font-size:var(--fs-2);color:var(--ok)}
+
+@media (prefers-reduced-motion:reduce){.bx-toggle .chev,.fstrip .jack{transition:none}}
+@media (max-width:640px){
+  .srv.tool.bx{grid-template-areas:"mk title title more" ". strip strip strip" ". act act act" "m m m m"}
+  .srv.tool.bx>.bxmk{grid-area:mk;align-self:start;margin-top:11px}
+  .srv.tool.bx>.act{grid-area:act;justify-self:stretch}
+  .srv.tool.bx>.act:empty{display:none}
+  .srv.tool .t{grid-template-columns:minmax(0,1fr)}
+  .srv.tool .srcs{justify-self:start;justify-content:flex-start;text-align:left;min-height:0}
+  .srv.tool .srcs:empty{display:none}
+  .tools-right{width:100%;flex-wrap:nowrap;justify-content:space-between}
+  .mkset-btn{white-space:nowrap}
+  .bx-toggle{min-height:44px}
+  .bx-mem{padding-left:18px}
+  .bx-mem::before{left:10px}
+  .bx-mem>li::before,.bx-mem>li::after{left:-8px}
+  .bx-mem>li::after{width:12px}
+  .set-list .srv.tool.smr{grid-template-columns:22px minmax(0,1fr) 44px;grid-template-areas:"mk title more" ". stat stat" ". tgt tgt" ". hint hint" ". x x" ". act act";padding-left:var(--s3)}
+  .srv.tool.smr>.handle{display:none}
+
+  .fstrip{display:grid;gap:var(--s2);padding-left:26px;position:relative}
+  .fstrip::before{position:absolute;left:0;top:17px}
+  .fstrip>li{position:relative}
+  .fstrip>li::before{position:absolute;left:-21px;top:50%;width:21px}
+  .fstrip>li::after{content:"";position:absolute;left:-21px;top:-8px;bottom:50%;width:2px;background:var(--accent)}
+  .fstrip>li:first-child::after{top:-4px}
+  .fstrip>li.fadd::after,.fstrip>li.fnone::after{background:var(--control-line)}
+  .fstrip .jack{height:44px;padding-left:14px}
+  .fstrip .fadd .btn{min-height:44px}
+  .sdel .acts .btn,.mkset .acts .btn{flex:1;justify-content:center;min-height:44px}
+  .cx-row{grid-template-columns:minmax(0,1fr)}
+  .mkset{margin-left:0}
+  .mk-grid{grid-template-columns:minmax(0,1fr)}
+  .mk-pick label{min-height:44px}
+  .mkset-btn{min-height:44px}
+}
+
+/* A removed member keeps its position until save or discard. */
+.mk.gone{background:transparent;color:var(--risk);font:700 16px/14px var(--font-mono)}
+.srv.tool.gone{grid-template-columns:22px minmax(0,1fr) auto;grid-template-areas:"mk title more" ". meta more"}
+.set-list .srv.tool.smr.gone{grid-template-columns:24px 22px minmax(0,1fr) auto;grid-template-areas:"h mk title more" ". . meta more"}
+.srv.tool.gone .t b{color:var(--fg)}
+.srv.tool.gone .t s{text-decoration-thickness:1.5px;text-decoration-color:var(--risk)}
+.srv.tool.gone .gone-s{font-weight:400;color:var(--muted)}
+.srv.tool.gone>.more{align-self:center}
+.srv.tool.gone>.more .btn{font-weight:600;padding:0 var(--s2)}
+.bx-mem>li.gone::after{background:repeating-linear-gradient(90deg,var(--control-line) 0 3px,transparent 3px 6px)}
+
+/* Keep a tie on one line and truncate the source set name before the tool name. */
+.srv.tool.tie .t{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;white-space:nowrap;min-width:0}
+.srv.tool.tie .t b{flex:none;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;overflow-wrap:normal}
+.srv.tool.tie>.mk.tiejack{align-self:center}
+.srv.tool.tie .t .dot{flex:none;color:var(--muted)}
+.tie-l{display:inline-flex;flex-wrap:nowrap;align-items:center;gap:4px;min-width:0;flex:0 1 auto;white-space:nowrap}
+.tie .go{display:inline-flex;align-items:center;gap:0;min-width:0;max-width:100%;white-space:nowrap}
+.tie .go .mcp-set-label,.tie .go .up{flex:none}
+.tie .go .gn{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tie .go .up{margin-left:4px}
+
+
+.dc.del{color:var(--fg);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--risk) 35%,transparent)}
+.dc.del .sg{color:var(--risk)}
+
+
+.tool-add>.add[aria-disabled=true]{cursor:not-allowed;flex-wrap:wrap;column-gap:6px}
+.tool-add>.add[aria-disabled=true]:hover{background:none}
+.tool-add>.add[aria-disabled=true] .al,.set-side .btn[aria-disabled=true]{opacity:.5}
+.tool-add>.add .lim{color:var(--muted);font-weight:400}
+
+@media (max-width:640px){
+  .srv.tool.gone,.set-list .srv.tool.smr.gone{grid-template-columns:22px minmax(0,1fr) auto;grid-template-areas:"mk title more" ". stat more"}
+  .srv.tool.gone>.more{margin:0;align-self:center}
+  .srv.tool.gone>.more .btn{min-height:44px}
+  .srv.tool.tie .t{display:flex}
+  .srv.tool.tie>.mk.tiejack{align-self:center;margin-top:0}
+  .bx-mem>li.tie::after{top:calc(50% - 1px)}
+  .bx-mem>li.tie:last-child::before{height:50%}
+  .tool-add>.add[aria-disabled=true]{padding-block:var(--s2)}
+}
+/* Leave room for long identifiers, including tool-set names in narrow pickers. */
+.set-editor .tools-head{padding:0 0 var(--s3)}
+.set-editor .tools-head::before,.set-editor .tools-head::after{display:none}
+.set-head{align-items:start}
+.set-head>.stack{flex:1;min-width:0}
+.set-head input{width:100%}
+.set-side .cl .n span,.set-side .cl .sub{white-space:normal;overflow-wrap:anywhere}
+.srv.tool .srcs .chip{white-space:nowrap;min-width:0}
+.srv.tool .srcs .chip>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mkset-btn .bxmk{width:14px;height:14px}
+#set-name-message:empty{display:none}
+.pk-opt.set .side{max-width:14ch;white-space:normal;overflow-wrap:anywhere}
+.fstrip>li{min-width:0}
+.fstrip .jack{min-width:0;max-width:100%;height:auto;min-height:30px}
+.bx-mem[hidden]{display:none}
+.srv.tool.bx>.act .btn{white-space:normal}
+.srv.tool.tie .go{gap:3px}
+.srv.tool.tie .go .up{margin-left:0}
+.srv.tool.tie .go:not(:has(.gn)){flex:none}
+.srv.tool.tie .t b{flex:0 1 auto}
+.dc{max-width:100%;white-space:normal}
+.savecheck .acts .btn{min-height:32px}
+.set-list .srv.tool.dragging{opacity:.6}
+.set-list .srv.tool.drop-before{box-shadow:0 -2px var(--accent)}
+.set-list .srv.tool.drop-after{box-shadow:0 2px var(--accent)}
+@media (max-width:640px){
+  .tools-right .tools-count{flex-basis:auto}
+  .fstrip .jack,.set-side .btn,.savecheck .acts .btn,.srv.tool.tie .go,
+  .srv.tool.gone .lnk{min-height:44px}
+  .pk-opt.set{grid-template-columns:22px minmax(0,1fr);grid-template-areas:"mk n" ". u" ". side"}
+  .pk-opt.set .side{max-width:none}
+  .srv.tool.tie .t{gap:4px}
+  .srv.tool.tie .t .mcp-dot{flex:none}
+  .set-list .srv.tool.smr>.more{margin-right:0}
+}
+
 </style>
 </head>
 <body>
@@ -1336,7 +1587,7 @@ const groupNameEdits = new WeakMap();
 const advancedClasses = new WeakSet();
 const accountSaveErrors = new WeakMap();
 let pane = 'classes';
-let saved, draft, revision, selected, selectedGroup, classOrigins;
+let saved, draft, revision, selected, selectedGroup, selectedSet, classOrigins, setOrigins;
 let mobileList = true, setup, templates = [];
 let openRoute, changingAccount = false;
 let runs = [], runError;
@@ -1531,7 +1782,7 @@ async function copy(text, confirmation, fallbackNode) {
   }
 }
 
-function isDirty() { return draft && saved && JSON.stringify(saved) !== JSON.stringify(draft); }
+function isDirty() { return draft && saved && (JSON.stringify(saved) !== JSON.stringify(draft) || classTools.hasNameEdits()); }
 function sameConnection(a, b) {
   return b && a.id === b.id && a.home === b.home && a.provider === b.provider &&
     a.bin === b.bin && Boolean(a.riskAccepted) === Boolean(b.riskAccepted) &&
@@ -1685,6 +1936,7 @@ async function api(endpoint, { method = 'GET', data } = {}) {
 
 function acceptConfig(snapshot, keep = selected?.name) {
   const keepGroup = selectedGroup?.name;
+  const keepSet = selectedSet?.name;
   const accountsChanged = saved && JSON.stringify(saved.accounts) !== JSON.stringify(snapshot.config.accounts);
   if (removedRoute) hideToast();
   classTools.reset();
@@ -1697,6 +1949,8 @@ function acceptConfig(snapshot, keep = selected?.name) {
   revision = snapshot.revision;
   draft = structuredClone(saved);
   classOrigins = new WeakMap(draft.classes.map(cls => [cls, cls.name]));
+  setOrigins = new WeakMap((draft.toolSets ?? []).map(set => [set, set.name]));
+  selectedSet = draft.toolSets?.find(set => set.name === keepSet);
   selected = draft.classes.find(cls => cls.name === keep) ?? draft.classes[0];
   selectedGroup = groupByName(keepGroup);
   errors.clear();
@@ -1817,7 +2071,7 @@ document.addEventListener('visibilitychange', () => void readClaudeRunChecks());
 async function checkRoutes() {
   const generation = ++statusGeneration;
   if (!draft || expired || !['classes', 'accounts'].includes(pane)) return;
-  const cls = pane === 'classes' && !setup && !selectedGroup ? selected : undefined;
+  const cls = pane === 'classes' && !setup && !selectedGroup && !selectedSet ? selected : undefined;
   const otherClasses = pane === 'classes' && !setup ? draft.classes.filter(item => item !== cls &&
     item.routes.some(route => groupByName(route.group)?.mode === 'auto')) : [];
   const locations = new Map(draft.accounts.map(account => [account.id, capabilityLocation(account)]));
@@ -1835,7 +2089,7 @@ async function checkRoutes() {
     const reports = new Map(result.capabilities.map(([id, report]) => [locations.get(id), report]));
     const reportsChanged = JSON.stringify([...capabilityReports]) !== JSON.stringify([...reports]);
     capabilityReports = reports;
-    if (cls && pane === 'classes' && cls === selected && !setup && !selectedGroup) {
+    if (cls && pane === 'classes' && cls === selected && !setup && !selectedGroup && !selectedSet) {
       statuses = result.routes;
       if (reportsChanged && !openMenu) render();
       else {
@@ -1958,8 +2212,8 @@ function render(focusId) {
   if (usageView) panel.replaceChildren(usagePage());
   else if (connectView) panel.replaceChildren(connectPage());
   else if (pane === 'classes') {
-    panel.replaceChildren(setup || (!draft.classes.length && !groups().length) ? setupPage() : classesPage());
-    if (selected && !setup && !selectedGroup) queueCatalogs();
+    panel.replaceChildren(setup || (!draft.classes.length && !groups().length && !draft.toolSets?.length) ? setupPage() : classesPage());
+    if (selected && !setup && !selectedGroup && !selectedSet) queueCatalogs();
   } else if (pane === 'accounts') panel.replaceChildren(accountsPage());
   else if (pane === 'runs') panel.replaceChildren(runsPage());
   else if (pane === 'analytics') panel.replaceChildren(analyticsDetail ? analyticsRunPage() : analyticsPage());
@@ -1983,6 +2237,7 @@ function classNameError(name, duplicate) {
 
 function validateDraft() {
   errors.clear();
+  classTools.validateSets();
   groups().forEach((group, index) => {
     const path = `groups[${index}]`;
     const error = groupNameError(groupNameEdits.get(group) ?? group.name, group);
@@ -2031,8 +2286,10 @@ function mark(field, path, message = errors.get(path)) {
 function focusProblem() {
   const field = errors.keys().next().value;
   if (!field) return;
+  if (classTools.focusSetProblem(field)) return;
   const groupMatch = /^groups\[(\d+)\]\.(name|accounts|mode)$/.exec(field);
   if (groupMatch) {
+    selectedSet = undefined;
     selectedGroup = groups()[Number(groupMatch[1])];
     mobileList = false;
     setup = undefined;
@@ -2042,6 +2299,7 @@ function focusProblem() {
   }
   const match = /^classes\[(\d+)\](?:\.routes\[(\d+)\])?\.(.+)$/.exec(field);
   if (match) {
+    selectedSet = undefined;
     selectedGroup = undefined;
     selected = draft.classes[Number(match[1])];
     mobileList = false;
@@ -2080,7 +2338,7 @@ function renderSaveBar() {
     el('span', { class: 'sp' }),
     button('Discard', discard, { class: 'btn ghost', disabled: saving || review }),
     button([saving ? 'Saving…' : 'Save', el('span', { class: 'kbd', 'aria-hidden': 'true' }, '⌘S')], persist,
-      { id: 'save-config', class: review ? 'btn' : 'btn pri', disabled: saving || !isDirty(),
+      { id: 'save-config', class: review ? 'btn' : 'btn pri', disabled: saving || review || !isDirty(),
         'aria-expanded': String(review), 'aria-controls': 'tool-save-check' }));
 }
 
@@ -2120,7 +2378,7 @@ async function persist(approval) {
     void checkAccounts();
     if (setupAccount) focusId = `account-check-${setupAccount.id}`;
   } catch (error) {
-    if (classTools.showSaveError(error)) focusId = 'class-tools-heading';
+    if (classTools.showSaveError(error)) focusId = selectedSet ? 'set-name' : 'class-tools-heading';
     else {
       if (error.field) problem(error.field, error.message);
       else saveError = error.message;
@@ -2237,6 +2495,7 @@ function uniqueName(base, names) {
 }
 
 function newClass(source) {
+  selectedSet = undefined;
   const name = uniqueName(source ? source.name + '-copy' : 'new-class', draft.classes.map(cls => cls.name));
   selected = source ? { ...structuredClone(source), name } : { name, routes: [] };
   selectedGroup = undefined;
@@ -2250,6 +2509,7 @@ function newClass(source) {
 }
 
 function selectClass(cls) {
+  selectedSet = undefined;
   selected = cls;
   selectedGroup = undefined;
   openRoute = undefined;
@@ -2275,13 +2535,15 @@ function routeStrip(cls, index) {
 function classButtons() {
   return draft.classes.map((cls, index) => {
     const original = saved.classes.find(item => item.name === classOrigins.get(cls));
+    const toolsChange = classTools.classChanges(cls);
     const changed = JSON.stringify(original) !== JSON.stringify(cls);
     return button([el('span', { class: 'n' }, trunc(cls.name || 'Untitled'),
-      changed && el('span', { class: 'dirty', title: 'Not saved yet', 'aria-label': 'Unsaved changes' }),
+      (changed || toolsChange) && el('span', { class: 'dirty', title: toolsChange ? 'Tools change when you save' : 'Not saved yet',
+        'aria-label': toolsChange ? 'Tools change when you save' : 'Unsaved changes' }),
       cls.requires?.includes('browser') && chip('browser', 'tag')),
     el('span', { class: 'sub' }, routeStrip(cls, index),
       cls.routes[0]?.model && trunc(`${modelLabel(cls.routes[0])} · ${cls.routes[0].effort ?? 'Default'}`))], () => selectClass(cls), {
-      id: `class-select-${index}`, class: 'cl', 'aria-current': String(cls === selected && !selectedGroup),
+      id: `class-select-${index}`, class: 'cl', 'aria-current': String(cls === selected && !selectedGroup && !selectedSet),
     });
   });
 }
@@ -2292,9 +2554,9 @@ function classesPage() {
       ['Blank class', () => newClass()],
       ['From template…', launchSetup],
     ], 'new-class')),
-  el('div', { id: 'class-list', class: 'clist' }, classButtons()), groupsSidebar());
+  el('div', { id: 'class-list', class: 'clist' }, classButtons()), groupsSidebar(), classTools.setSidebar());
   return el('div', { class: `classes${mobileList ? ' list-view' : ''}` }, list,
-    selectedGroup ? groupEditor(selectedGroup) : selected && classEditor(selected));
+    selectedSet ? classTools.setEditor(selectedSet) : selectedGroup ? groupEditor(selectedGroup) : selected && classEditor(selected));
 }
 
 const autoReason = {
@@ -2311,6 +2573,7 @@ function groupNameError(name, group) {
 }
 
 function selectGroup(group, focusId = 'group-name') {
+  selectedSet = undefined;
   selectedGroup = group;
   setup = undefined;
   openRoute = undefined;
@@ -2629,6 +2892,7 @@ function groupAccountDialog(group, trigger) {
     const accounts = candidates.filter(account => picked.has(account)).map(account => account.id);
     if (group) group.accounts.push(...accounts);
     else {
+      selectedSet = undefined;
       selectedGroup = { name: name.value, accounts };
       (draft.groups ??= []).push(selectedGroup);
     }
@@ -2725,6 +2989,7 @@ function groupConversionDialog(plan, suggested, trigger) {
     const usedGroups = [...new Set(chosen.flatMap(item => item.changes.map(change => change.group)))];
     for (const group of usedGroups) if (proposed.includes(group)) (draft.groups ??= []).push(group);
     for (const item of chosen) item.cls.routes = item.after;
+    selectedSet = undefined;
     selectedGroup = usedGroups[0];
     openRoute = undefined;
     mobileList = false;
@@ -6285,7 +6550,7 @@ const signIns = (() => {
   }
 
   function isSelected() {
-    return classTarget ? classTools.visibleClass() === classTarget.cls :
+    return classTarget ? classTools.visibleEditor() === classTarget.cls :
       selectedHost === 'sign-ins' && (!connectMobileList || !narrow());
   }
 
@@ -6839,11 +7104,72 @@ const classTools = (() => {
     " and are passed to each provider's MCP settings."];
 
   let editor, picker, previewTimer, viewTimer, requested, view, viewError, lit, litTimer;
-  let saveCheck, saveIssue;
+  let saveCheck, saveIssue, makeSet, deletingSet;
+  let ghosts = new WeakMap();
+  let nameEdits = new Map();
+  let opened = new WeakSet();
+  const setLimit = 20;
+  const memberLimit = 30;
+  const setLimitError = "Switchboard holds up to 20 sets. Delete one you don't use.";
+  const memberLimitError = 'A set holds up to 30 tools.';
+  const refLimitError = 'A class can list up to 30 tools and sets.';
+  const sets = () => draft.toolSets ?? [];
+  const servers = () => draft.toolServers ?? [];
+  const usedBy = set => draft.classes.filter(cls => cls.tools?.some(ref => ref?.set === set.name));
+  const originalSet = set => saved.toolSets?.find(item => item.name === setOrigins.get(set));
+  const setPath = set => `toolSets[${sets().indexOf(set)}]`;
+  const setNameError = (name, set) => !/^[a-z\d_-]{1,64}$/i.test(name) ? nameError :
+    [...sets(), ...servers()].some(item => item !== set && item.name === name)
+      ? `Another tool or set is already called ${name}.` : undefined;
+  const count = (n, noun, plural = noun + 's') => `${n} ${n === 1 ? noun : plural}`;
+  const agoSet = cls => saved.classes.find(item => item.name === classOrigins.get(cls));
 
-  function visibleClass() {
-    return !expired && pane === 'classes' && !connectView && !usageView && !setup && !selectedGroup &&
-      (!mobileList || typeof matchMedia !== 'function' || !matchMedia('(max-width:640px)').matches) ? selected : undefined;
+  function visibleEditor() {
+    if (expired || pane !== 'classes' || connectView || usageView || setup ||
+        (mobileList && typeof matchMedia === 'function' && matchMedia('(max-width:640px)').matches)) return;
+    return selectedSet ?? (!selectedGroup ? selected : undefined);
+  }
+
+  function validateSets() {
+    if (sets().length > setLimit) problem('toolSets', setLimitError);
+    for (const set of sets()) {
+      const path = setPath(set);
+      const name = setNameError(nameEdits.get(set) ?? set.name, set);
+      if (name) problem(path + '.name', name);
+      if (set.servers.length > memberLimit) problem(path + '.servers', memberLimitError);
+      const seen = new Set();
+      set.servers.forEach((name, index) => {
+        if (!servers().some(server => server.name === name)) {
+          problem(`${path}.servers[${index}]`, `${name} isn't in the tool list anymore. Remove it from the set.`);
+        } else if (seen.has(name)) problem(`${path}.servers[${index}]`, `${name} is already in this set.`);
+        seen.add(name);
+      });
+    }
+    draft.classes.forEach((cls, index) => {
+      if ((cls.tools?.length ?? 0) > memberLimit) problem(`classes[${index}].tools`, refLimitError);
+      cls.tools?.forEach((ref, position) => {
+        if (ref?.set && !sets().some(set => set.name === ref.set)) {
+          problem(`classes[${index}].tools[${position}]`, `Set ${ref.set} doesn't exist anymore. Remove it.`);
+        }
+      });
+    });
+  }
+
+  function focusSetProblem(field) {
+    const set = /^toolSets\[(\d+)\]\.(.*)$/.exec(field);
+    if (set) {
+      selectSet(sets()[set[1]], set[2] === 'name' ? 'set-name' : 'set-members-heading');
+      return true;
+    }
+    const cls = /^classes\[(\d+)\]\.tools/.exec(field);
+    if (cls) {
+      selectClass(draft.classes[cls[1]]);
+      byId('class-tools-heading')?.focus();
+      return true;
+    }
+    if (field !== 'toolSets') return false;
+    byId('new-tool-set')?.focus();
+    return true;
   }
 
   function locateIssue(error, config) {
@@ -6851,6 +7177,7 @@ const classTools = (() => {
     const field = error.field.replace(/^(classes\[\d+\]) \([^)]+\)/, '$1');
     const server = /^toolServers\[(\d+)\](?:\.(.*))?$/.exec(field);
     const ref = /^classes\[(\d+)\]\.tools(?:\[(\d+)\](?:\.(server|set))?)?$/.exec(field);
+    const setField = /^toolSets\[(\d+)\]\.(name|servers)(?:\[(\d+)\])?$/.exec(field);
     const problem = { message: genericError };
     if (server) {
       const entry = config.toolServers?.[server[1]];
@@ -6870,7 +7197,7 @@ const classTools = (() => {
       const cls = config.classes[ref[1]];
       const entry = cls?.tools?.[ref[2]];
       Object.assign(problem, { className: cls?.name, ref: Number(ref[2]) });
-      if (ref[2] === undefined) problem.message = 'A class can list up to 30 tools.';
+      if (ref[2] === undefined) problem.message = refLimitError;
       else if (!ref[3]) problem.message = 'This tool entry is broken. Remove it and add it again.';
       else {
         const name = entry?.[ref[3]];
@@ -6879,6 +7206,18 @@ const classTools = (() => {
           ref[3] === 'set' ? `Set ${name} doesn't exist anymore. Remove it.` :
             `${name} isn't in the tool list anymore. Remove it.`;
       }
+    } else if (setField) {
+      const set = config.toolSets?.[setField[1]];
+      const key = setField[2];
+      const index = setField[3];
+      const name = set?.servers[index];
+      const duplicate = error.error?.endsWith('duplicate identifier');
+      Object.assign(problem, { setIndex: Number(setField[1]), input: key, member: index === undefined ? undefined : Number(index),
+        message: key === 'name' ? duplicate ? `Another tool or set is already called ${set?.name}.` : nameError :
+          index === undefined ? memberLimitError : duplicate ? `${name} is already in this set.` :
+            `${name} isn't in the tool list anymore. Remove it from the set.` });
+    } else if (field === 'toolSets') {
+      problem.message = setLimitError;
     } else if (field === 'toolServers') {
       problem.message = "Switchboard holds up to 30 tool servers. Delete one you don't use from the picker.";
     }
@@ -6892,8 +7231,9 @@ const classTools = (() => {
     saveError = 'Can’t save class tools.';
     const cls = draft.classes.find(item => item.name === issue.className ||
       item.tools?.some(ref => ref?.server === issue.server && issue.server !== undefined));
-    if (cls) {
-      selected = cls;
+    if (Number.isInteger(issue.setIndex) || cls) {
+      selectedSet = sets()[issue.setIndex];
+      if (cls) selected = cls;
       selectedGroup = undefined;
       mobileList = false;
       setup = undefined;
@@ -6907,14 +7247,18 @@ const classTools = (() => {
   const requestView = config => api('class-tools', { method: 'POST', data: { config } });
 
   function renderEditor(focusId) {
-    if (!editor || visibleClass() !== editor) return;
-    const old = byId('class-tools');
+    if (!editor || visibleEditor() !== editor) return;
+    const old = byId(editor === selectedSet ? 'tool-set-editor' : 'class-tools');
     if (!old) return;
     const active = document.activeElement;
     const restore = old.contains(active) ? active.id : undefined;
     const selection = restore && selectionOf(active);
-    if (!focusId && openMenu?.trigger && old.contains(openMenu.trigger)) return;
-    old.replaceWith(section(editor));
+    if (!focusId && active.id === 'tool-search' && picker?.mode === 'list') {
+      updatePicker(picker, active);
+      return;
+    }
+    if (!focusId && (active.id === 'set-name' || openMenu?.trigger && old.contains(openMenu.trigger))) return;
+    old.replaceWith(editor === selectedSet ? setEditor(editor) : section(editor));
     if (picker?.form) updateForm(picker);
     const field = focusId || restore;
     if (!field) return;
@@ -6928,17 +7272,18 @@ const classTools = (() => {
   }
 
   function sync() {
-    const cls = visibleClass();
-    signIns.syncClass(cls);
-    if (cls !== editor) {
+    const currentEditor = visibleEditor();
+    signIns.syncClass(currentEditor);
+    if (currentEditor !== editor) {
       clearTimeout(previewTimer);
       clearTimeout(viewTimer);
       picker = undefined;
       requested = undefined;
       viewError = undefined;
-      editor = cls;
+      makeSet = deletingSet = undefined;
+      editor = currentEditor;
     }
-    if (!cls) return;
+    if (!editor) return;
     if (picker?.form) updateForm(picker);
     const key = JSON.stringify(draft);
     if (key === requested?.key) return;
@@ -6963,8 +7308,9 @@ const classTools = (() => {
       }
       view = next;
       viewError = undefined;
-      if (next.oauthSupported && next.classes.find(cls => cls.class === editor.name)?.tools.some(tool =>
-        tool.status === 'unknown' && next.catalog.some(server => server.inDraft && server.name === tool.name && server.saved)) &&
+      const names = editor === selectedSet ? editor.servers : [...sourcesFor(config, editor).keys()];
+      if (next.oauthSupported && next.catalog.some(server => server.inDraft && server.saved &&
+        names.includes(server.name) && server.status === 'unknown') &&
         Date.now() < current.until) {
         viewTimer = setTimeout(() => void refresh(current), 2000);
       }
@@ -6972,6 +7318,7 @@ const classTools = (() => {
       if (current !== requested) return;
       viewError = locateIssue(error, config) ?? { load: true };
     }
+    refreshSetSidebar();
     renderEditor();
   }
 
@@ -6980,27 +7327,54 @@ const classTools = (() => {
     sync();
   }
 
-  function localTools(cls) {
-    const byName = new Map();
-    for (const ref of cls.tools ?? []) {
-      const set = draft.toolSets?.find(set => set.name === ref?.set);
-      const from = set ? { kind: 'set', set: set.name } : { kind: 'direct' };
-      for (const name of set?.servers ?? (ref?.server ? [ref.server] : [])) {
-        const sources = byName.get(name) ?? [];
-        sources.push(from);
-        byName.set(name, sources);
+  function sourcesFor(config, cls, omitSet) {
+    const sources = new Map();
+    const catalog = new Set(config.toolServers?.map(server => server.name));
+    for (const ref of cls?.tools ?? []) {
+      if (ref?.set && ref.set === omitSet) continue;
+      const from = ref?.set ? { kind: 'set', set: ref.set } : { kind: 'direct' };
+      const names = ref?.set ? config.toolSets?.find(set => set.name === ref.set)?.servers : [ref?.server];
+      for (const name of names ?? []) {
+        if (catalog.has(name)) sources.set(name, [...(sources.get(name) ?? []), from]);
       }
     }
+    return sources;
+  }
+
+  function differences(before, after) {
+    const previous = new Set(before);
+    const next = new Set(after);
+    return { gains: [...next].filter(name => !previous.has(name)), losses: [...previous].filter(name => !next.has(name)) };
+  }
+
+  function classDelta(cls) {
+    return differences(sourcesFor(saved, agoSet(cls)).keys(), sourcesFor(draft, cls).keys());
+  }
+
+  function classChanges(cls) {
+    const { gains, losses } = classDelta(cls);
+    return Boolean(gains.length || losses.length);
+  }
+
+  function setDelta(cls, set) {
+    const { gains, losses } = classDelta(cls);
+    const previous = originalSet(set);
+    return { gains: gains.filter(name => set.servers.includes(name)),
+      losses: losses.filter(name => previous?.servers.includes(name)) };
+  }
+
+  function serverInfo(server) {
+    const info = view?.catalog.find(entry => entry.inDraft && entry.name === server.name && sameDefinition(server, entry));
+    return info ?? { ...server, saved: saved.toolServers?.some(entry => sameDefinition(entry, server)),
+      status: 'unknown', classes: [], sets: [], hosts: [] };
+  }
+
+  function localTools(cls) {
     const remote = view?.classes.find(item => item.class === cls.name);
-    return [...byName].flatMap(([name, from]) => {
-      const server = draft.toolServers?.find(entry => entry.name === name);
-      if (!server) return [];
-      const info = view?.catalog.find(entry => entry.inDraft && entry.name === name);
-      const current = info && sameDefinition(server, info);
-      const known = current ? info : { ...server, saved: saved.toolServers?.some(entry => sameDefinition(entry, server)),
-        status: 'unknown', classes: [], sets: [], hosts: [] };
-      const effective = current && remote?.tools.find(tool => tool.name === name);
-      return [{ ...effective, name, from, server: known }];
+    return [...sourcesFor(draft, cls)].map(([name, from]) => {
+      const server = serverInfo(servers().find(entry => entry.name === name));
+      const effective = view?.catalog.includes(server) && remote?.tools.find(tool => tool.name === name);
+      return { ...effective, name, from, server };
     });
   }
 
@@ -7056,19 +7430,19 @@ const classTools = (() => {
     return [...new Set(hosts.map(key => appLabels[key]).filter(Boolean))].join(' · ');
   }
 
-  function collision(tool) {
+  function collision(tool, set, className) {
     const { hostUrls, lastRun } = tool.conflict;
     const branch = (side, label, address, status) => el('li', { class: side },
       el('span', { class: 'k' }, label), el('span', { class: 'box' }, target(address)),
       chip(status, side === 'app' ? 'ok' : 'tag muted'));
     return [
       el('ul', { class: 'fork', role: 'list' },
-        branch('this', 'This class', tool.server.url ?? tool.server.resolvedCommand ?? tool.server.command, 'held back'),
+        branch('this', set ? 'This set' : 'This class', tool.server.url ?? tool.server.resolvedCommand ?? tool.server.command, 'held back'),
         hostUrls.map(url => branch('app', appNames(view.catalog.find(entry => !entry.inDraft && entry.url === url)?.hosts ?? []) ||
           'The app', url, 'runs'))),
       el('p', { class: 'fork-fix' },
         !hostUrls.length && `An app also sends a tool named ${tool.name}; runs use the app's. `,
-        'Rename this one so runs get both.', lastRun && el('span', { class: 'when' }, ' Happened on the last run.')),
+        className ? `Rename this one so ${className} gets both.` : 'Rename this one so runs get both.', lastRun && el('span', { class: 'when' }, ' Happened on the last run.')),
     ];
   }
 
@@ -7100,9 +7474,10 @@ const classTools = (() => {
     return el('span', { class: 'break' }, wrappedTarget(parts));
   }
 
-  function toolRow(cls, tool, status, routes, run, issue) {
+  function toolRow(cls, tool, status, routes, run, issue, { set, member = false, index, conflictClass } = {}) {
     const { server, name, from } = tool;
-    const id = rowId(name);
+    const id = set ? 'set-tool-' + name : rowId(name);
+    const move = (to, control) => moveMember(set, index, to, id + '-' + control);
     const misses = run?.unavailable.filter(item => item.source === 'class' && item.name === name) ?? [];
     const signIn = signIns.classRow(cls, server, id, view?.oauthSupported && server.saved && !tool.conflict && !viewError);
     const [tone, glyph, label, hint] = status;
@@ -7115,15 +7490,17 @@ const classTools = (() => {
       command && el('div', { class: 'cline' }, el('span', { class: 'k' }, 'In'),
         el('span', { class: 'cmdline break' }, target(folder(server))), checkout(server.inCheckout?.cwd)),
       ...misses.map(classMiss),
-      tool.conflict && collision(tool),
+      tool.conflict && [conflictClass && el('strong', { class: 'mcp-status warn' }, 'Name conflict in ' + conflictClass),
+        collision(tool, set, conflictClass)],
       issue?.server === name && el('p', { class: 'ferr' }, issue.message),
       signIn.detail,
     ].filter(Boolean);
-    return el('li', { class: `srv tool ${tone}${lit === name ? ' lit' : ''}${issue?.server === name ? ' bad' : ''}`, id,
+    return el('li', { class: `srv tool ${tone}${set ? ' smr' : ''}${lit === name || set && !originalSet(set)?.servers.includes(name) ? ' lit' : ''}${issue?.server === name ? ' bad' : ''}`, id,
       'aria-busy': signIn.phase === 'checking' ? 'true' : undefined },
+    set && reorderHandle(index, set.servers.length, id, 'Move ' + name, '.set-list > .smr:not(.gone)', move),
     marker(signIn.phase === 'waiting' ? 'acc spin' : tone === 'held' ? (glyph ? 'warn' : 'mcp-ring') : tone, glyph),
     el('div', { class: 't' }, el('b', { id: id + '-title', tabindex: 0 }, name),
-      el('span', { class: 'srcs' }, from.map(source => source.kind === 'direct'
+      (!member || from.length > 1) && el('span', { class: 'srcs' }, from.map(source => source.kind === 'direct'
         ? el('span', { class: 'src' }, 'Direct') : sourceChip(source.set)))),
     el('div', { class: 'meta' }, el('strong', { class: 'mcp-status ' + (tone === 'held' ? 'warn' : tone === 'unk' ? 'muted' : tone) }, textStatus),
       !tool.conflict && [dot(), el('span', { class: 'target' }, serverTarget(server), checkout(server.inCheckout?.command))],
@@ -7131,10 +7508,13 @@ const classTools = (() => {
     el('div', { class: 'act' }, action),
     routeTiles(routes, tool, tone, misses),
     menuButton('⋯', 'Actions for ' + name, [
+      ...(set ? [['Move up', () => move(index - 1, 'actions'), index === 0],
+        ['Move down', () => move(index + 1, 'actions'), index === set.servers.length - 1]] : []),
       ['Edit…', () => openForm(cls, command ? 'command' : 'url', server)],
       ['Rename…', () => openForm(cls, 'rename', server)],
-      ...removals.map(ref => [ref.server ? `Remove from ${cls.name}` : `Remove set ${ref.set} from ${cls.name}`,
-        () => removeRef(cls, ref, name)]),
+      ...(set ? [['Remove from set', () => removeMember(set, index, id)]] :
+        removals.filter(ref => !member || ref.server).map(ref => [ref.server ? `Remove from ${cls.name}` : `Remove set ${ref.set} from ${cls.name}`,
+          () => removeRef(cls, ref, name)])),
     ], id + '-actions', 'ib'),
     extras.length > 0 && el('div', { class: 'x' }, extras));
   }
@@ -7194,6 +7574,466 @@ const classTools = (() => {
     return svg;
   }
 
+  function setGlyph() {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    for (const [cx, cy, r] of [[8, 8, 6.75], [8, 5.4, 1.7], [5.6, 9.6, 1.7], [10.4, 9.6, 1.7]]) {
+      const circle = document.createElementNS(ns, 'circle');
+      circle.setAttribute('cx', cx);
+      circle.setAttribute('cy', cy);
+      circle.setAttribute('r', r);
+      if (r > 2) {
+        circle.setAttribute('fill', 'none');
+        circle.setAttribute('stroke', 'currentColor');
+        circle.setAttribute('stroke-width', '1.5');
+      }
+      svg.append(circle);
+    }
+    return el('span', { class: 'bxmk', 'aria-hidden': 'true' }, svg);
+  }
+
+  function memberDots(names, tone) {
+    return el('span', { class: 'mdots', 'aria-hidden': 'true' },
+      names.map((name, index) => el('i', { class: tone(name, index) })));
+  }
+
+  function deltaChips({ gains, losses }) {
+    return el('span', { class: 'dlt', 'aria-hidden': 'true' },
+      gains.length > 0 && el('span', { class: 'd plus' }, '+' + gains.length),
+      losses.length > 0 && el('span', { class: 'd minus' }, '−' + losses.length));
+  }
+
+  function deltaText({ gains, losses }) {
+    return [gains.length && 'gains ' + gains.join(', '), losses.length && 'loses ' + losses.join(', ')].filter(Boolean).join('. ');
+  }
+
+  function setLabel(set) {
+    return [el('span', { class: 'mcp-set-label' }, 'SET'), ' ', set.name];
+  }
+
+  function setSidebar() {
+    const limit = sets().length >= setLimit;
+    return el('section', { class: 'group-side set-side', 'aria-labelledby': 'tool-sets-heading' },
+      el('div', { class: 'between space-below' }, el('h2', { id: 'tool-sets-heading' }, 'Tool sets',
+        limit && el('span', { class: 'set-lim' }, sets().length + ' / ' + setLimit)),
+      button('+ New', () => {
+        if (!limit) createSet(uniqueName('new-set', [...sets(), ...servers()].map(item => item.name)));
+      }, { id: 'new-tool-set', 'aria-label': 'New tool set', 'aria-disabled': limit ? 'true' : undefined,
+        title: limit ? 'Switchboard holds up to 20 sets.' : undefined })),
+      sets().length ? el('div', { class: 'clist' }, sets().map((set, index) => {
+        const classes = usedBy(set);
+        const dirty = JSON.stringify(set) !== JSON.stringify(originalSet(set));
+        const status = name => {
+          const server = servers().find(server => server.name === name);
+          return server ? rowStatus({ server: serverInfo(server) })[0] : 'err';
+        };
+        return button([el('span', { class: 'n' }, trunc(set.name || 'Untitled'),
+          dirty && el('span', { class: 'dirty', title: 'Not saved yet', 'aria-label': 'Unsaved changes' })),
+        el('span', { class: 'sub' }, memberDots(set.servers, status),
+          set.servers.length ? count(set.servers.length, 'tool') : 'Empty',
+          ' · ', classes.length ? count(classes.length, 'class', 'classes') : 'Not used')],
+        () => selectSet(set, matchMedia('(max-width:640px)').matches ? 'back-sets' : 'set-select-' + index), {
+          id: 'set-select-' + index, class: 'cl', 'aria-current': String(set === selectedSet),
+          title: classes.length ? 'Feeds ' + classes.map(cls => cls.name).join(', ') : undefined,
+        });
+      })) : el('p', { class: 'sets-none muted small' }, 'None yet'),
+      sets().length > setLimit && el('p', { class: 'ferr' }, setLimitError));
+  }
+
+  function selectSet(set, focusId = 'set-name') {
+    selectedSet = set;
+    selectedGroup = undefined;
+    setup = undefined;
+    openRoute = undefined;
+    mobileList = false;
+    render(focusId);
+  }
+
+  function createSet(name, names = []) {
+    const set = { name, servers: names };
+    (draft.toolSets ??= []).push(set);
+    selectSet(set);
+    byId('set-name')?.select?.();
+    return set;
+  }
+
+  function refreshSetSidebar() {
+    const sidebar = byId('tool-sets-heading')?.closest('.set-side');
+    if (sidebar && !sidebar.contains(document.activeElement)) sidebar.replaceWith(setSidebar());
+  }
+
+  function renameSet(set, name) {
+    const error = setNameError(name, set);
+    if (error) nameEdits.set(set, name);
+    else {
+      nameEdits.delete(set);
+      const previous = set.name;
+      set.name = name;
+      for (const cls of draft.classes) for (const ref of cls.tools ?? []) {
+        if (ref?.set === previous) ref.set = name;
+      }
+    }
+    saveIssue = saveError = saveCheck = undefined;
+    const input = byId('set-name');
+    input.classList.remove('err');
+    input.removeAttribute('aria-invalid');
+    input.removeAttribute('aria-describedby');
+    byId('set-name-message').replaceChildren(...(error ? [mark(input, setPath(set) + '.name', error)] : []));
+    if (triedSave) validateDraft();
+    refreshSetSidebar();
+    renderSaveBar();
+  }
+
+  function classRoutes(cls) {
+    return cls.routes.flatMap(route => {
+      const account = routeAccount(route);
+      return account ? [{ provider: account.provider, label: route.group ?? account.id }] : [];
+    });
+  }
+
+  function setFeeds(set) {
+    const classes = usedBy(set);
+    const available = draft.classes.filter(cls => !classes.includes(cls));
+    const agy = classes.some(cls => classRoutes(cls).some(route => route.provider === 'agy'));
+    return el('section', { class: 'feeds', 'aria-labelledby': 'set-feeds-heading' },
+      el('div', { class: 'feeds-head' }, el('h3', { id: 'set-feeds-heading' }, 'Feeds'),
+        el('span', { class: 'small muted' }, classes.length ? 'Used by ' + count(classes.length, 'class', 'classes') : 'Not used')),
+      el('ul', { class: 'fstrip' + (classes.length ? '' : ' none'), role: 'list' },
+        !classes.length && el('li', { class: 'fnone small muted' }, 'Not in any class yet'),
+        classes.map(cls => {
+          const delta = setDelta(cls, set);
+          const dirty = delta.gains.length || delta.losses.length;
+          const unsupported = classRoutes(cls).filter(route => route.provider === 'agy');
+          const conflicts = localTools(cls).filter(tool => set.servers.includes(tool.name) && tool.conflict);
+          const details = [deltaText(delta), ...unsupported.map(route => route.label + " runs without this set's tools"),
+            ...conflicts.map(tool => tool.name + ' is held back here: name conflict')].filter(Boolean);
+          const title = cls.name + (details.length ? ': ' + details.join('. ') + '.' : '.');
+          return el('li', {}, button([el('span', { class: 'jn break' }, cls.name), deltaChips(delta),
+            unsupported.length > 0 && el('span', { class: 'rstrip', 'aria-hidden': 'true' },
+              el('span', { class: 'rs off' }, tile('agy', true, true))),
+            conflicts.length > 0 && el('span', { class: 'wb', 'aria-hidden': 'true' }, '!')], () => selectClass(cls), {
+            id: 'set-feed-' + draft.classes.indexOf(cls),
+            class: 'jack' + (dirty ? ' lit' : '') + (unsupported.length || conflicts.length ? ' warned' : ''), title,
+            'aria-label': title + ' Open ' + cls.name + '.',
+          }));
+        }),
+        el('li', { class: 'fadd' }, available.length ? menuButton('+ Add to class ▾', 'Add set to class',
+          available.map(cls => [cls.name, () => addSetRef(cls, set, 'set-feed-' + draft.classes.indexOf(cls)),
+            (cls.tools?.length ?? 0) >= memberLimit, refLimitError]), 'set-add-class') :
+          button('+ Add to class', () => {}, { id: 'set-add-class', disabled: true }))),
+      agy && el('p', { class: 'tools-legend' }, 'agy routes run without these tools'));
+  }
+
+  function addSetRef(cls, set, focusId) {
+    if ((cls.tools?.length ?? 0) >= memberLimit || cls.tools?.some(ref => ref?.set === set.name)) return;
+    (cls.tools ??= []).push({ set: set.name });
+    picker = undefined;
+    editDraft(focusId ?? bundleId(set) + '-toggle');
+    announce(`Added set ${set.name} to ${cls.name}. Not saved yet.`);
+  }
+
+  function deletePanel(set) {
+    const cancel = () => {
+      deletingSet = undefined;
+      renderEditor('set-actions');
+    };
+    return el('section', { class: 'sdel', role: 'group', 'aria-labelledby': 'set-delete-heading', onkeydown: event => {
+      if (event.key === 'Escape' && !openMenu) { event.preventDefault(); cancel(); }
+    } }, el('h3', { id: 'set-delete-heading' }, `Delete set ${set.name}?`),
+    usedBy(set).length ? el('div', { class: 'sdel-lose' }, el('span', { class: 'k' }, 'Loses its tools'),
+      usedBy(set).map(cls => {
+        const before = sourcesFor(draft, cls);
+        const after = sourcesFor(draft, cls, set.name);
+        const { losses } = differences(before.keys(), after.keys());
+        const keeps = set.servers.filter(name => after.has(name));
+        const title = [losses.length && 'Loses ' + losses.join(', '), keeps.length && 'Keeps ' + keeps.join(', ')].filter(Boolean).join('. ');
+        return el('span', { class: 'chip tag mono lose', title, 'aria-label': cls.name + '. ' + (title || 'No tools change.') },
+          cls.name, el('span', { class: 'd minus' }, '−' + losses.length));
+      })) : el('p', { class: 'muted small' }, 'No class uses it.'),
+    el('div', { class: 'acts' }, button('Cancel', cancel, { id: 'set-delete-cancel' }), button('Delete set', () => {
+      for (const cls of usedBy(set)) cls.tools = cls.tools.filter(ref => ref?.set !== set.name);
+      sets().splice(sets().indexOf(set), 1);
+      nameEdits.delete(set);
+      selectedSet = undefined;
+      mobileList = true;
+      editDraft('new-tool-set');
+      announce(`Deleted set ${set.name}. Not saved yet.`);
+    }, { id: 'set-delete-confirm', class: 'btn danger' })));
+  }
+
+  function memberOrder(set) {
+    const order = set.servers.map((name, index) => ({ name, index }));
+    for (const ghost of ghosts.get(set) ?? []) {
+      const index = order.findIndex(entry => entry.name === ghost.next);
+      const previous = order.findLastIndex(entry => entry.name === ghost.previous);
+      order.splice(index >= 0 ? index : previous >= 0 ? previous + 1 : Math.min(ghost.index, order.length), 0, ghost);
+    }
+    return order;
+  }
+
+  function removeMember(set, index, id) {
+    const [name] = set.servers.splice(index, 1);
+    const list = ghosts.get(set) ?? [];
+    if (!list.some(ghost => ghost.name === name) && !set.servers.includes(name) && servers().some(server => server.name === name)) {
+      list.push({ name, index, gone: true, previous: set.servers[index - 1], next: set.servers[index] });
+      ghosts.set(set, list);
+      editDraft(id + '-undo');
+      announce(`${name} removed from ${set.name}. It leaves when you save.`);
+    } else editDraft('set-members-heading');
+  }
+
+  function restoreMember(set, name) {
+    if (set.servers.length >= memberLimit) return;
+    const order = memberOrder(set);
+    const index = order.findIndex(entry => entry.gone && entry.name === name);
+    if (index < 0) return;
+    set.servers.splice(order.slice(0, index).filter(entry => !entry.gone).length, 0, name);
+    ghosts.set(set, ghosts.get(set).filter(entry => entry.name !== name));
+    picker = undefined;
+    editDraft(selectedSet ? 'set-tool-' + name + '-actions' : rowId(name) + '-actions');
+    announce(`${name} restored to ${set.name}.`);
+  }
+
+  function moveMember(set, from, to, focusId) {
+    if (to < 0 || to >= set.servers.length) return;
+    const [name] = set.servers.splice(from, 1);
+    set.servers.splice(to, 0, name);
+    editDraft(focusId);
+    announce(`${name} moved to ${to + 1} of ${set.servers.length}.`);
+  }
+
+  function ghostRow(set, name, cls) {
+    const direct = cls?.tools?.some(ref => ref?.server === name);
+    const id = (cls ? bundleId(set) + '-' : 'set-tool-') + name;
+    return el('li', { class: 'srv tool gone' + (cls ? '' : ' smr') },
+      marker('gone', '−'), el('div', { class: 't' },
+        el('b', {}, el('s', { 'aria-hidden': 'true' }, name), el('span', { class: 'sr-only' }, name + ', removed'))),
+      el('div', { class: 'meta' }, el('span', { class: 'mcp-status gone-s' }, direct ?
+        ['Leaves the set · still runs from ', button('Direct ↓', () => focusTool(name), { class: 'lnk' })] : 'Leaves when you save')),
+      el('div', { class: 'more' }, button('Undo', () => restoreMember(set, name), {
+        id: id + '-undo', class: 'btn ghost', 'aria-label': 'Undo removing ' + name,
+        disabled: set.servers.length >= memberLimit, title: set.servers.length >= memberLimit ? memberLimitError : undefined,
+      })));
+  }
+
+  function badMember(set, { name, index }, message) {
+    return el('li', { class: 'srv tool smr bad' }, marker('err', '✕'),
+      el('div', { class: 't' }, el('b', {}, name)),
+      el('div', { class: 'meta' }, el('span', { class: 'mcp-status risk' }, message)),
+      el('div', { class: 'act' }, button('Remove', () => removeMember(set, index, 'set-tool-' + name))));
+  }
+
+  function setEditor(set) {
+    const id = 'set-name';
+    const value = nameEdits.get(set) ?? set.name;
+    const name = input(value, { id, class: 'big', autocomplete: 'off' }, value => renameSet(set, value));
+    const issue = saveIssue ?? viewError;
+    const ownIssue = issue?.setIndex === sets().indexOf(set) ? issue : undefined;
+    const error = setNameError(value, set) ?? (ownIssue?.input === 'name' ? ownIssue.message : undefined);
+    const limit = set.servers.length >= memberLimit;
+    const active = picker?.cls === set;
+    const classTools = usedBy(set).map(cls => ({ cls, tools: localTools(cls) }));
+    return el('article', { class: 'card editor set-editor', id: 'tool-set-editor', 'aria-labelledby': 'set-name-label' },
+      button('‹ Classes', () => { mobileList = true; render('set-select-' + sets().indexOf(set)); },
+        { id: 'back-sets', class: 'back muted small' }),
+      el('div', { class: 'between set-head' },
+        el('div', { class: 'stack' }, el('label', { id: 'set-name-label', class: 'lbl', for: id }, 'Set name'), name,
+          el('div', { id: 'set-name-message' }, mark(name, setPath(set) + '.name', error)), el('p', { class: 'small muted' }, 'Classes add this set as one entry in Tools.')),
+        menuButton('⋯', 'Set actions', [['Delete set', () => { deletingSet = set; renderEditor('set-delete-cancel'); }]],
+          'set-actions', 'ib')),
+      deletingSet === set && deletePanel(set), setFeeds(set),
+      viewError?.load && banner("Couldn't check sign-ins.", 'risk', button('Try again', reload, { id: 'retry-set-tools' })),
+      el('section', { 'aria-labelledby': 'set-members-heading' },
+        el('div', { class: 'tools-head' }, el('div', { class: 'row' },
+          el('h2', { id: 'set-members-heading', tabindex: -1 }, 'Tools'), el('span', { class: 'small muted' }, 'in this order')),
+        el('span', { class: 'tools-count' + (limit ? ' at-limit' : '') },
+          el('b', { class: 'num' }, set.servers.length), ' / ' + memberLimit)),
+        set.servers.length > memberLimit && el('p', { class: 'ferr', role: 'alert' }, memberLimitError),
+        el('ul', { class: 'srvs tools-list set-list', role: 'list' },
+          !set.servers.length && el('li', { class: 'tools-empty' }, el('span', { class: 'jack', 'aria-hidden': 'true' }, plugIcon()),
+            el('div', {}, el('strong', {}, 'No tools yet'), el('p', { class: 'small muted' }, 'Add the tools this set brings.'))),
+          memberOrder(set).map(entry => {
+            const { name, index, gone } = entry;
+            if (gone) return ghostRow(set, name);
+            const duplicate = set.servers.indexOf(name) !== index;
+            const message = duplicate ? `${name} is already in this set.` :
+              errors.get(`${setPath(set)}.servers[${index}]`) ?? (ownIssue?.member === index ? ownIssue.message : undefined);
+            if (message) return badMember(set, entry, message);
+            const definition = servers().find(server => server.name === name);
+            if (!definition) return badMember(set, entry, `${name} isn't in the tool list anymore. Remove it from the set.`);
+            const conflicts = classTools.flatMap(({ cls, tools }) => tools.filter(tool => tool.name === name && tool.conflict)
+              .map(tool => ({ ...tool, className: cls.name })));
+            const first = conflicts[0];
+            const tool = { name, from: [], server: serverInfo(definition), conflict: first?.conflict };
+            const invalid = issue?.server === name ? issue : undefined;
+            return toolRow(set, tool, rowStatus(tool), [], undefined, invalid, { set, index, conflictClass: first?.className });
+          }),
+          el('li', { class: 'tool-add' + (active ? ' open' : '') }, active ? pickerScreen(picker) :
+            button([el('span', { class: 'al' }, '+ Add tool'),
+              limit && el('span', { class: 'lim', id: 'set-add-limit' }, ' · ' + memberLimitError)],
+            () => { if (!limit) openPicker(set); }, { id: 'add-set-tool', class: 'add',
+              'aria-disabled': limit ? 'true' : undefined, 'aria-describedby': limit ? 'set-add-limit' : undefined })))));
+  }
+
+  const bundleId = set => 'class-set-' + sets().indexOf(set);
+  const bundleRef = (cls, name) => cls.tools?.find(ref => ref?.set === name);
+  function openBundle(cls, name) {
+    const ref = bundleRef(cls, name);
+    if (ref) opened.add(ref);
+  }
+
+  function focusTool(name, gatheredIn) {
+    if (gatheredIn) {
+      openBundle(selected, gatheredIn);
+      renderEditor(rowId(name) + '-title');
+    }
+    const title = byId(rowId(name) + '-title');
+    title?.focus();
+    title?.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  function tieRow(name, first, remove) {
+    const source = first ? 'set ' + first : 'Direct';
+    return el('li', { class: 'srv tool tie' + (remove ? ' removable' : '') }, marker('tiejack', ''),
+      el('div', { class: 't' }, el('b', { title: name }, name), dot(),
+        el('span', { class: 'tie-l' }, 'from ', button(first ?
+          [el('span', { class: 'mcp-set-label' }, 'SET'), el('span', { class: 'gn' }, first), el('span', { class: 'up' }, '↑')] :
+          ['Direct', el('span', { class: 'up' }, '↑')], () => focusTool(name, first), {
+          class: 'go', title: source, 'aria-label': `${name} runs from ${source} above. Go to it.`,
+        }))),
+      remove && menuButton('⋯', 'Actions for direct entry ' + name, [['Remove direct entry', remove]], 'direct-' + name + '-actions', 'ib'));
+  }
+
+  function bundle(cls, ref, set, tools, routes, run, issue) {
+    const id = bundleId(set);
+    const original = originalSet(set);
+    const delta = setDelta(cls, set);
+    const dirty = JSON.stringify(original?.servers) !== JSON.stringify(set.servers);
+    const entries = set.servers.map(name => tools.get(name)).filter(Boolean);
+    const states = entries.map(rowStatus);
+    const held = entries.filter((_, index) => states[index][0] === 'held');
+    const lock = Boolean(held.length || ghosts.get(set)?.length || set.servers.some(name => !tools.has(name)));
+    const open = lock || opened.has(ref);
+    const checking = Boolean(viewError?.load || states.some(([, , label]) => label === 'Checking…'));
+    const tone = held.length === entries.length && held.length ? 'held' :
+      states.some(([tone]) => tone === 'ok') ? 'ok' : 'unk';
+    const linkedElsewhere = tool => tool.from[0]?.set !== set.name;
+    const empty = !set.servers.length;
+    const title = empty ? 'Empty set' : count(set.servers.length, 'tool');
+    const toggle = el('button', { type: 'button', class: 'bx-toggle', id: id + '-toggle',
+      'aria-controls': id + '-members', 'aria-expanded': String(open),
+      'aria-label': `Tools in set ${set.name}, ${title}${held.length ? ', ' + held.length + ' held back' : ''}`,
+      'aria-disabled': lock || empty ? 'true' : undefined,
+      title: held.length ? `Stays open while ${held.map(tool => tool.name).join(', ')} needs attention` :
+        lock ? 'Stays open while removed tools can be restored' : set.servers.join(', '),
+      onclick: () => {
+        if (lock || empty) return;
+        if (open) opened.delete(ref);
+        else opened.add(ref);
+        renderEditor(id + '-toggle');
+      },
+    }, el('span', { class: 'chev', 'aria-hidden': 'true' }, '›'), el('span', { class: 'nm' }, setLabel(set)),
+    memberDots(set.servers, name => {
+      const tool = tools.get(name);
+      if (!tool) return checking ? 'unk' : 'err';
+      if (linkedElsewhere(tool)) return 'tie';
+      if (tool.server.inCheckout?.cwd || tool.server.inCheckout?.command) return 'warn';
+      return rowStatus(tool)[0];
+    }), el('span', { class: 'cnt' }, checking && !empty ? 'Checking…' : title, held.length > 0 &&
+      el('span', { class: 'held' }, ' · ' + held.length + ' held back')), dirty && deltaChips(delta));
+    const edit = () => selectSet(set);
+    return el('li', { class: 'srv tool bx ' + tone + (dirty ? ' lit' : ''), id },
+      setGlyph(), toggle,
+      empty && el('div', { class: 'act' }, button('Add tools', () => { edit(); openPicker(set); })),
+      !empty && routeTiles(routes, { name: set.name }, tone, []),
+      menuButton('⋯', 'Actions for set ' + set.name, [
+        [`Edit set ${set.name}…`, edit], [`Remove set ${set.name} from ${cls.name}`, () => removeRef(cls, ref, set.name)],
+      ], id + '-actions', 'ib'),
+      el('ul', { class: 'bx-mem', id: id + '-members', role: 'list', hidden: !open }, open && memberOrder(set).map(entry => {
+        if (entry.gone) return ghostRow(set, entry.name, cls);
+        const tool = tools.get(entry.name);
+        if (!tool) return badMember(set, entry, `${entry.name} isn't in the tool list anymore. Edit the set.`);
+        return linkedElsewhere(tool) ? tieRow(tool.name, tool.from[0]?.set) :
+          toolRow(cls, tool, rowStatus(tool), routes, run, issue, { member: true });
+      })));
+  }
+
+  function classToolRows(cls, allTools, routes, run, issue) {
+    const tools = new Map(allTools.map(tool => [tool.name, tool]));
+    return (cls.tools ?? []).flatMap((ref, index) => {
+      const key = `classes[${draft.classes.indexOf(cls)}].tools[${index}]`;
+      const error = errors.get(key) ?? (issue?.className === cls.name && index === issue.ref ? issue.message : undefined);
+      if (error) return [badRef(cls, { ref: index, message: error })];
+      if (ref?.set) {
+        const set = sets().find(set => set.name === ref.set);
+        return [set ? bundle(cls, ref, set, tools, routes, run, issue) : badRef(cls, {
+          ref: index, message: `Set ${ref.set} doesn't exist anymore. Remove it.`,
+        })];
+      }
+      const tool = tools.get(ref?.server);
+      if (!tool) return [];
+      const first = tool.from[0]?.set;
+      return [first ? tieRow(tool.name, first, () => removeRefAt(cls, index, tool.name)) :
+        toolRow(cls, tool, rowStatus(tool), routes, run, issue)];
+    });
+  }
+
+  function lightRow(name) {
+    clearTimeout(litTimer);
+    lit = name;
+    litTimer = setTimeout(() => {
+      lit = undefined;
+      (byId(rowId(name)) ?? byId('set-tool-' + name))?.classList.remove('lit');
+    }, 1400);
+  }
+
+  function makeSetPicker(cls) {
+    const state = makeSet;
+    const close = () => { makeSet = undefined; renderEditor('make-class-tool-set'); };
+    const controls = el('div', { id: 'make-set-error', class: 'ferr', role: 'alert', hidden: true });
+    const field = input(state.name, { id: 'make-set-name', maxlength: 64 }, value => {
+      state.name = value;
+      controls.hidden = true;
+    });
+    return el('section', { class: 'picker mkset', 'aria-labelledby': 'tool-picker-heading',
+      onkeydown: event => { if (event.key === 'Escape') { event.preventDefault(); close(); } } },
+    pickerHead(`Make a set from ${cls.name}'s tools`, close),
+    el('form', { class: 'stack', onsubmit: event => {
+      event.preventDefault();
+      const refs = cls.tools.filter(ref => state.names.has(ref?.server));
+      const error = setNameError(state.name) ?? (sets().length >= setLimit ? setLimitError :
+        refs.length < 2 ? 'Choose at least two tools to move.' : undefined);
+      if (error) {
+        controls.textContent = error;
+        controls.hidden = false;
+        (refs.length < 2 ? byId('make-set-pick') : field)?.focus();
+        return;
+      }
+      const set = { name: state.name, servers: refs.map(ref => ref.server) };
+      (draft.toolSets ??= []).push(set);
+      const first = cls.tools.indexOf(refs[0]);
+      cls.tools = cls.tools.filter(ref => !refs.includes(ref));
+      const ref = { set: set.name };
+      cls.tools.splice(first, 0, ref);
+      opened.add(ref);
+      makeSet = undefined;
+      editDraft(bundleId(set) + '-toggle');
+      toast(`Made set ${set.name}. Runs get the same tools.`);
+    } },
+    el('div', { class: 'mk-grid' }, el('div', {}, el('label', { class: 'lbl', for: 'make-set-name' }, 'Set name'), field),
+      el('fieldset', { class: 'mk-pick', id: 'make-set-pick', tabindex: -1 }, el('legend', { class: 'lbl' }, 'Tools to move'),
+        localTools(cls).filter(tool => tool.from.some(source => source.kind === 'direct')).map(tool => {
+          const [tone, glyph] = rowStatus(tool);
+          return el('label', {},
+            el('input', { type: 'checkbox', checked: state.names.has(tool.name),
+              onchange: event => event.target.checked ? state.names.add(tool.name) : state.names.delete(tool.name) }),
+            marker(tone === 'held' ? 'mcp-ring' : tone, glyph), el('span', { class: 'mono break' }, tool.name));
+        }))),
+    controls, el('p', { class: 'mk-same' }, '= Runs get the same tools.'),
+    el('div', { class: 'acts' }, button('Cancel', close), el('button', { type: 'submit', class: 'btn pri', id: 'make-set-confirm' }, 'Make set'))));
+  }
+
   function section(cls) {
     const allTools = localTools(cls);
     const issue = saveIssue ?? viewError;
@@ -7201,13 +8041,12 @@ const classTools = (() => {
     const tools = allTools.filter(tool => !bad || cls.tools[issue.ref]?.server !== tool.name);
     const states = tools.map(rowStatus);
     const held = states.filter(([tone]) => tone === 'held').length;
-    const routes = cls.routes.flatMap(route => {
-      const account = routeAccount(route);
-      return account ? [{ provider: account.provider, label: route.group ?? account.id }] : [];
-    });
+    const routes = classRoutes(cls);
     const agy = routes.some(route => route.provider === 'agy');
     const loading = !view && !viewError;
     const active = picker?.cls === cls;
+    const rows = classToolRows(cls, allTools, routes, view?.classes.find(item => item.class === cls.name)?.lastRun, issue);
+    const canMake = sets().length < setLimit && cls.tools?.filter(ref => ref?.server).length >= 2;
     const run = view?.classes.find(item => item.class === cls.name)?.lastRun;
     const unmatched = issue && !issue.load && !bad && !tools.some(tool => issue.server === tool.name);
     return el('section', { id: 'class-tools', class: 'tools' + (cls.routes.length ? '' : ' nohead'),
@@ -7215,19 +8054,30 @@ const classTools = (() => {
     el('div', { class: 'tools-head' },
       el('div', { class: 'row' }, el('h2', { id: 'class-tools-heading', tabindex: -1 }, 'Tools'),
         el('span', { class: 'muted small' }, 'every route gets these')),
-      !loading && el('span', { class: 'tools-count', title: tools.flatMap((tool, index) =>
+      el('div', { class: 'row tools-right' },
+        !loading && el('span', { class: 'tools-count', title: tools.flatMap((tool, index) =>
         states[index][0] === 'held' ? [tool.name + ': ' + states[index][2]] : []).join(' · ') },
       el('b', { class: 'num' }, tools.length + Number(bad)),
       tools.length + Number(bad) === 1 ? ' tool' : ' tools', held > 0 && [' · ', el('span', { class: 'held' }, held + ' held back')]),
+        canMake && button([setGlyph(), 'Make a set'], () => {
+          if (makeSet) { makeSet = undefined; renderEditor('make-class-tool-set'); return; }
+          picker = undefined;
+          makeSet = { name: uniqueName(cls.name.slice(0, 50) + '-tools', [...sets(), ...servers()].map(item => item.name)),
+            names: new Set(cls.tools.flatMap(ref => ref?.server ? [ref.server] : [])) };
+          renderEditor('make-set-name');
+          byId('make-set-name')?.select?.();
+        }, { id: 'make-class-tool-set', class: 'btn ghost sm mkset-btn', 'aria-expanded': String(Boolean(makeSet)) })),
       agy && el('p', { class: 'tools-legend' }, el('span', { class: 'rstrip legend', 'aria-hidden': 'true' },
         el('span', { class: 'rs off' }, tile('agy', true, true))), 'agy routes run without these tools')),
     viewError?.load && banner("Couldn't load tools.", 'risk', button('Try again', reload, { id: 'retry-class-tools' })),
     view?.oauthSupported === false && banner('Sign-ins work on macOS only for now. Open and command tools still work.', 'note'),
-    unmatched && el('p', { role: 'alert', class: 'tool-error ferr' }, issue.message),
+    unmatched && !Number.isInteger(issue.setIndex) && el('p', { role: 'alert', class: 'tool-error ferr' }, issue.message),
+    (cls.tools?.length ?? 0) > memberLimit && el('p', { role: 'alert', class: 'ferr' }, refLimitError),
+    makeSet && makeSetPicker(cls),
     el('ul', { class: 'srvs tools-list', role: 'list' },
       loading ? ['skel-70', 'skel-40', 'skel-90'].map(width => el('li', { class: 'srv tool sk', 'aria-hidden': 'true' },
         marker('unk', '?'), el('div', { class: 't' }, el('span', { class: 'skeleton ' + width })))) :
-        tools.length || bad ? [tools.map((tool, index) => toolRow(cls, tool, states[index], routes, run, issue)), bad && badRef(cls, issue)] :
+        rows.length ? rows :
           el('li', { class: 'tools-empty' }, el('span', { class: 'jack', 'aria-hidden': 'true' }, plugIcon()),
             el('div', {}, el('strong', {}, 'No tools yet'), el('p', { class: 'small muted' }, 'Runs still get the tools the app forwards.'))),
       el('li', { class: 'tool-add' + (active ? ' open' : '') },
@@ -7239,6 +8089,7 @@ const classTools = (() => {
     saveIssue = undefined;
     saveError = undefined;
     saveCheck = undefined;
+    if (triedSave) validateDraft();
     render(focusId);
   }
 
@@ -7263,11 +8114,16 @@ const classTools = (() => {
 
   function addServer(cls, server, previous) {
     if (!writeServer(draft, cls, server, previous)) return;
+    if (previous && previous !== server.name) {
+      for (const set of sets()) for (const ghost of ghosts.get(set) ?? []) {
+        for (const field of ['name', 'next', 'previous']) {
+          if (ghost[field] === previous) ghost[field] = server.name;
+        }
+      }
+    }
     picker = undefined;
-    clearTimeout(litTimer);
-    lit = server.name;
-    editDraft(rowId(server.name) + '-title');
-    litTimer = setTimeout(() => { lit = undefined; byId(rowId(server.name))?.classList.remove('lit'); }, 1400);
+    lightRow(server.name);
+    editDraft((cls === selectedSet ? 'set-tool-' + server.name : rowId(server.name)) + '-title');
     announce(previous ? `Updated ${server.name}. Not saved yet.` : `Added ${server.name}. Not saved yet.`);
   }
 
@@ -7282,9 +8138,18 @@ const classTools = (() => {
     const after = localTools(cls).map(tool => tool.name);
     const next = after[Math.max(0, before.indexOf(name))] ?? after.at(-1);
     editDraft(next ? rowId(next) + '-title' : 'add-class-tool');
-    const message = `Removed ${ref?.set ?? name}. Its sign-in stays.`;
+    const stillIn = ref?.server && localTools(cls).find(tool => tool.name === name)?.from[0]?.set;
+    if (stillIn) {
+      openBundle(cls, stillIn);
+      lightRow(name);
+      renderEditor(rowId(name) + '-title');
+    }
+    const message = stillIn ? `Removed ${name} from ${cls.name}. It still runs from set ${stillIn}.` :
+      `Removed ${ref?.set ?? name}. Its sign-in stays.`;
     toast(message, () => {
-      if (!draft.classes.includes(cls) || cls.tools.some(item => JSON.stringify(item) === JSON.stringify(ref))) return;
+      if (!draft.classes.includes(cls) || cls.tools.length >= memberLimit ||
+          ref?.set && !sets().some(set => set.name === ref.set) ||
+          cls.tools.some(item => JSON.stringify(item) === JSON.stringify(ref))) return;
       cls.tools.splice(index, 0, ref);
       editDraft(rowId(name) + '-title');
     });
@@ -7292,7 +8157,8 @@ const classTools = (() => {
   }
 
   function openPicker(cls) {
-    picker = { cls, mode: 'list', query: '', active: 0 };
+    makeSet = undefined;
+    picker = { cls, mode: 'list', query: '', active: 0, returnFocus: cls === selectedSet ? 'add-set-tool' : 'add-class-tool' };
     renderEditor('tool-search');
   }
 
@@ -7329,7 +8195,7 @@ const classTools = (() => {
     const url = stored?.url ?? typedUrl;
     picker = {
       cls, mode, previous: stored?.name, stored,
-      returnFocus: stored ? rowId(stored.name) + '-actions' : 'add-class-tool',
+      returnFocus: stored ? (cls === selectedSet ? 'set-tool-' + stored.name : rowId(stored.name)) + '-actions' : 'add-class-tool',
       form: { name: stored?.name ?? nameFromUrl(url), url, command: stored?.command ?? '',
         args: stored?.args?.join('\n') ?? '', cwd: stored?.cwd ?? '' },
       autoName: !stored,
@@ -7343,8 +8209,10 @@ const classTools = (() => {
     if (state.mode === 'confirm') return urlConfirmation(state);
     if (state.form) return toolForm(state);
     const listId = 'tool-picker-list';
+    const inSet = state.cls === selectedSet;
+    const searchLabel = inSet ? 'Search saved tools' : 'Search sets and tools';
     const search = input(state.query, { id: 'tool-search', type: 'search', autocomplete: 'off',
-      placeholder: 'Search saved and seen tools', 'aria-label': 'Search saved and seen tools',
+      placeholder: searchLabel, 'aria-label': searchLabel,
       role: 'combobox', 'aria-expanded': 'true', 'aria-autocomplete': 'list', 'aria-controls': listId,
       onkeydown: event => pickerKey(event, state),
     }, value => {
@@ -7357,9 +8225,9 @@ const classTools = (() => {
     const feedback = el('p', { id: 'tool-picker-message', class: 'pk-none', role: 'status' });
     updatePicker(state, search, list, feedback);
     return el('section', { class: 'picker', 'aria-labelledby': 'tool-picker-heading' },
-      pickerHead(`Add a tool to ${state.cls.name}`, () => closePicker()),
+      pickerHead(inSet ? `Add a tool to set ${state.cls.name}` : `Add a tool or set to ${state.cls.name}`, () => closePicker()),
       el('div', { class: 'pk-search' }, searchIcon(), search), list, feedback,
-      el('div', { class: 'pk-foot' },
+      !inSet && el('div', { class: 'pk-foot' },
         button('Add by URL…', () => openForm(state.cls, 'url'), { id: 'tool-picker-url' }),
         button('Add command…', () => openForm(state.cls, 'command'), { id: 'tool-picker-command' })));
   }
@@ -7370,7 +8238,8 @@ const classTools = (() => {
   }
 
   function pickerOptions(state) {
-    const selectedNames = new Set(localTools(state.cls).map(tool => tool.name));
+    const inSet = state.cls === selectedSet;
+    const selectedNames = new Set(inSet ? state.cls.servers : state.cls.tools?.flatMap(ref => ref?.server ? [ref.server] : []));
     const query = state.query.trim().toLowerCase();
     const options = (view?.catalog ?? []).filter(server =>
       server.inDraft ? draft.toolServers?.some(entry => sameDefinition(entry, server)) :
@@ -7380,14 +8249,16 @@ const classTools = (() => {
       if (!known.has(tool.name)) options.unshift({ ...tool, inDraft: true, status: 'unknown',
         classes: draft.classes.filter(cls => cls.tools?.some(ref => ref.server === tool.name)).map(cls => cls.name) });
     }
-    const matching = options.filter(tool => [tool.name, tool.url, tool.command, ...(tool.seenAs ?? [])]
+    const matching = options.filter(tool => (!inSet || tool.inDraft) && [tool.name, tool.url, tool.command, ...(tool.seenAs ?? [])]
       .some(value => value?.toLowerCase().includes(query)));
     const result = matching.sort((a, b) => Number(b.inDraft) - Number(a.inDraft) || a.name.localeCompare(b.name))
       .map(server => ({ server, disabled: server.inDraft && selectedNames.has(server.name),
         group: server.inDraft ? 'Saved' : 'Seen in apps' }));
     const typed = state.query.trim();
-    if (/^https?:\/\/[^\s?#]+$/i.test(typed) && !typed.includes('@')) result.push({ typed, group: 'Add a server' });
-    return result;
+    if (!inSet && /^https?:\/\/[^\s?#]+$/i.test(typed) && !typed.includes('@')) result.push({ typed, group: 'Add a server' });
+    if (inSet) return result;
+    const matchingSets = sets().filter(set => [set.name, ...set.servers].some(name => name.toLowerCase().includes(query)));
+    return [...matchingSets.map(set => ({ set, group: 'Sets', disabled: Boolean(bundleRef(state.cls, set.name)) })), ...result];
   }
 
   function updatePicker(state, search, list = byId('tool-picker-list'), feedback = byId('tool-picker-message')) {
@@ -7395,14 +8266,15 @@ const classTools = (() => {
     const enabled = options.map((item, index) => item.disabled ? -1 : index).filter(index => index >= 0);
     if (!enabled.includes(state.active)) state.active = enabled[0];
     const groups = [];
-    for (const group of ['Saved', 'Seen in apps', 'Add a server']) {
+    for (const group of ['Sets', 'Saved', 'Seen in apps', 'Add a server']) {
       const children = options.flatMap((option, index) => option.group === group ? [pickerOption(state, option, index)] : []);
       if (children.length) groups.push(el('div', { role: 'group', 'aria-label': group },
         el('div', { class: 'pk-g', 'aria-hidden': 'true' }, group), children));
     }
     list.replaceChildren(...groups);
+    const kind = state.cls === selectedSet ? 'saved tools' : 'sets or tools';
     const feedbackText = state.error || (!options.length && state.query
-      ? `No saved or seen tool matches “${state.query}”.` : !options.length ? 'No saved or seen tools yet.' : '');
+      ? `No ${kind} match “${state.query}”.` : !options.length ? `No ${kind} yet.` : '');
     feedback.textContent = feedbackText;
     feedback.hidden = !feedbackText;
     if (state.active !== undefined) search.setAttribute('aria-activedescendant', 'tool-option-' + state.active);
@@ -7410,27 +8282,41 @@ const classTools = (() => {
   }
 
   function safeToDelete(server) {
-    return server?.inDraft && !draft.classes.some(cls => cls.tools?.some(ref => ref.server === server.name)) &&
-      !draft.toolSets?.some(set => set.servers.includes(server.name));
+    return server?.inDraft && !draft.classes.some(cls => cls.tools?.some(ref => ref?.server === server.name)) &&
+      !sets().some(set => set.servers.includes(server.name) || ghosts.get(set)?.some(ghost => ghost.name === server.name));
   }
 
   function pickerOption(state, option, index) {
-    const { server, typed, disabled } = option;
+    const { server, typed, set, disabled } = option;
+    const inSet = state.cls === selectedSet;
     const active = index === state.active;
+    const attrs = { role: 'option', id: 'tool-option-' + index,
+      'aria-selected': String(active), 'aria-disabled': disabled ? 'true' : undefined,
+      onclick: () => { if (!disabled) choose(state, option); },
+    };
+    if (set) {
+      const classes = usedBy(set);
+      return el('div', { ...attrs, class: 'pk-opt set' + (active ? ' active' : '') }, setGlyph(),
+        el('span', { class: 'n' }, setLabel(set), memberDots(set.servers, name => {
+          const server = servers().find(server => server.name === name);
+          return server ? rowStatus({ server: serverInfo(server) })[0] : 'err';
+        })),
+        el('span', { class: 'u break' }, set.servers.join(' · ') || 'Empty set'),
+        el('span', { class: 'side' }, disabled ? 'In this class' : classes.length
+          ? 'Used by ' + classes.map(cls => cls.name).join(', ') : 'Not used'));
+    }
     const seen = server && !server.inDraft;
     const detail = seen ? `Seen in ${appNames(server.hosts) || 'an app'} as ${server.name}` :
       server?.classes?.length ? 'Used by ' + server.classes.join(', ') : 'Not used';
     const [tone, glyph] = server && ['signed-in', 'open', 'local'].includes(server.status) ? ['ok', '✓'] :
       server && ['needs-sign-in', 'sign-in-again'].includes(server.status) ? ['mcp-ring', ''] : ['unk', '?'];
     return el('div', { class: 'pk-option-wrap', role: 'presentation' },
-      el('div', { class: 'pk-opt' + (active ? ' active' : ''), role: 'option', id: 'tool-option-' + index,
-        'aria-selected': String(active), 'aria-disabled': disabled ? 'true' : undefined,
-        onclick: () => { if (!disabled) choose(state, option); } },
+      el('div', { ...attrs, class: 'pk-opt' + (active ? ' active' : '') },
       marker(tone, glyph),
       el('span', { class: 'n' }, typed ? ['Add by URL: ', target(typed)] : server.name,
         seen && el('span', { class: 'seen' }, ' · ' + detail)),
       server && el('span', { class: 'u' }, serverTarget(server)),
-      server && el('span', { class: 'side' }, disabled ? 'In this class' : seen ? '' : detail)),
+      server && el('span', { class: 'side' }, disabled ? inSet ? 'In this set' : 'In this class' : seen ? '' : detail)),
       safeToDelete(server) && icon('×', 'Delete unused server ' + server.name, () => deleteUnused(server), { class: 'ib pk-delete' }));
   }
 
@@ -7450,12 +8336,7 @@ const classTools = (() => {
       if (position >= 0) choose(state, options[state.active]);
     } else if (event.key === 'Escape') {
       event.preventDefault();
-      if (!state.query) closePicker();
-      else {
-        event.currentTarget.value = state.query = '';
-        state.error = undefined;
-        updatePicker(state, event.currentTarget);
-      }
+      closePicker();
     } else if (event.key === 'Backspace' && (event.metaKey || event.ctrlKey)) {
       const server = options[state.active]?.server;
       if (safeToDelete(server)) {
@@ -7465,14 +8346,26 @@ const classTools = (() => {
     }
   }
 
-  function choose(state, { server, typed }) {
+  function choose(state, { server, typed, set }) {
+    if (state !== picker) return;
     const { cls } = state;
-    if (typed) return openForm(cls, 'url', undefined, typed);
-    if (state !== picker || !server) return;
-    if ((cls.tools?.length ?? 0) >= 30) state.error = 'A class can list up to 30 tools.';
+    if (cls === selectedSet) {
+      if (cls.servers.length >= memberLimit || !server?.inDraft || cls.servers.includes(server.name)) return;
+      if (ghosts.get(cls)?.some(entry => entry.name === server.name)) return restoreMember(cls, server.name);
+      cls.servers.push(server.name);
+      picker = undefined;
+      editDraft('set-tool-' + server.name + '-title');
+      announce(`Added ${server.name} to ${cls.name}. Not saved yet.`);
+      return;
+    }
+    if ((cls.tools?.length ?? 0) >= memberLimit) state.error = refLimitError;
+    else if (typed) return openForm(cls, 'url', undefined, typed);
+    else if (set) return addSetRef(cls, set);
     else if (server.inDraft) {
-      if (localTools(cls).some(tool => tool.name === server.name)) return;
+      if (cls.tools?.some(ref => ref?.server === server.name)) return;
+      const firstSet = sourcesFor(draft, cls).get(server.name)?.[0]?.set;
       (cls.tools ??= []).push({ server: server.name });
+      if (firstSet) openBundle(cls, firstSet);
       picker = undefined;
       editDraft(rowId(server.name) + '-title');
       announce(`Added ${server.name}. Not saved yet.`);
@@ -7711,6 +8604,61 @@ const classTools = (() => {
       })));
   }
 
+  function setReviewNeeded() {
+    const previous = new Set(sets().map(originalSet).filter(Boolean));
+    const membersChanged = sets().some(set => {
+      const { gains, losses } = differences(originalSet(set)?.servers ?? [], set.servers);
+      return gains.length || losses.length;
+    });
+    const usedSetDeleted = saved.toolSets?.some(set => !previous.has(set) &&
+      saved.classes.some(cls => cls.tools?.some(ref => ref?.set === set.name)));
+    const setAdded = draft.classes.some(cls => cls.tools?.some(ref => {
+      const set = ref?.set && sets().find(set => set.name === ref.set);
+      return set && !agoSet(cls)?.tools?.some(old => old?.set === setOrigins.get(set));
+    }));
+    return membersChanged || usedSetDeleted || setAdded;
+  }
+
+  function reviewChanges(before, after) {
+    const matched = new Set();
+    const commands = new Set(after.catalog.filter(server => server.inDraft && server.type === 'stdio').map(server => server.name));
+    const changes = draft.classes.map(cls => {
+      const original = agoSet(cls)?.name;
+      if (original) matched.add(original);
+      const old = before.classes.find(item => item.class === original)?.tools ?? [];
+      const tools = after.classes.find(item => item.class === cls.name)?.tools ?? [];
+      const { gains, losses } = differences(old.map(tool => tool.name), tools.map(tool => tool.name));
+      return { name: cls.name, losses, gains: gains.map(name => ({
+        name, label: commands.has(name) ? 'command' : ({
+          'signed-in': 'signed in', 'needs-sign-in': 'not signed in', 'sign-in-again': 'sign-in expired',
+          open: 'no sign-in needed', unknown: 'not checked', unsupported: 'not supported',
+        }[tools.find(tool => tool.name === name).status] ?? 'not checked'),
+      })) };
+    });
+    for (const cls of before.classes) {
+      if (!matched.has(cls.class)) changes.push({ name: cls.class, gains: [], losses: cls.tools.map(tool => tool.name) });
+    }
+    return changes.filter(({ gains, losses }) => gains.length || losses.length);
+  }
+
+  function classesReview(changes) {
+    return el('section', { class: 'cx', 'aria-labelledby': 'tool-classes-check' },
+      el('h4', { id: 'tool-classes-check', class: 'sc-sec' }, 'Classes that change', el('span', { class: 'num' }, changes.length)),
+      el('ul', { class: 'cx-list', role: 'list' }, changes.map(({ name, gains, losses }) => {
+        const spoken = [name,
+          gains.length && 'gains ' + gains.map(tool => tool.name + ', ' + tool.label).join('. '),
+          losses.length && 'loses ' + losses.join(', ')].filter(Boolean).join(' ');
+        return el('li', { class: 'cx-row' }, el('span', { class: 'sr-only' }, spoken + '.'),
+          el('b', { class: 'break', 'aria-hidden': 'true' }, name),
+          el('span', { class: 'cx-chips', 'aria-hidden': 'true' },
+            gains.map(({ name, label }) => el('span', { class: 'dc add' },
+              el('span', { class: 'sg' }, '+'), el('span', { class: 'break' }, name),
+              el('span', { class: 'tg ' + (label === 'signed in' ? 'ok' :
+                ['not signed in', 'sign-in expired'].includes(label) ? 'held' : '') }, label === 'signed in' ? '✓ signed in' : label))),
+            losses.map(name => el('span', { class: 'dc del' }, el('span', { class: 'sg' }, '−'), el('s', { class: 'break' }, name)))));
+      })));
+  }
+
   function renderSaveCheck() {
     const node = byId('tool-save-check');
     if (saveCheck && saveCheck.key !== JSON.stringify(draft)) saveCheck = undefined;
@@ -7722,19 +8670,32 @@ const classTools = (() => {
       renderSaveBar();
       byId('save-config')?.focus();
     };
+    const retry = () => {
+      saveCheck = undefined;
+      void persist();
+    };
+    const title = review.sets ? 'Check before you save' :
+      `Check ${count(review.commands.length, 'command')} before you save`;
     node.append(el('div', { class: 'sc-wrap' },
       el('section', { class: 'savecheck', 'aria-labelledby': 'tool-save-heading', onkeydown: event => {
         if (event.key === 'Escape') { event.preventDefault(); cancel(); }
       } },
-      el('h3', { id: 'tool-save-heading', tabindex: -1 }, `Check ${review.commands.length} command${review.commands.length === 1 ? '' : 's'} before you save`),
-      el('ul', { class: 'sc-list' }, review.commands.map(({ server, changes }) => el('li', { class: 'sc-item' },
-        el('div', { class: 'sc-t' }, el('strong', { class: 'mono break' }, server.name),
-          changes.map(change => chip(change, 'acc nodot')),
-          el('span', { class: 'muted break' }, 'Used by ' + (server.classes.join(', ') || 'no classes'))),
-        commandPreview(server)))),
-      el('p', { class: 'sc-rule' }, argsCopy()),
+      el('h3', { id: 'tool-save-heading', tabindex: -1 }, title),
+      review.pending && el('div', { role: 'status' }, 'Checking what changes…',
+        el('div', { class: 'skeleton skel-70', 'aria-hidden': 'true' })),
+      review.error && el('div', { role: 'alert' }, "Couldn't check what changes. ",
+        button('Try again', retry, { id: 'retry-tool-save' })),
+      review.changes?.length > 0 && classesReview(review.changes),
+      !review.pending && !review.error && review.commands.length > 0 && el('section', {},
+        review.sets && el('h4', { class: 'sc-sec' }, 'Commands', el('span', { class: 'num' }, review.commands.length)),
+        el('ul', { class: 'sc-list' }, review.commands.map(({ server, changes }) => el('li', { class: 'sc-item' },
+          el('div', { class: 'sc-t' }, el('strong', { class: 'mono break' }, server.name),
+            changes.map(change => chip(change, 'acc nodot')),
+            el('span', { class: 'muted break' }, 'Used by ' + (server.classes.join(', ') || 'no classes'))),
+          commandPreview(server)))),
+        el('p', { class: 'sc-rule' }, argsCopy())),
       el('div', { class: 'acts' }, button('Cancel', cancel),
-        button('Save', () => void persist(review), { class: 'btn pri', disabled: saving })))));
+        button('Save', () => void persist(review), { class: 'btn pri', disabled: saving || review.pending || review.error })))));
     return true;
   }
 
@@ -7745,24 +8706,42 @@ const classTools = (() => {
       return false;
     }
     if (saveCheck) {
-      if (approval !== saveCheck || approval.key !== JSON.stringify(draft)) return false;
+      if (approval !== saveCheck || approval.pending || approval.error || approval.key !== JSON.stringify(draft)) return false;
       saveCheck = undefined;
       return true;
     }
-    const commands = (draft.toolServers ?? []).filter(server => server.type === 'stdio').map(server => ({
+    const commands = servers().filter(server => server.type === 'stdio').map(server => ({
       server, changes: commandChanges(saved.toolServers?.find(item => item.name === server.name), server),
     })).filter(item => item.changes.length);
-    if (!commands.length) return true;
+    const checkSets = setReviewNeeded() && (draft.classes.some(classChanges) ||
+      saved.classes.some(cls => !draft.classes.some(item => agoSet(item) === cls) && sourcesFor(saved, cls).size));
+    if (!commands.length && !checkSets) return true;
     const key = JSON.stringify(draft);
+    const review = { key, sets: checkSets, commands, pending: true };
+    if (checkSets) {
+      saveCheck = review;
+      renderSaveBar();
+      byId('tool-save-heading')?.focus();
+    }
     try {
-      const view = await requestView(JSON.parse(key));
-      if (key !== JSON.stringify(draft) || expired) return false;
-      saveCheck = { key, commands: commands.map(item => ({ ...item,
-        server: view.catalog.find(entry => entry.inDraft && entry.name === item.server.name) })) };
+      const [after, before] = await Promise.all([requestView(JSON.parse(key)), checkSets ? requestView(saved) : undefined]);
+      if (key !== JSON.stringify(draft) || expired || checkSets && saveCheck !== review) return false;
+      const changes = before ? reviewChanges(before, after) : [];
+      if (!commands.length && !changes.length) {
+        saveCheck = undefined;
+        return true;
+      }
+      saveCheck = { key, changes, sets: changes.length > 0, commands: commands.map(item => ({ ...item,
+        server: after.catalog.find(entry => entry.inDraft && entry.name === item.server.name) })) };
     } catch (error) {
+      if (checkSets && saveCheck !== review) return false;
+      saveCheck = undefined;
       if (!showSaveError(error)) {
-        saveError = "Couldn't check the commands. Try saving again.";
-        announce(saveError);
+        if (checkSets) saveCheck = { ...review, pending: false, error: true };
+        else {
+          saveError = "Couldn't check the commands. Try saving again.";
+          announce(saveError);
+        }
       }
     }
     return false;
@@ -7773,10 +8752,14 @@ const classTools = (() => {
   }
 
   function reset() {
-    saveIssue = saveCheck = undefined;
+    saveIssue = saveCheck = makeSet = deletingSet = undefined;
+    ghosts = new WeakMap();
+    nameEdits = new Map();
+    requested = undefined;
   }
 
-  return { section, sync, reload, reset, renderEditor, visibleClass, renderSaveCheck, showSaveError, maySave, saveFocus };
+  return { section, setEditor, setSidebar, validateSets, focusSetProblem, classChanges, sync, reload, reset, renderEditor,
+    visibleEditor, hasNameEdits: () => nameEdits.size > 0, renderSaveCheck, showSaveError, maySave, saveFocus };
 })();
 
 function connectPage() {
