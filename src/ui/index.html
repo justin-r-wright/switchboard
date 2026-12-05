@@ -1047,7 +1047,7 @@ details.undo[open] summary{margin-bottom:var(--s3)}
 .srv.tool .src{font-size:var(--fs-1);color:var(--muted)}
 .srv.tool .srcs{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);min-width:0}
 .srv.tool .srcs .chip{height:auto;min-height:22px;max-width:100%;white-space:normal;overflow-wrap:break-word}
-.srv.tool .srcs .chip>span{flex:none;overflow:visible}
+.srv.tool .srcs .chip>span{flex:0 1 auto;min-width:0;overflow:visible;overflow-wrap:anywhere;text-overflow:clip;white-space:normal}
 .srv.tool.held .t b,.srv.tool.unk .t b{color:var(--muted)}
 .srv.tool .meta{row-gap:0}
 .srv.tool .target{min-width:0;display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);font:400 var(--fs-1)/18px var(--font-mono);color:var(--muted)}
@@ -1239,9 +1239,13 @@ code.arg{display:inline-block;max-width:100%;overflow-wrap:anywhere;padding:0 5p
 .pk-opt .side{white-space:normal;text-align:right}
 .pk-option-wrap{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
 .pk-option-wrap .pk-delete{margin-right:var(--s1)}
+@media (hover:hover) and (min-width:641px){
+  .pk-option-wrap:not(:hover,:focus-within,:has(.active)) .pk-delete{opacity:0}
+}
 .picker form{display:grid;gap:var(--s3)}
 .tools-count{font-variant-numeric:tabular-nums}
-.srv.tool.lit{transition:background var(--dur) var(--ease),box-shadow var(--dur) var(--ease)}
+.srv.tool{transition:background var(--dur) var(--ease),box-shadow var(--dur) var(--ease)}
+.pk-form [aria-invalid=true]{border-color:var(--risk)}
 .tools .pk-search input:focus-visible,.tools .tool-add>.add:focus-visible{outline-offset:-2px}
 .tool-error{padding:var(--s2) var(--s3)}
 @media (max-width:640px){
@@ -1957,7 +1961,6 @@ function render(focusId) {
   else if (pane === 'analytics') panel.replaceChildren(analyticsDetail ? analyticsRunPage() : analyticsPage());
   else panel.replaceChildren(reviewPage());
   renderSaveBar();
-  classTools.sync();
   for (const [id, top] of lists) if (byId(id)) byId(id).scrollTop = top;
   const field = restore && (byId(restore) ??
     (restore.startsWith('account-reason-') && byId(restore.replace('account-reason-', 'account-card-'))));
@@ -2059,6 +2062,7 @@ function focusProblem() {
 }
 
 function renderSaveBar() {
+  classTools.sync();
   const bar = byId('savebar');
   const review = classTools.renderSaveCheck();
   bar.hidden = !isDirty() && !saveError;
@@ -2840,7 +2844,6 @@ function classEditor(cls) {
     byId('class-list').replaceChildren(...classButtons());
     renderNameMessage();
     renderSaveBar();
-    classTools.sync();
   });
   const message = el('div', {});
   function renderNameMessage() {
@@ -6832,7 +6835,7 @@ const classTools = (() => {
   const argsCopy = () => ['Arguments are saved in plain text in ', el('code', {}, 'config.json'),
     " and are passed to each provider's MCP settings."];
 
-  let editor, editorSession, picker, previewTimer, viewTimer, requested, view, viewError, checkedUntil, lit, litTimer;
+  let editor, picker, previewTimer, viewTimer, requested, view, viewError, lit, litTimer;
   let saveCheck, saveIssue;
 
   function visibleClass() {
@@ -6931,27 +6934,25 @@ const classTools = (() => {
       requested = undefined;
       viewError = undefined;
       editor = cls;
-      editorSession = {};
     }
     if (!cls) return;
     if (picker?.form) updateForm(picker);
     const key = JSON.stringify(draft);
-    if (key === requested) return;
+    if (key === requested?.key) return;
     const first = requested === undefined;
-    requested = key;
+    const current = { key, until: Date.now() + 60_000 };
+    requested = current;
     viewError = undefined;
-    checkedUntil = Date.now() + 60_000;
     clearTimeout(viewTimer);
-    const session = editorSession;
-    viewTimer = setTimeout(() => void refresh(key, session), first ? 0 : 400);
+    viewTimer = setTimeout(() => void refresh(current), first ? 0 : 400);
   }
 
-  async function refresh(key, session) {
-    if (session !== editorSession || key !== requested) return;
+  async function refresh(current) {
+    if (current !== requested) return;
+    const config = JSON.parse(current.key);
     try {
-      const config = JSON.parse(key);
       const next = await requestView(config);
-      if (session !== editorSession || key !== requested) return;
+      if (current !== requested) return;
       for (const entry of next.catalog) {
         if (entry.inDraft && entry.type === 'http') {
           entry.inputUrl = config.toolServers?.find(tool => tool.name === entry.name)?.url;
@@ -6961,12 +6962,12 @@ const classTools = (() => {
       viewError = undefined;
       if (next.oauthSupported && next.classes.find(cls => cls.class === editor.name)?.tools.some(tool =>
         tool.status === 'unknown' && next.catalog.some(server => server.inDraft && server.name === tool.name && server.saved)) &&
-        Date.now() < checkedUntil) {
-        viewTimer = setTimeout(() => void refresh(key, session), 2000);
+        Date.now() < current.until) {
+        viewTimer = setTimeout(() => void refresh(current), 2000);
       }
     } catch (error) {
-      if (session !== editorSession || key !== requested) return;
-      viewError = locateIssue(error, JSON.parse(key)) ?? { load: true };
+      if (current !== requested) return;
+      viewError = locateIssue(error, config) ?? { load: true };
     }
     renderEditor();
   }
@@ -7029,7 +7030,7 @@ const classTools = (() => {
     if (status === 'needs-sign-in') return ['held', '', 'Not signed in'];
     if (status === 'sign-in-again') return ['held', '!', 'Sign-in expired', 'Runs continue without it'];
     if (status === 'unsupported') return ['unk', '?', 'Not supported yet'];
-    return ['unk', '?', view?.oauthSupported === false || Date.now() >= checkedUntil ? 'Not checked' : 'Checking…'];
+    return ['unk', '?', view?.oauthSupported === false || Date.now() >= requested?.until ? 'Not checked' : 'Checking…'];
   }
 
   function routeTiles(routes, tool, tone, misses) {
@@ -7230,20 +7231,27 @@ const classTools = (() => {
     render(focusId);
   }
 
-  function addServer(cls, server, previous) {
-    const list = draft.toolServers ??= [];
-    if (previous) {
-      const index = list.findIndex(item => item.name === previous);
-      if (index < 0) return;
-      list[index] = server;
-      if (server.name !== previous) {
-        for (const item of draft.classes) for (const ref of item.tools ?? []) {
-          if (ref.server === previous) ref.server = server.name;
-        }
-        for (const set of draft.toolSets ?? []) set.servers = set.servers.map(name => name === previous ? server.name : name);
+  function writeServer(config, cls, server, previous) {
+    const list = config.toolServers ??= [];
+    if (!previous) {
+      list.push(server);
+      (cls.tools ??= []).push({ server: server.name });
+      return true;
+    }
+    const index = list.findIndex(item => item.name === previous);
+    if (index < 0) return false;
+    list[index] = server;
+    if (server.name !== previous) {
+      for (const item of config.classes) for (const ref of item.tools ?? []) {
+        if (ref?.server === previous) ref.server = server.name;
       }
-    } else list.push(server);
-    if (!previous) (cls.tools ??= []).push({ server: server.name });
+      for (const set of config.toolSets ?? []) set.servers = set.servers.map(name => name === previous ? server.name : name);
+    }
+    return true;
+  }
+
+  function addServer(cls, server, previous) {
+    if (!writeServer(draft, cls, server, previous)) return;
     picker = undefined;
     clearTimeout(litTimer);
     lit = server.name;
@@ -7479,19 +7487,7 @@ const classTools = (() => {
 
   function candidateConfig(state, server) {
     const config = structuredClone(draft);
-    const list = config.toolServers ??= [];
-    if (state.previous) {
-      const index = list.findIndex(tool => tool.name === state.previous);
-      list[index] = server;
-      for (const cls of config.classes) for (const ref of cls.tools ?? []) {
-        if (ref.server === state.previous) ref.server = server.name;
-      }
-      for (const set of config.toolSets ?? []) set.servers = set.servers.map(name => name === state.previous ? server.name : name);
-    } else {
-      list.push(server);
-      const cls = config.classes[draft.classes.indexOf(state.cls)];
-      (cls.tools ??= []).push({ server: server.name });
-    }
+    writeServer(config, config.classes[draft.classes.indexOf(state.cls)], server, state.previous);
     return config;
   }
 
@@ -7555,6 +7551,7 @@ const classTools = (() => {
     const server = candidate(state);
     const ready = Boolean(server.name && (state.mode === 'rename' || server.url || server.command));
     state.pending = ready;
+    if (!server.name && state.form.name) state.error = { input: 'name', message: nameError };
     if (!ready && state.form.name && state.mode === 'command') state.error = { input: 'command', message: 'Enter a command.' };
     updateForm(state);
     if (!ready) return;

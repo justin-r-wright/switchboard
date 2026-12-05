@@ -464,6 +464,10 @@ test('class tools API shows the draft and saved index with no requests to draft-
   assert.equal(wrong.status, 400);
   assert.equal((await wrong.json()).field, 'toolServers[0].headers');
   const { revision } = await (await ui.api('config')).json();
+  const unfinished = structuredClone(draft);
+  unfinished.classes[0].routes = [];
+  assert.equal((await ui.api('class-tools', { config: unfinished })).status, 200);
+  assert.equal((await ui.api('config', { revision, config: unfinished }, 'PUT')).status, 422);
   const badSave = await ui.api('config', { revision, config: { ...draft, toolServers: [http('seen', oauth.resource + '?q=1')] } }, 'PUT');
   assert.equal(badSave.status, 400);
   assert.equal((await badSave.json()).field, 'toolServers[0].url');

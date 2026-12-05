@@ -3517,7 +3517,9 @@ test('Connect apps drives the fixture OAuth flow and keeps its secrets out of th
   assert.match(nodeText(panel), /Signing in….*0:00 \/ 10:00/);
   assert.equal(ui.document.activeElement, button('Stop waiting'));
   privateValuesAbsent();
-  assert.equal((await browserResponse).status, 200);
+  const callback = await browserResponse;
+  assert.equal(callback.status, 200);
+  assert.match(await callback.text(), /Signed in to/);
   await settled(() => button('Sign out'));
   assert.match(nodeText(panel), /Signed in.*granted_scope/);
   privateValuesAbsent();
@@ -3529,6 +3531,7 @@ test('Connect apps drives the fixture OAuth flow and keeps its secrets out of th
   assert.match(nodeText(panel), /Signed out\. The server didn't confirm it cancelled the old access/);
   assert.ok(fixture.requests.some(request => request.path === '/revoke'));
   privateValuesAbsent();
+  await ui.evaluate('signIns.load()');
 });
 
 test('Connect apps handles probe, capacity, platform, reach and sign-in errors', async t => {
@@ -3886,7 +3889,9 @@ test('Classes shares fixture OAuth sign-in, validates URLs and keeps credentials
   privateValuesAbsent();
   click('class-tool-fixture-confirm');
   assert.deepEqual(opened, [[authorizations[0], '_blank', 'noopener,noreferrer']]);
-  assert.equal((await browserResponse).status, 200);
+  const callback = await browserResponse;
+  assert.equal(callback.status, 200);
+  assert.match(await callback.text(), /Signed in to/);
   await waitFor(() => /Signed in/.test(nodeText(row('fixture'))));
   privateValuesAbsent();
 
@@ -3904,6 +3909,12 @@ test('Classes shares fixture OAuth sign-in, validates URLs and keeps credentials
   assert.equal((await (await api('/api/mcp-auth')).json()).servers.find(server =>
     server.resource === fixture.resource).status, 'signed-in');
   privateValuesAbsent();
+
+  ui.evaluate('draft.toolServers[0].headers = { "X-Fixture": "synthetic-header-value" };');
+  await ui.evaluate('persist()');
+  assert.match(nodeText(row('host-tool')), /Switchboard doesn't store headers or keys for tools/);
+  assert.doesNotMatch(text(), /synthetic-header-value|stores no secrets/);
+  assert.equal((await (await api('/api/config')).json()).config.toolServers[0].headers, undefined);
 });
 
 function classToolsHarness(ui) {
@@ -3975,8 +3986,13 @@ test('Classes explains route, collision and command status and confirms each com
           { name: 'host-ran', cause: 'unsupported by this provider' }] } },
     ] });
   let fail = true;
-  const ui = connectUiHarness(t, { mockClock: false, classToolsFetch: (path, options) =>
-    fail && path === '/api/class-tools' ? Response.json({ error: 'untrusted error' }, { status: 500 }) : api(path, options) });
+  const ui = connectUiHarness(t, { mockClock: false, classToolsFetch: async (path, options) => {
+    if (path !== '/api/class-tools') return api(path, options);
+    if (fail) return Response.json({ error: 'untrusted error' }, { status: 500 });
+    const response = await api(path, options);
+    if (!response.ok) return response;
+    return Response.json({ ...await response.json(), oauthSupported: false });
+  } });
   const { click, clickLabel, fill, waitFor, row, text, find } = classToolsHarness(ui);
   const saveArea = ui.byId('tool-save-check');
   const save = () => ui.evaluate('persist()');
@@ -3987,6 +4003,7 @@ test('Classes explains route, collision and command status and confirms each com
   fail = false;
   click('retry-class-tools');
   await waitFor(() => /Name conflict/.test(text()));
+  assert.match(text(), /Sign-ins work on macOS only for now. Open and command tools still work/);
   assert.match(nodeText(row('collision')), /Name conflict.*Last run: name conflict.*OpenBot.*Happened on the last run/);
   for (const address of ['https://class.example.test/mcp', 'https://app.example.test/mcp']) {
     assert.ok(nodeText(row('collision')).replaceAll(' ', '').includes(address));
