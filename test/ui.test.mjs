@@ -3365,7 +3365,7 @@ test('Connect apps shows host tool failures and removes the warning after recove
   const rows = () => findNodes(panel, node => hasClass(node, 'htool'));
   const badges = id => findNodes(ui.byId('host-select-' + id), node => hasClass(node, 'badge'));
   assert.equal(rows().length, 1);
-  assert.match(nodeText(rows()[0]), /posthog.*14 min ago.*sign-in required.*Codex continued without it/);
+  assert.match(nodeText(rows()[0]), /posthog.*14 min ago.*sign-in required.*The route continued without it/);
   const time = findNodes(rows()[0], node => node.tag === 'time')[0];
   assert.equal(time.getAttribute('datetime'), optional.lastFailed);
   assert.match(time.getAttribute('title'), /^Last failed .*11:46 AM PST$/);
@@ -3378,7 +3378,7 @@ test('Connect apps shows host tool failures and removes the warning after recove
   ui.byId('refresh-hosts').dispatch('click');
   await ui.flush();
   assert.equal(rows().length, 2);
-  assert.match(nodeText(rows()[0]), /<server-name> Required.*Codex could not start the turn/);
+  assert.match(nodeText(rows()[0]), /<server-name> Required.*The route could not start the turn/);
   assert.ok(hasClass(rows()[0], 'req'));
   assert.equal(findNodes(rows()[0], node => node.tag === 'time').length, 0);
   assert.equal(badges('openbot')[0].getAttribute('title'), '2 tools unavailable');

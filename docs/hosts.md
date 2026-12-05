@@ -113,6 +113,8 @@ After an interruption, use `switchboard recover <run-id> --json`. A terminal sum
 
 The class assigns the thinking level. Claude uses Multica's stream protocol, enforces strict MCP mode and disabled hooks via Switchboard policy, forwards `--max-turns` and `--disallowedTools`, and validates and snapshots `--settings` and `--mcp-config`. Non-Claude providers emit text and tool activity summaries.
 
+Multica's host MCP servers reach Claude, Codex, and OpenCode Go routes. Codex and OpenCode Go accept HTTP and stdio entries and record unsupported entries in the run log. Antigravity (`agy`) routes continue without the host servers and record them as unavailable.
+
 On Multica turns, Codex loads the task's `CLAUDE.md` as global `AGENTS.md` and links bound `.claude/skills/` bundles into `skills/` in its temporary `CODEX_HOME`. The overlay keeps account guidance, personal skills, and subscription sign-in, with copied configuration and sessions stored under Switchboard's state directory. Repository instruction overrides still apply to the project layer.
 
 Antigravity keeps the task checkout as its working directory and loads an additional private directory with `--add-dir`. That directory supplies `AGENTS.md` and a workspace skill plugin so bound skills retain their native names and relative resources alongside repository skills.
@@ -147,7 +149,7 @@ OpenBot supports user-defined custom ACP agents over stdio and lists every adver
 2. Open **Settings → Providers**, scroll down to the **Custom agents** section, click **Delete** for `<display name>`, and confirm **Remove**.
 <!-- /generated:host openbot -->
 
-Host MCP servers forwarded to Codex are optional by default. If one fails to start, the turn continues and Switchboard shows a `Switchboard: continuing without <name> (<cause>)` notice in the reply. `switchboard doctor` lists the server until a later run starts it. To reconnect an OpenBot app, open **Marketplace → Apps**, reconnect the account, then start a new turn. If you list the server in `requiredHostTools`, a Codex attempt ends when that server fails to start and Switchboard tries the next configured route.
+Host MCP servers forwarded to Codex or OpenCode Go are optional by default. If one fails to start, the turn continues and Switchboard shows a `Switchboard: continuing without <name> (<cause>)` notice in the reply. `switchboard doctor` lists the server until a later run starts it. To reconnect an OpenBot app, open **Marketplace → Apps**, reconnect the account, then start a new turn. If you list the server in `requiredHostTools`, the attempt ends when that server fails to start and Switchboard follows the class's fallback settings.
 
 ---
 

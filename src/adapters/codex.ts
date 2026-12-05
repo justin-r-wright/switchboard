@@ -5,6 +5,7 @@ import { chmod, copyFile, mkdir, readdir, stat, symlink } from 'node:fs/promises
 import { basename, join } from 'node:path';
 import { object } from '../config.js';
 import { prependContextPointer, privateContextRoot, taskContextPointer } from '../context.js';
+import { isRequiredTool } from '../host-tools.js';
 import { mcpRedactor, omitPrompt, redactEnvSecrets } from '../redact.js';
 import { statePath } from '../state.js';
 import { privateDirectory } from '../storage.js';
@@ -356,8 +357,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
         if (Object.keys(snapshot).length) usageUpdates.set(turn, { thread, totals: snapshot });
       }
       // Host-forwarded servers are optional unless the class requires their name or "*".
-      const requiredSet = new Set(job.requiredHostTools);
-      const isRequired = (name: string) => requiredSet.has('*') || requiredSet.has(name);
+      const isRequired = (name: string) => isRequiredTool(job.requiredHostTools, name);
       const forwarded = job.mcpServers?.map(server => server.name);
       const hostTools: HostTools | undefined = forwarded?.length ? { forwarded } : undefined;
       if (hostTools) attempt.hostTools = hostTools;

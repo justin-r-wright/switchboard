@@ -11,14 +11,14 @@ import { displayOutput } from '../dist/shim/display.js';
 
 const shim = fileURLToPath(new URL('../dist/shim/claude.js', import.meta.url));
 
-test('MCP literal redaction preserves short values and matches longer numeric values whole', () => {
+test('MCP literal redaction hides short header values and matches numeric values whole', () => {
   const redactMcp = redactModule.mcpRedactor([{
     type: 'http', name: 'host', url: 'https://fixture.invalid',
     headers: { 'X-Option': '1', 'X-Mode': 'abc', Authorization: 'Bearer 12345678', 'X-Private': 'opaque-1' },
   }]);
-  assert.equal(redactMcp('gpt-6.1-terra, mode=abc, bearer value 12345678, number 123456789, part opaque-123'),
-    'gpt-6.1-terra, mode=abc, bearer value [redacted], number 123456789, part [redacted]23');
-  assert.equal(redactMcp('Authorization: Bearer abc'), 'Authorization: [redacted]');
+  assert.equal(redactMcp('mode=abc, count 1, bearer value 12345678, number 123456789, part opaque-123'),
+    'mode=[redacted], count [redacted], bearer value [redacted], number 123456789, part [redacted]23');
+  assert.equal(redactMcp('Authorization: Bearer 12345678'), 'Authorization: [redacted]');
 });
 
 test('createStreamRedactor buffers across KEY= and value pushes and carries state past 2048-char cuts', () => {

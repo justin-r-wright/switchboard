@@ -397,6 +397,7 @@ if (provider === 'claude') {
           disableAllHooks: settings.disableAllHooks,
         }));
       }
+      if (mode === 'mcp-snapshot') writeFileSync('claude-mcp-snapshot.json', readFileSync(mcpState.mcpArg), { mode: 0o600 });
       if (mode === 'gateway-update') {
         const content = message.message.content;
         const turn = typeof content === 'string' ? content : content[0].text;
@@ -586,7 +587,7 @@ if (provider === 'claude') {
   const capped = mode === 'codex-from-store';
   const signedOut = mode.endsWith('signed-out') || (capped && !existsSync(join(account, 'auth.json')));
   const unknownTurnError = mode === 'turn-unknown-error' || mode === 'turn-unknown-error-with-stderr';
-  let model, resumed;
+  let model, resumed, hostMcp;
   const threadId = 'codex-thread';
   const respond = (request, result) => send({ id: request.id, result });
   const notify = (method, params) => send({ method, params: { threadId, ...params } });
@@ -658,6 +659,10 @@ if (provider === 'claude') {
           break;
         }
         if (mode === 'mcp-capture') appendFileSync('codex-mcp.jsonl', JSON.stringify({ ...request, argv: process.argv }) + '\n');
+        if (mode.startsWith('mcp-host-')) {
+          hostMcp = request.params.config?.mcp_servers;
+          writeFileSync('codex-host-mcp.json', JSON.stringify(hostMcp), { mode: 0o600 });
+        }
         if (mode === 'mcp-startup') {
           const required = request.params.config?.mcp_servers?.host?.required;
           replayStartup(required);
@@ -704,7 +709,23 @@ if (provider === 'claude') {
             type: 'commandExecution', id: 'rg-search', command: `/bin/zsh -lc '  rg "--pre-glob=*.txt" pattern .'`,
           } });
         }
-        if (['cap', 'inspect-cap', 'preprocessor-cap', 'outage'].includes(mode)) {
+        if (mode === 'mcp-host-start') {
+          const { local, sentry } = hostMcp;
+          const localResult = spawnSync(local.command, local.args, { env: { ...process.env, ...local.env }, encoding: 'utf8', timeout: 3000 });
+          if (localResult.status !== 0 || localResult.stdout.trim() !== 'stdio started') process.exit(92);
+          const response = await fetch(sentry.url, { headers: sentry.http_headers, redirect: 'error', signal: AbortSignal.timeout(3000) });
+          if (!response.ok || (await response.text()) !== 'http started') process.exit(93);
+          notify('item/completed', { item: { type: 'agentMessage', id: 'm1', text: 'both servers started' } });
+          notify('turn/completed', { turn: { id: 't1', status: 'completed' } });
+        } else if (mode === 'mcp-host-echo') {
+          const { local, alternate, sentry } = hostMcp;
+          const echoed = [local.args[1], alternate.args[0].split('=')[1], local.env.HELPER_DATA,
+            sentry.http_headers['X-Fixture'], sentry.url].join(' ');
+          console.error(echoed);
+          notify('item/agentMessage/delta', { itemId: 'm1', delta: echoed });
+          notify('turn/completed', { turn: { id: 't1', status: 'failed',
+            error: { codexErrorInfo: 'other', message: 'Startup diagnostic ' + echoed } } });
+        } else if (['cap', 'inspect-cap', 'preprocessor-cap', 'outage'].includes(mode)) {
           const error = { codexErrorInfo: mode === 'outage' ? 'serverOverloaded' : 'usageLimitExceeded' };
           notify('error', { error, willRetry: false });
           notify('turn/completed', { turn: { id: 't1', status: 'failed', error } });
@@ -948,7 +969,8 @@ if (provider === 'claude') {
         parts: [{ type: 'text', text: reply }, ...(mode === 'usage' ? [firstStep, lastStep] : [])] },
     ] });
   } else if (args[0] === 'serve') {
-    if (mode === 'go-mcp-capture') appendFileSync('go-mcp.jsonl', process.env.OPENCODE_CONFIG_CONTENT + '\n');
+    const goConfig = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT);
+    if (mode.startsWith('go-mcp-')) appendFileSync('go-mcp.jsonl', JSON.stringify(goConfig) + '\n');
     const auth = 'Basic ' + Buffer.from(`${process.env.OPENCODE_SERVER_USERNAME}:${process.env.OPENCODE_SERVER_PASSWORD}`).toString('base64');
     let sse;
     function event(type, properties = {}) {
@@ -960,7 +982,14 @@ if (provider === 'claude') {
         return;
       }
       const { pathname } = new URL(req.url, 'http://localhost');
-      if (pathname === '/event') {
+      if (pathname === '/mcp') {
+        const statuses = Object.fromEntries(Object.keys(goConfig.mcp ?? {}).map(name => [name, {
+          status: name === 'sentry' && mode === 'go-mcp-failed' ? 'failed'
+            : name === 'sentry' && mode === 'go-mcp-auth' ? 'needs_auth' : 'connected',
+        }]));
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify(statuses));
+      } else if (pathname === '/event') {
         if (mode === 'disconnect-before-connect') {
           res.end();
           return;

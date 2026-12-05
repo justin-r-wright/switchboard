@@ -65,7 +65,7 @@ export type ToolResult = {
   durationMs?: number;
 };
 export type HostToolCause = 'sign-in required' | 'timed out while starting' | 'connection closed'
-  | 'request failed' | 'command not found' | 'failed to start' | `HTTP ${number}`;
+  | 'request failed' | 'command not found' | 'failed to start' | 'unsupported by this provider' | `HTTP ${number}`;
 export type HostTools = {
   forwarded: string[];
   unavailable?: { name: string; cause: HostToolCause; required?: true }[];
@@ -91,6 +91,7 @@ export type Job = {
   claudeArgs?: string[];
   claudeInput?: Record<string, unknown>;
   mcpServers?: import('./mcp.js').McpServer[];
+  hostMcpSkipped?: string[];
   requiredHostTools?: string[];
   resume?: Session;
 };
