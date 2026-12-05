@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { analyticsHistory } from './analytics.js';
@@ -14,10 +14,11 @@ import {
 import { readClaudePreflights } from '../state.js';
 import { hasProviderLog, readProviderLog, readTimeline, runIdPattern } from '../timeline.js';
 import type { UsageFailure } from '../types.js';
+import { defaultUiPort, loopback, newSecret, uiAccess, uiSecret } from './access.js';
+import { uiMcpAuth, type McpAuthOptions } from './mcp-auth.js';
 import { copySignIn, reuseOffer, signInInstructions } from './sign-in.js';
 
-const loopback = '127.0.0.1';
-export const defaultUiPort = 24719;
+export { defaultUiPort };
 const empty: Config = { version: 1, accounts: [], classes: [] };
 const usageCacheMs = 60_000;
 // Bound draft uploads and concurrent CLI calls independently.
@@ -34,10 +35,20 @@ function digest(value: string, encoding: 'hex' | 'base64') {
   return createHash('sha256').update(value).digest(encoding);
 }
 
-function matches(value: string | null | undefined, secret: string) {
-  return value?.length === secret.length && Buffer.byteLength(value) === secret.length &&
-    timingSafeEqual(Buffer.from(value), Buffer.from(secret));
+const connectHelp = 'Run switchboard ui and open the link it prints.';
+const connectScript = `
+const secret = location.hash.slice(1);
+history.replaceState(null, '', location.pathname);
+if (/^[0-9a-f]{64}$/.test(secret)) {
+  fetch('/api/session', { method: 'POST', headers: { Authorization: 'Bearer ' + secret } })
+    .then(async response => {
+      if (!response.ok) return;
+      localStorage.setItem('switchboard-browser-proof', (await response.json()).proof);
+      location.replace('/');
+    })
+    .catch(() => {});
 }
+`;
 
 function json(response: ServerResponse, status: number, data: unknown) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -80,16 +91,16 @@ function rejectLarge(request: IncomingMessage, response: ServerResponse, message
   request.resume();
 }
 
-async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
+async function body(request: IncomingMessage, limit = maxBody): Promise<Record<string, unknown>> {
   if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
     throw new HttpError(415, 'Expected JSON');
   }
-  if (Number(request.headers['content-length']) > maxBody) throw new HttpError(413, 'Draft is too large');
+  if (Number(request.headers['content-length']) > limit) throw new HttpError(413, 'Draft is too large');
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > maxBody) throw new HttpError(413, 'Draft is too large');
+    if (size > limit) throw new HttpError(413, 'Draft is too large');
     chunks.push(chunk);
   }
   try {
@@ -158,14 +169,17 @@ function isGroupConfigError(field: string, config: unknown): boolean {
   return Object.hasOwn(route, 'group') || (route === entry && !Object.hasOwn(route, 'account'));
 }
 
-export function createUiServer({ latest }: { latest?: LatestLookup } = {}) {
+export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
+  latest?: LatestLookup; secret?: string; mcpAuth?: McpAuthOptions;
+} = {}) {
+  const oauth = uiMcpAuth(mcpAuth);
   const page = readFileSync(new URL('../../src/ui/index.html', import.meta.url), 'utf8');
   const hash = (tag: string) => `'sha256-${digest(page.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))![1], 'base64')}'`;
-  const csp = `default-src 'none'; script-src ${hash('script')}; style-src ${hash('style')}; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
-  const launchToken = randomBytes(32).toString('hex');
-  const sessionToken = randomBytes(32).toString('hex');
+  const csp = "default-src 'none'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  const pageCsp = `${csp}; script-src ${hash('script')}; style-src ${hash('style')}`;
+  const connectCsp = `${csp}; script-src 'sha256-${digest(connectScript, 'base64')}'`;
+  const access = uiAccess(secret);
   const recoverySecret = randomBytes(32);
-  let redeemed = false;
   type AccountReport = DoctorResult['accounts'][number];
   type UsageReading = Pick<AccountReport, 'windows'> & { updatedAt: number; capped: boolean; poolCapped: boolean };
   type Report = { result: DoctorResult; revision: string; connections: Set<string> };
@@ -300,33 +314,59 @@ export function createUiServer({ latest }: { latest?: LatestLookup } = {}) {
     const address = server.address();
     const port = address && typeof address !== 'string' ? address.port : undefined;
     const host = request.headers.host;
-    if (host !== `${loopback}:${port}` && host !== `localhost:${port}`) {
+    if (port === undefined || (host !== `${loopback}:${port}` && host !== `localhost:${port}`)) {
       return json(response, 403, { error: 'Invalid Host' });
     }
+    const origin = request.headers.origin;
+    if ((request.method === 'POST' || request.method === 'PUT' || request.method === 'DELETE') &&
+        origin !== `http://${loopback}:${port}` && origin !== `http://localhost:${port}`) {
+      return json(response, 403, { error: 'Invalid Origin' });
+    }
     const url = new URL(request.url ?? '/', `http://${host}`);
-    if (request.method === 'GET' && url.pathname === '/') {
-      const valid = !redeemed && matches(url.searchParams.get('token'), launchToken);
-      // A 401 still serves the static shell so it can explain expiration or
-      // resume the authenticated session already held by this browser tab.
-      response.writeHead(valid ? 200 : 401, { 'Content-Type': 'text/html; charset=utf-8' });
-      response.end(page);
-      return;
-    }
-
-    const authorization = request.headers.authorization;
-    if (request.method === 'POST' && url.pathname === '/api/session') {
-      if (redeemed || !matches(authorization, `Bearer ${launchToken}`)) {
-        return json(response, 401, { error: 'This link has expired' });
-      }
-      redeemed = true;
-      return json(response, 200, { token: sessionToken });
-    }
-    if (!redeemed || !matches(authorization, `Bearer ${sessionToken}`)) {
-      return json(response, 401, { error: 'This link has expired' });
-    }
-
     const endpoint = `${request.method} ${url.pathname}`;
+    if (endpoint === 'GET /oauth/callback') return oauth.callback(url.searchParams, response);
+    const authorization = request.headers.authorization;
+    if (endpoint === 'GET /connect') {
+      response.setHeader('Content-Security-Policy', connectCsp);
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return response.end(`<!doctype html><title>Switchboard settings</title><p>${connectHelp}</p><script>${connectScript}</script>`);
+    }
+    const unauthorized = () => json(response, 401, { error: 'Switchboard settings access is required' });
     switch (endpoint) {
+      case 'POST /api/session':
+        if (!access.canConnect(authorization)) return unauthorized();
+        response.setHeader('Set-Cookie', access.cookie(port));
+        return json(response, 200, { proof: access.browserProof });
+      case 'POST /api/ui-instance': {
+        const proof = access.prove(authorization);
+        return proof ? response.writeHead(204, proof).end() : unauthorized();
+      }
+      case 'POST /api/ui-stop':
+        if (!access.canStop(authorization)) return unauthorized();
+        // Stop accepting new requests and let work already in progress finish.
+        server.close();
+        return response.writeHead(204, { Connection: 'close' }).end();
+    }
+    const authenticated = access.hasCookie(port, request.headers.cookie);
+    if (endpoint === 'GET /') {
+      if (authenticated) response.setHeader('Content-Security-Policy', pageCsp);
+      response.writeHead(authenticated ? 200 : 401, {
+        'Content-Type': authenticated ? 'text/html; charset=utf-8' : 'text/plain; charset=utf-8',
+      });
+      return response.end(authenticated ? page : connectHelp + '\n');
+    }
+    if (!authenticated || !access.hasBrowserProof(request.headers['switchboard-browser-proof'])) return unauthorized();
+
+    switch (endpoint) {
+      case 'GET /api/mcp-auth':
+        return json(response, 200, await oauth.list());
+      case 'POST /api/mcp-auth/sign-in':
+      case 'POST /api/mcp-auth/sign-out': {
+        const { resource } = await body(request, 8192);
+        const result = endpoint.endsWith('/sign-in') ? await oauth.start(resource, port) : await oauth.end(resource);
+        if (result.status === 429) response.setHeader('Retry-After', '2');
+        return json(response, result.status, result.body);
+      }
       case 'GET /api/config':
         return json(response, 200, configSnapshot());
       case 'PUT /api/config': {
@@ -441,7 +481,7 @@ export function createUiServer({ latest }: { latest?: LatestLookup } = {}) {
         const checked = report
           ? { ...report.result, accounts: report.result.accounts.filter(result =>
             accounts.some(account => account.id === result.id && report?.connections.has(connection(account)))) }
-          : { configPath: configPath(), configured: false, accounts: [], warnings: [], hostBuildWarnings: [], hostTools: [] };
+          : { configPath: configPath(), configured: false, accounts: [], warnings: [], hostBuildWarnings: [], hostTools: [], mcpSignIns: [] };
         const detection = includeCapabilities
           ? new Map(accounts.map(account => [account, detectCapabilities(account)])) : undefined;
         const routes = selected ? routeStatus(selected, checked, accounts, detection, groups) : [];
@@ -519,34 +559,45 @@ export function createUiServer({ latest }: { latest?: LatestLookup } = {}) {
       return json(response, 500, { error: 'Switchboard could not complete the request.' });
     });
   });
-  return { server, launchToken };
+  return { server, connectKey: access.connectKey };
 }
 
-export async function startUi(options: Parameters<typeof createUiServer>[0] & { port?: number } = {}) {
-  const { port = defaultUiPort, ...serverOptions } = options;
+function validatePort(port: number) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('Invalid port: expected an integer between 1 and 65535');
   }
-  const { server, launchToken } = createUiServer(serverOptions);
-  await new Promise<void>((resolve, reject) => {
-    const onError = (error: NodeJS.ErrnoException) => {
-      if (error.code === 'EADDRINUSE') {
-        reject(new Error(
-          `Port ${port} is already in use on ${loopback}. Another switchboard ui may already be running — stop it, or pass --port N to use a different port.`,
-        ));
-        return;
-      }
-      reject(error);
-    };
-    server.once('error', onError);
-    server.listen(port, loopback, () => {
-      server.off('error', onError);
-      resolve();
+}
+
+export async function startUi({ port = defaultUiPort, latest }: { port?: number; latest?: LatestLookup } = {}) {
+  validatePort(port);
+  const secret = uiSecret(port, true);
+  if (!secret) throw new Error('Switchboard could not load the settings secret');
+  const origin = `http://${loopback}:${port}`;
+  const access = uiAccess(secret);
+  const url = `${origin}/connect#${access.connectKey}`;
+  const { server } = createUiServer({ latest, secret });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, loopback, () => {
+        server.off('error', reject);
+        resolve();
+      });
     });
-  });
-  const address = server.address();
-  if (!address || typeof address === 'string') throw new Error('Switchboard could not find its local port');
-  const url = `http://${loopback}:${address.port}/?token=${launchToken}`;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+    if (!await access.find(origin)) {
+      throw new Error(`Port ${port} is already in use on ${loopback}. Pass --port N to use a different port.`);
+    }
+  }
   console.log(url);
-  return { server, port: address.port, url };
+}
+
+export async function stopUi(port = defaultUiPort) {
+  validatePort(port);
+  const secret = uiSecret(port);
+  const running = secret && await uiAccess(secret).find(`http://${loopback}:${port}`);
+  if (!running) throw new Error(`No Switchboard settings server for this state directory on port ${port}.`);
+  await running.stop();
+  console.log(`Stopped Switchboard settings on port ${port}.`);
 }
