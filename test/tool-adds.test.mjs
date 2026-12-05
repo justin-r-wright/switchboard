@@ -263,7 +263,12 @@ test('Key validation proves MCP, uses a separate encrypted store, and redacts ec
   assert.equal(JSON.stringify(data).includes(key), false);
   assert.equal((await e.apply(data)).status, 200);
   const rows = await e.ok('/api/mcp-auth');
-  assert.equal(rows.servers.find(row => row.resource === f.resource).auth, 'key');
+  const row = rows.servers.find(row => row.resource === f.resource);
+  assert.equal(row.auth, 'key');
+  assert.deepEqual(row.keyHint, { header: 'x-api-key', scheme: null });
+  assert.equal(JSON.stringify(row).includes(key), false);
+  await updateAuthEntry(f.resource, entry => { delete entry.keyScheme; });
+  assert.deepEqual((await e.ok('/api/mcp-auth')).servers.find(item => item.resource === f.resource).keyHint, row.keyHint);
   assert.equal((await e.call('/api/mcp-auth/key', { resource: f.resource, header: 'X-Api-Key', value: key })).status, 200);
   await e.ok('/api/mcp-auth/sign-out', { resource: f.resource });
   assert.equal(existsSync(keychain), false);

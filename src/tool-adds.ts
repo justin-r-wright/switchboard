@@ -573,9 +573,14 @@ function addressStep(add: StoredAdd, address: AddressClass) {
 export async function checkToolAdd(id: string, allowPrivate: unknown, deps: ToolAddDeps = {}, signal?: AbortSignal) {
   if (allowPrivate !== undefined && allowPrivate !== true) throw new ToolAddError(400, 'invalid_input');
   const next = await mutateAdd(id, deps, async add => {
-    if (add.status !== 'needs-check' || add.candidate?.type !== 'http') throw new ToolAddError(400, 'invalid_input');
-    if (allowPrivate === true && privateSource(add) && add.network === 'private') add.allowPrivate = true;
+    const retry = add.status === 'failed' && ['unreachable', 'not_mcp', 'redirect', 'timeout', 'sign_in_failed'].includes(add.error ?? '');
+    if ((!retry && add.status !== 'needs-check') || add.candidate?.type !== 'http') throw new ToolAddError(400, 'invalid_input');
     const { url, name } = add.candidate;
+    if (retry) {
+      // A retry keeps the original source and rechecks its network permissions.
+      add = { ...add, status: 'needs-check', auth: undefined, error: undefined, network: undefined, allowPrivate: undefined };
+    }
+    if (allowPrivate === true && privateSource(add) && add.network === 'private') add.allowPrivate = true;
     try {
       const address = await resolveAddress(url, deps, signal);
       const step = addressStep(add, address);

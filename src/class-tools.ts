@@ -92,6 +92,7 @@ type CatalogServer = ToolServer & {
   saved: boolean;
   inDraft: boolean;
   status: McpAuthStatus | 'local';
+  auth?: McpAuthEntry['auth'];
   seenAs: string[];
   hosts: McpAuthEntry['hosts'];
   sets: string[];
@@ -127,7 +128,7 @@ export function classToolsView(config: Config, saved: Config, entries: McpAuthEn
     if (tool.type === 'http' && server.type === 'http') {
       draftUrls.add(server.url);
       const entry = index.get(server.url);
-      return { ...tool, ...fields, url: server.url, status: entry?.status ?? 'unknown', hosts: entry?.hosts ?? [],
+      return { ...tool, ...fields, url: server.url, status: entry?.status ?? 'unknown', auth: entry?.auth, hosts: entry?.hosts ?? [],
         seenAs: entry?.names ?? [] };
     }
     if (tool.type !== 'stdio' || server.type !== 'stdio') throw new Error('Invalid class tool');

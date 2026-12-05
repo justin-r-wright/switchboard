@@ -59,11 +59,12 @@ export async function deleteKeyCredential(resource: string, store: SecretStore) 
   unlinkKey(id);
 }
 
-// The caller holds the per-server lock.
-export async function loadKeyCredential(resource: string, store: SecretStore): Promise<KeyCredential | undefined> {
+// The caller holds the per-server lock unless reading a legacy header preview.
+export async function loadKeyCredential(resource: string, store: SecretStore, { readOnly = false } = {}): Promise<KeyCredential | undefined> {
   if (!privateKeys()) return;
   const id = sha256(resource);
   const invalidate = async () => {
+    if (readOnly) return;
     try {
       unlinkKey(id);
       await store.deleteKey(id);
@@ -137,7 +138,7 @@ export async function storeKeyCredential(credential: KeyCredential, store: Secre
       throw error;
     }
     await updateAuthEntry(resource, row => {
-      Object.assign(row, { auth: 'key', keyHeader: credential.header, status: 'signed-in', signedInAt: new Date().toISOString(),
+      Object.assign(row, { auth: 'key', keyHeader: credential.header, keyScheme: credential.scheme, status: 'signed-in', signedInAt: new Date().toISOString(),
         lastError: undefined, issuer: undefined, scope: undefined, stepUpScope: undefined });
     });
   });

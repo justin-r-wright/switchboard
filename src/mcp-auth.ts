@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { isRequiredTool } from './host-tools.js';
 import { claudeConfigServers, type McpConfig, type McpServer } from './mcp.js';
 import { endpointUrl, lockedNetworkEnv, loopbackHostname, record, validScope, validToken } from './mcp-network.js';
-import { keyExists, keyStore, recoverOrphanKeys } from './mcp-keys.js';
+import { keyExists, keyHint, keyStore, recoverOrphanKeys } from './mcp-keys.js';
 import type { SecretStore } from './secret-store.js';
 import { statePath } from './state.js';
 import { atomicJson, InvalidPrivateFileError, readPrivate, withLock } from './storage.js';
@@ -31,6 +31,7 @@ export type McpAuthEntry = {
   auth?: 'oauth' | 'key';
   staged?: true;
   keyHeader?: string;
+  keyScheme?: string | null;
   probedAt?: string;
   signedInAt?: string;
   refreshedAt?: string;
@@ -97,7 +98,7 @@ const isoDate = (value: unknown): value is string => typeof value === 'string' &
 function indexEntry(value: unknown): McpAuthEntry {
   if (!record(value)) throw new Error('Invalid MCP auth index');
   const { resource, names, hosts: from, lastSeen, status, probedAt, signedInAt, refreshedAt,
-    issuer, scope, stepUpScope, lastError, auth, staged, keyHeader } = value;
+    issuer, scope, stepUpScope, lastError, auth, staged, keyHeader, keyScheme } = value;
   if (typeof resource !== 'string' || canonicalUrl(resource) !== resource || !Array.isArray(names) || names.length > 30 ||
       !names.every(name => typeof name === 'string' && mcpName.test(name) && !/\s/.test(name)) ||
       !Array.isArray(from) || from.length > hosts.length || !from.every(host => member(host, hosts)) ||
@@ -105,11 +106,12 @@ function indexEntry(value: unknown): McpAuthEntry {
       (auth !== undefined && !member(auth, ['oauth', 'key'])) || (staged !== undefined && staged !== true) ||
       (keyHeader !== undefined && (auth !== 'key' || typeof keyHeader !== 'string' ||
         keyHeader !== keyHeader.toLowerCase() || !managedKeyHeader(keyHeader))) ||
+      (keyHeader !== undefined && keyScheme !== undefined && !keyHint(keyHeader, keyScheme)) ||
       [probedAt, signedInAt, refreshedAt].some(date => date !== undefined && !isoDate(date)) ||
       (issuer !== undefined && !endpointUrl(issuer, loopbackHostname(new URL(resource).hostname), true)) ||
       (scope !== undefined && !validScope(scope)) || (stepUpScope !== undefined && !validScope(stepUpScope)) ||
       (lastError !== undefined && !member(lastError, authErrors))) throw new Error('Invalid MCP auth index');
-  return { resource, names, hosts: from, lastSeen, status, auth, staged, keyHeader, issuer: issuer as string | undefined, scope, stepUpScope, lastError,
+  return { resource, names, hosts: from, lastSeen, status, auth, staged, keyHeader, keyScheme: keyHeader === undefined ? undefined : keyScheme as string | null | undefined, issuer: issuer as string | undefined, scope, stepUpScope, lastError,
     probedAt: probedAt as string | undefined, signedInAt: signedInAt as string | undefined, refreshedAt: refreshedAt as string | undefined };
 }
 
@@ -183,7 +185,10 @@ export async function stageAuthEntry(resource: string, name: string, auth: 'oaut
         index.servers.push(row);
       } else if (!tokenExists(resource) && !keyExists(resource)) {
         Object.assign(row, { auth, status: 'needs-sign-in', lastError: undefined });
-        if (auth !== 'key') delete row.keyHeader;
+        if (auth !== 'key') {
+          delete row.keyHeader;
+          delete row.keyScheme;
+        }
       }
       row.names = [...new Set([...row.names, name])].slice(0, 30);
       result = row;

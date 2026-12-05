@@ -13,6 +13,7 @@ import {
   type Account, type Class, type Config, type DoctorResult, type Group,
 } from '../index.js';
 import { CredentialConflict, readMcpAuthIndex, syncClassMcpServers } from '../mcp-auth.js';
+import { unsafeNetworkEnv } from '../mcp-network.js';
 import { SecretStoreError } from '../secret-store.js';
 import { applyToolAdd, checkToolAdd, chooseToolAdd, dismissToolAdd, listToolAdds, prepareToolAdd, setSavedToolKey,
   setToolAddKey, sweepStagedCredentials, ToolAddError } from '../tool-adds.js';
@@ -393,7 +394,7 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
     switch (endpoint) {
       case 'GET /api/tool-adds': {
         const cleanupFailed = await sweepToolAdds();
-        return json(response, 200, { adds: listToolAdds(mcpAuth), cleanupFailed });
+        return json(response, 200, { adds: listToolAdds(mcpAuth), cleanupFailed, networkOverride: unsafeNetworkEnv(process.env) });
       }
       case 'POST /api/tool-adds': {
         const { input, name, targets, note } = await body(request);

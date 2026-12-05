@@ -3,7 +3,7 @@ import {
   authEntry, authErrors, authIndexFull, canonicalUrl, CredentialConflict, mcpAuthSupported, readMcpAuthIndex, recoverOrphanTokens,
   sha256, storeSignIn, tokenPath, updateAuthEntry, withServerLock, type McpAuthEntry,
 } from '../mcp-auth.js';
-import { deleteKeyCredential, keyExists, keyStore } from '../mcp-keys.js';
+import { deleteKeyCredential, keyExists, keyHint, keyStore, loadKeyCredential } from '../mcp-keys.js';
 import { guardedFetch, McpNetworkError, resolveAddress } from '../mcp-network.js';
 import { fetchForAdd, finishToolSignIn, ToolAddError, withStagedSignIn, type ToolAdd, type ToolAddDeps } from '../tool-adds.js';
 import { lstatSync } from 'node:fs';
@@ -63,15 +63,21 @@ export function uiMcpAuth(options: McpAuthOptions = {}) {
     }
     const resources = savedResources(saved);
     const index = readMcpAuthIndex();
-    const servers = index.servers.filter(({ status, resource, staged, hosts }) => {
+    const servers = await Promise.all(index.servers.filter(({ status, resource, staged, hosts }) => {
       if (staged && !resources.has(resource) && !hosts.some(host => host !== 'switchboard')) return false;
       if (['needs-sign-in', 'signed-in', 'sign-in-again', 'unsupported'].includes(status)) return true;
       try { return !!lstatSync(tokenPath(resource), { throwIfNoEntry: false }); }
       catch { return false; }
-    }).map(({ resource, names, hosts, status, issuer, scope, signedInAt, refreshedAt, lastError, auth }) => ({
-      resource, host: new URL(resource).host, names, hosts, status, auth: auth ?? 'oauth', issuer, scope, signedInAt, refreshedAt, lastError,
-      usedBy: toolReferences(saved, new Set(saved?.toolServers?.flatMap(server =>
-        server.type === 'http' && canonicalUrl(server.url) === resource ? [server.name] : []))),
+    }).map(async ({ resource, names, hosts, status, issuer, scope, signedInAt, refreshedAt, lastError, auth, keyHeader, keyScheme }) => {
+      // Old entries stored the header name only. Recover the scheme without exposing the key.
+      const legacy = keyHeader && keyScheme === undefined && supported
+        ? await loadKeyCredential(resource, keys, { readOnly: true }).catch(() => undefined) : undefined;
+      return {
+        resource, host: new URL(resource).host, names, hosts, status, auth: auth ?? 'oauth', issuer, scope, signedInAt, refreshedAt, lastError,
+        keyHint: auth === 'key' ? keyHint(legacy?.header ?? keyHeader, legacy ? legacy.scheme : keyScheme) : undefined,
+        usedBy: toolReferences(saved, new Set(saved?.toolServers?.flatMap(server =>
+          server.type === 'http' && canonicalUrl(server.url) === resource ? [server.name] : []))),
+      };
     }));
     return { supported, probing: probes.size > 0, full: authIndexFull(index), servers };
   }
