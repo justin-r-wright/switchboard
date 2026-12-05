@@ -7727,8 +7727,11 @@ const classTools = (() => {
           }));
         }),
         el('li', { class: 'fadd' }, available.length ? menuButton('+ Add to class ▾', 'Add set to class',
-          available.map(cls => [cls.name, () => addSetRef(cls, set, 'set-feed-' + draft.classes.indexOf(cls)),
-            (cls.tools?.length ?? 0) >= memberLimit, refLimitError]), 'set-add-class') :
+          available.map(cls => {
+            const full = (cls.tools?.length ?? 0) >= memberLimit;
+            return [cls.name, () => addSetRef(cls, set, 'set-feed-' + draft.classes.indexOf(cls)),
+              full, full ? refLimitError : undefined];
+          }), 'set-add-class') :
           button('+ Add to class', () => {}, { id: 'set-add-class', disabled: true }))),
       agy && el('p', { class: 'tools-legend' }, 'agy routes run without these tools'));
   }

@@ -4078,6 +4078,39 @@ test('Classes explains route, collision and command status and confirms each com
   assert.equal((await (await api('/api/config')).json()).config.toolServers.at(-1).args[0], 'first');
 });
 
+test('Tool set assignment explains the class limit only for a full class', async t => {
+  const toolServers = Array.from({ length: 30 }, (_, index) => ({
+    name: 'tool-' + index, type: 'stdio', command: 'echo',
+  }));
+  const refs = toolServers.map(({ name }) => ({ server: name }));
+  const config = {
+    version: 1,
+    accounts: [],
+    classes: [
+      { name: 'review', routes: [], tools: refs.slice(0, 29) },
+      { name: 'research', routes: [], tools: refs },
+    ],
+    toolServers,
+    toolSets: [{ name: 'marketing', servers: ['tool-0'] }],
+  };
+  const ui = connectUiHarness(t, { classToolsFetch: async path => Response.json(path === '/api/config'
+    ? { revision: 'r1', config }
+    : { oauthSupported: false, catalog: [], classes: [] }) });
+  const { find, click } = classToolsHarness(ui);
+  await ui.evaluate('connect()');
+  click('set-select-0');
+  click('set-add-class');
+
+  const menu = find('set-add-class').parent;
+  const choice = name => findNodes(menu, node => node.tag === 'button' && nodeText(node) === name)[0];
+  const limit = 'A class can list up to 30 tools and sets.';
+  assert.equal(choice('review').getAttribute('disabled'), null);
+  assert.equal(choice('review').getAttribute('title'), null);
+  assert.equal(choice('research').getAttribute('disabled'), '');
+  assert.equal(choice('research').getAttribute('title'), limit);
+  assert.deepEqual(findNodes(menu, node => hasClass(node, 'disabled-reason')).map(nodeText), [limit]);
+});
+
 test('Tool sets preview shared changes, preserve direct assignments and reuse sign-in', async t => {
   const root = isolate(t);
   const fixture = await startOAuthMcpFixture({ closeConnections: true });
