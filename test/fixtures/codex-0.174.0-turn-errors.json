@@ -1,0 +1,11 @@
+[
+  {
+    "source": "Codex CLI 0.174.0 session record of a failed turn. Field and kind names follow the app-server TurnError type.",
+    "error": {
+      "message": "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. If you’re doing authorized security work that requires more cyber permissive safeguards, apply for Daybreak access via https://platform.openai.com/settings/organization/status-and-access before retrying.",
+      "codexErrorInfo": "cyberPolicy",
+      "additionalDetails": null
+    },
+    "reason": "Codex turn failed (cyberPolicy): This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. If you’re doing authorized security work that requires more cyber permissive safeguards, apply for Daybreak access via https://platform.openai.com/settings/organization/status-and-access before retrying."
+  }
+]
