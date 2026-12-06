@@ -214,7 +214,7 @@ async function runTurn(
       }
     },
   });
-  const reportTool = toolEvents(emit);
+  const reportTool = toolEvents(emit, process);
   const stepUsage = new Map<string, NativeUsage>();
   const requestIds = new Set<string>();
   function observeRequest(fields: Record<string, unknown>) {
@@ -270,9 +270,10 @@ async function runTurn(
                 return { role: text(child.role), conversation: id ? sessionHash(id) : undefined };
               }) : undefined),
             durationMs: typeof step.duration_seconds === 'number' ? step.duration_seconds * 1000 : undefined,
-          } : undefined);
+          } : undefined, step.state === 'ACTIVE');
         }
       } else if (event.event === 'result') {
+        process.toolsFinished();
         result = object(event.result);
         const conversation = observeConversation(result.conversation_id);
         attempt.providerSession ||= conversation;
@@ -294,7 +295,7 @@ async function runTurn(
     failure = exit.code === 0 && !result ? outage('agy stream ended without a result')
       : failed(`agy run failed (exit ${exit.code}, status ${text(result?.status) ?? 'unknown'})`);
   }
-  if (exit.code === 3 && (!failure || (!failure.alarm && !failure.blockProvider))) {
+  if (exit.code === 3 && (!failure || (!failure.alarm && !failure.blockProvider && !failure.watchdogTimeout))) {
     try {
       const quota = agyAllowance(await command(account, '/usage', [], job), route.model).failure;
       if (quota?.outcome === 'cap') failure = quota;

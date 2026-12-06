@@ -1,12 +1,19 @@
 import { closeSync, constants, fchmodSync, fstatSync, openSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
+import { canonicalUrl, mcpName, sha256 } from './mcp-auth.js';
 import { atomicJson } from './storage.js';
 import type { Account, Class, Config, Provider, Route, Window } from './types.js';
 
 const providers = new Set<Provider>(['claude', 'codex', 'opencode-go', 'agy']);
 const slug = /^[a-z0-9][a-z0-9_-]*$/;
 export const goModel = /^opencode-go\/[a-zA-Z0-9_.-]+$/;
+export const appIdPattern = /^[a-z\d][a-z\d-]{0,63}$/;
+
+export function splitToolRef(value: string): { server: string; app?: string } {
+  const slash = value.indexOf('/');
+  return slash < 0 ? { server: value } : { server: value.slice(0, slash), app: value.slice(slash + 1) };
+}
 
 export function configPath(): string {
   return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'switchboard', 'config.json');
@@ -55,11 +62,107 @@ function unique(id: string, seen: Set<string>, path: string): void {
   seen.add(id);
 }
 
+function limitedArray(value: unknown, path: string, max: number): unknown[] {
+  const items = array(value, path);
+  if (items.length > max) throw new ConfigError(path, `at most ${max} entries are allowed`);
+  return items;
+}
+
+function toolName(value: unknown, path: string) {
+  const name = string(value, path, mcpName);
+  if (/\s/.test(name) || ['__proto__', 'constructor', 'prototype'].includes(name.toLowerCase())) {
+    throw new ConfigError(path, 'expected a valid identifier');
+  }
+  return name;
+}
+
+function toolReference(value: unknown, path: string, kind: 'server' | 'set', names: Set<string>) {
+  const name = toolName(value, path);
+  if (!names.has(name)) throw new ConfigError(path, `unknown ${kind} ${name}`);
+  return name;
+}
+
+function serverReference(value: unknown, path: string, servers: Map<string, 'http' | 'stdio'>) {
+  const raw = string(value, path);
+  const { server, app } = splitToolRef(raw);
+  if (app !== undefined && app.includes('/')) {
+    throw new ConfigError(path, 'expected at most one /');
+  }
+  const name = toolName(server, path);
+  const type = servers.get(name);
+  if (!type) throw new ConfigError(path, `unknown server ${name}`);
+  if (app !== undefined) {
+    if (type !== 'http') throw new ConfigError(path, 'per-app tools need an HTTP tool server');
+    if (!appIdPattern.test(app)) throw new ConfigError(path, 'app ids use lowercase letters, digits and dashes');
+  }
+  return raw;
+}
+
+function validateToolCatalog(config: Record<string, unknown>) {
+  const servers = new Map<string, 'http' | 'stdio'>();
+  const sets = new Set<string>();
+  const names = new Set<string>();
+  for (const [index, value] of (config.toolServers === undefined ? [] : limitedArray(config.toolServers, 'toolServers', 30)).entries()) {
+    const path = `toolServers[${index}]`;
+    const server = requiredObject(value, path);
+    const name = toolName(server.name, `${path}.name`);
+    unique(name, names, `${path}.name`);
+    if (server.type !== 'http' && server.type !== 'stdio') throw new ConfigError(`${path}.type`, 'expected http or stdio');
+    servers.set(name, server.type);
+    const fields = server.type === 'http' ? ['url'] : ['command', 'args', 'cwd'];
+    for (const key of Object.keys(server)) {
+      if (!['name', 'type', ...fields].includes(key)) {
+        throw new ConfigError(`${path}.${key}`, 'not supported; add keys in Switchboard → Connect apps, not in config');
+      }
+    }
+    if (server.type === 'http') {
+      if (typeof server.url !== 'string' || !canonicalUrl(server.url)) {
+        throw new ConfigError(`${path}.url`, 'expected an https URL (http only for localhost) with no query, fragment or sign-in details');
+      }
+      continue;
+    }
+    const command = string(server.command, `${path}.command`);
+    if (!isAbsolute(command) && (!/^[A-Za-z0-9._+-]+$/.test(command) || /\s/.test(command))) {
+      throw new ConfigError(`${path}.command`, 'expected an absolute path or a bare command name');
+    }
+    if (server.args !== undefined) {
+      for (const [argIndex, arg] of limitedArray(server.args, `${path}.args`, 64).entries()) {
+        if (typeof arg !== 'string' || arg.includes('\0') || arg.length > 4096) {
+          throw new ConfigError(`${path}.args[${argIndex}]`, 'expected a string of at most 4096 characters with no NUL');
+        }
+      }
+    }
+    if (server.cwd !== undefined) {
+      const cwd = string(server.cwd, `${path}.cwd`);
+      if (!isAbsolute(cwd) || cwd.split(/[\\/]/).includes('..')) {
+        throw new ConfigError(`${path}.cwd`, 'expected an absolute path with no .. segment');
+      }
+    }
+  }
+  for (const [index, value] of (config.toolSets === undefined ? [] : limitedArray(config.toolSets, 'toolSets', 20)).entries()) {
+    const path = `toolSets[${index}]`;
+    const set = requiredObject(value, path);
+    const name = toolName(set.name, `${path}.name`);
+    unique(name, names, `${path}.name`);
+    sets.add(name);
+    const seen = new Set<string>();
+    for (const [refIndex, value] of limitedArray(set.servers, `${path}.servers`, 30).entries()) {
+      const field = `${path}.servers[${refIndex}]`;
+      unique(serverReference(value, field, servers), seen, field);
+    }
+  }
+  return { servers, sets };
+}
+
 export function validateConfig(value: unknown): Config {
   return parseConfig(value);
 }
 
-function parseConfig(value: unknown, settingsDraft = false): Config {
+export function validateClassToolsDraft(value: unknown): Config {
+  return parseConfig(value, true, true);
+}
+
+function parseConfig(value: unknown, settingsDraft = false, toolsPreview = false): Config {
   const config = requiredObject(value, 'config');
   if (config.version !== 1) throw new ConfigError('version', 'expected 1');
   const accountIds = new Set<string>();
@@ -114,6 +217,7 @@ function parseConfig(value: unknown, settingsDraft = false): Config {
     }
   }
   const classNames = new Set<string>();
+  const catalog = validateToolCatalog(config);
   for (const [index, entry] of array(config.classes, 'classes').entries()) {
     const path = `classes[${index}]`;
     const routeClass = requiredObject(entry, path);
@@ -123,6 +227,21 @@ function parseConfig(value: unknown, settingsDraft = false): Config {
     optionalStrings(routeClass.requires, `${field}.requires`);
     optionalStrings(routeClass.safeCommands, `${field}.safeCommands`);
     optionalStrings(routeClass.requiredHostTools, `${field}.requiredHostTools`);
+    if (routeClass.tools !== undefined) {
+      const seen = new Set<string>();
+      for (const [refIndex, value] of limitedArray(routeClass.tools, `${path}.tools`, 30).entries()) {
+        const field = `${path}.tools[${refIndex}]`;
+        const ref = requiredObject(value, field);
+        const hasServer = Object.hasOwn(ref, 'server');
+        if (hasServer === Object.hasOwn(ref, 'set') || Object.keys(ref).length !== 1) {
+          throw new ConfigError(field, 'expected exactly one of server or set');
+        }
+        const refValue = hasServer
+          ? serverReference(ref.server, `${field}.server`, catalog.servers)
+          : toolReference(ref.set, `${field}.set`, 'set', catalog.sets);
+        unique(refValue, seen, field);
+      }
+    }
     if (Array.isArray(routeClass.requiredHostTools)) {
       for (const [index, tool] of routeClass.requiredHostTools.entries()) {
         if (tool !== '*' && !/^[a-z\d_-]+$/i.test(tool)) {
@@ -132,6 +251,12 @@ function parseConfig(value: unknown, settingsDraft = false): Config {
       }
     }
     const routes = array(routeClass.routes, `${field}.routes`);
+    // The tools preview only reads route targets to identify their providers.
+    // Route editing may leave a class without a route or model until Save.
+    if (toolsPreview) {
+      routes.forEach((route, index) => requiredObject(route, `${field}.routes[${index}]`));
+      continue;
+    }
     if (!routes.length) throw new ConfigError(`${field}.routes`, 'at least one route is required');
     for (const [routeIndex, entry] of routes.entries()) {
       const path = `${field}.routes[${routeIndex}]`;
@@ -205,6 +330,15 @@ export function loadConfig({ settingsDraft = false, readOnly = false } = {}): Co
     return parseConfig(parsed, settingsDraft);
   } finally {
     closeSync(fd);
+  }
+}
+
+export function settingsSnapshot({ readOnly = false } = {}) {
+  try {
+    const config: Config = loadConfig({ settingsDraft: true, readOnly }) ?? { version: 1 as const, accounts: [], classes: [] };
+    return { config, revision: sha256(JSON.stringify(config)) };
+  } catch (error) {
+    throw new ConfigError(configPath(), error instanceof ConfigError ? error.message : 'Could not read config.json');
   }
 }
 

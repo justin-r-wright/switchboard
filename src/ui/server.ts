@@ -1,25 +1,34 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { analyticsHistory } from './analytics.js';
 import { detectCapabilities } from '../capabilities.js';
+import { classToolServer, classToolsView } from '../class-tools.js';
 import { cliVersions, type LatestLookup } from '../cli-versions.js';
-import { absoluteAccount, autoOrder, ConfigError, configPath, memberReset, object } from '../config.js';
+import { absoluteAccount, autoOrder, ConfigError, configPath, memberReset, object, settingsSnapshot as configSnapshot, validateClassToolsDraft } from '../config.js';
+import { uiGatewayApps } from '../gateway-apps.js';
 import { staleHostWarnings } from '../host-builds.js';
 import { findBinary, hosts, hostStatuses } from '../hosts.js';
 import {
   discoverAccounts, doctor, listModels, listTemplates, loadConfig, readRuns, routeStatus, saveConfig, validateConfig,
   type Account, type Class, type Config, type DoctorResult, type Group,
 } from '../index.js';
-import { readClaudePreflights } from '../state.js';
+import { canonicalUrl, CredentialConflict, readMcpAuthIndex, syncClassMcpServers } from '../mcp-auth.js';
+import { unsafeNetworkEnv } from '../mcp-network.js';
+import { SecretStoreError } from '../secret-store.js';
+import { applyToolAdd, checkToolAdd, chooseToolAdd, dismissToolAdd, listToolAdds, prepareToolAdd, setSavedToolKey,
+  setToolAddKey, sweepStagedCredentials, ToolAddError } from '../tool-adds.js';
+import { toolChat } from '../tool-chat.js';
+import { readClaudePreflights, withConfigWrite } from '../state.js';
 import { hasProviderLog, readProviderLog, readTimeline, runIdPattern } from '../timeline.js';
 import type { UsageFailure } from '../types.js';
+import { usageCacheMs, usageConnection as connection } from '../usage.js';
+import { defaultUiPort, loopback, newSecret, uiAccess, uiSecret } from './access.js';
+import { uiMcpAuth, type McpAuthOptions } from './mcp-auth.js';
 import { copySignIn, reuseOffer, signInInstructions } from './sign-in.js';
 
-const loopback = '127.0.0.1';
-export const defaultUiPort = 24719;
+export { defaultUiPort };
 const empty: Config = { version: 1, accounts: [], classes: [] };
-const usageCacheMs = 60_000;
 // Bound draft uploads and concurrent CLI calls independently.
 const maxBody = 1024 * 1024;
 const maxDrain = maxBody * 2;
@@ -34,10 +43,20 @@ function digest(value: string, encoding: 'hex' | 'base64') {
   return createHash('sha256').update(value).digest(encoding);
 }
 
-function matches(value: string | null | undefined, secret: string) {
-  return value?.length === secret.length && Buffer.byteLength(value) === secret.length &&
-    timingSafeEqual(Buffer.from(value), Buffer.from(secret));
+const connectHelp = 'Run switchboard ui and open the link it prints.';
+const connectScript = `
+const secret = location.hash.slice(1);
+history.replaceState(null, '', location.pathname);
+if (/^[0-9a-f]{64}$/.test(secret)) {
+  fetch('/api/session', { method: 'POST', headers: { Authorization: 'Bearer ' + secret } })
+    .then(async response => {
+      if (!response.ok) return;
+      localStorage.setItem('switchboard-browser-proof', (await response.json()).proof);
+      location.replace('/');
+    })
+    .catch(() => {});
 }
+`;
 
 function json(response: ServerResponse, status: number, data: unknown) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -80,16 +99,16 @@ function rejectLarge(request: IncomingMessage, response: ServerResponse, message
   request.resume();
 }
 
-async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
+async function body(request: IncomingMessage, limit = maxBody): Promise<Record<string, unknown>> {
   if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
     throw new HttpError(415, 'Expected JSON');
   }
-  if (Number(request.headers['content-length']) > maxBody) throw new HttpError(413, 'Draft is too large');
+  if (Number(request.headers['content-length']) > limit) throw new HttpError(413, 'Draft is too large');
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > maxBody) throw new HttpError(413, 'Draft is too large');
+    if (size > limit) throw new HttpError(413, 'Draft is too large');
     chunks.push(chunk);
   }
   try {
@@ -99,18 +118,19 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
   }
 }
 
-function configSnapshot() {
-  try {
-    const config = loadConfig({ settingsDraft: true }) ?? empty;
-    return { config, revision: digest(JSON.stringify(config), 'hex') };
-  } catch (error) {
-    throw new ConfigError(configPath(), error instanceof ConfigError ? error.message : 'Could not read config.json');
-  }
+function indexSavedTools() {
+  return syncClassMcpServers(() => (loadConfig({ settingsDraft: true, readOnly: true })?.toolServers ?? []).map(classToolServer));
 }
 
-function connection(account: Account) {
-  return JSON.stringify([account.id, account.provider, account.home, account.bin,
-    account.overageOffConfirmed === true, account.riskAccepted === true]);
+async function savedToolConfig() {
+  const read = () => loadConfig({ settingsDraft: true, readOnly: true });
+  try {
+    const saved = read();
+    if (!saved?.toolServers?.some(server => server.type === 'http')) return saved;
+    // Keep Connect apps available so tokens can be removed even if the index is full.
+    await indexSavedTools().catch(() => {});
+    return read();
+  } catch { return null; }
 }
 
 function optionalStrings(value: unknown): boolean {
@@ -158,14 +178,18 @@ function isGroupConfigError(field: string, config: unknown): boolean {
   return Object.hasOwn(route, 'group') || (route === entry && !Object.hasOwn(route, 'account'));
 }
 
-export function createUiServer({ latest }: { latest?: LatestLookup } = {}) {
+export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
+  latest?: LatestLookup; secret?: string; mcpAuth?: McpAuthOptions;
+} = {}) {
+  const gatewayApps = uiGatewayApps(mcpAuth);
+  const oauth = uiMcpAuth({ ...mcpAuth, onAuthChange: resource => gatewayApps.invalidate(resource) });
   const page = readFileSync(new URL('../../src/ui/index.html', import.meta.url), 'utf8');
   const hash = (tag: string) => `'sha256-${digest(page.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))![1], 'base64')}'`;
-  const csp = `default-src 'none'; script-src ${hash('script')}; style-src ${hash('style')}; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
-  const launchToken = randomBytes(32).toString('hex');
-  const sessionToken = randomBytes(32).toString('hex');
+  const csp = "default-src 'none'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  const pageCsp = `${csp}; script-src ${hash('script')}; style-src ${hash('style')}`;
+  const connectCsp = `${csp}; script-src 'sha256-${digest(connectScript, 'base64')}'`;
+  const access = uiAccess(secret);
   const recoverySecret = randomBytes(32);
-  let redeemed = false;
   type AccountReport = DoctorResult['accounts'][number];
   type UsageReading = Pick<AccountReport, 'windows'> & { updatedAt: number; capped: boolean; poolCapped: boolean };
   type Report = { result: DoctorResult; revision: string; connections: Set<string> };
@@ -300,57 +324,175 @@ export function createUiServer({ latest }: { latest?: LatestLookup } = {}) {
     const address = server.address();
     const port = address && typeof address !== 'string' ? address.port : undefined;
     const host = request.headers.host;
-    if (host !== `${loopback}:${port}` && host !== `localhost:${port}`) {
+    if (port === undefined || (host !== `${loopback}:${port}` && host !== `localhost:${port}`)) {
       return json(response, 403, { error: 'Invalid Host' });
     }
+    const origin = request.headers.origin;
+    if ((request.method === 'POST' || request.method === 'PUT' || request.method === 'DELETE') &&
+        origin !== `http://${loopback}:${port}` && origin !== `http://localhost:${port}`) {
+      return json(response, 403, { error: 'Invalid Origin' });
+    }
     const url = new URL(request.url ?? '/', `http://${host}`);
-    if (request.method === 'GET' && url.pathname === '/') {
-      const valid = !redeemed && matches(url.searchParams.get('token'), launchToken);
-      // A 401 still serves the static shell so it can explain expiration or
-      // resume the authenticated session already held by this browser tab.
-      response.writeHead(valid ? 200 : 401, { 'Content-Type': 'text/html; charset=utf-8' });
-      response.end(page);
-      return;
-    }
-
-    const authorization = request.headers.authorization;
-    if (request.method === 'POST' && url.pathname === '/api/session') {
-      if (redeemed || !matches(authorization, `Bearer ${launchToken}`)) {
-        return json(response, 401, { error: 'This link has expired' });
-      }
-      redeemed = true;
-      return json(response, 200, { token: sessionToken });
-    }
-    if (!redeemed || !matches(authorization, `Bearer ${sessionToken}`)) {
-      return json(response, 401, { error: 'This link has expired' });
-    }
-
     const endpoint = `${request.method} ${url.pathname}`;
+    if (endpoint === 'GET /oauth/callback') return oauth.callback(url.searchParams, response);
+    const authorization = request.headers.authorization;
+    if (endpoint === 'GET /connect') {
+      response.setHeader('Content-Security-Policy', connectCsp);
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return response.end(`<!doctype html><title>Switchboard settings</title><p>${connectHelp}</p><script>${connectScript}</script>`);
+    }
+    const unauthorized = () => json(response, 401, { error: 'Switchboard settings access is required' });
     switch (endpoint) {
+      case 'POST /api/session':
+        if (!access.canConnect(authorization)) return unauthorized();
+        response.setHeader('Set-Cookie', access.cookie(port));
+        return json(response, 200, { proof: access.browserProof });
+      case 'POST /api/ui-instance': {
+        const proof = access.prove(authorization);
+        return proof ? response.writeHead(204, proof).end() : unauthorized();
+      }
+      case 'POST /api/ui-stop':
+        if (!access.canStop(authorization)) return unauthorized();
+        // Stop accepting new requests and let work already in progress finish.
+        server.close();
+        return response.writeHead(204, { Connection: 'close' }).end();
+    }
+    const authenticated = access.hasCookie(port, request.headers.cookie);
+    if (endpoint === 'GET /') {
+      if (authenticated) response.setHeader('Content-Security-Policy', pageCsp);
+      response.writeHead(authenticated ? 200 : 401, {
+        'Content-Type': authenticated ? 'text/html; charset=utf-8' : 'text/plain; charset=utf-8',
+      });
+      return response.end(authenticated ? page : connectHelp + '\n');
+    }
+    if (!authenticated || !access.hasBrowserProof(request.headers['switchboard-browser-proof'])) return unauthorized();
+
+    const addRoute = request.method === 'POST' && /^\/api\/tool-adds\/([a-f0-9]{32})\/(choose|check|sign-in|key|apply|dismiss)$/.exec(url.pathname);
+    if (addRoute) {
+      const [, id, action] = addRoute;
+      const options = await body(request);
+      switch (action) {
+        case 'choose': return json(response, 200, await chooseToolAdd(id, options.choice, mcpAuth));
+        case 'check': return json(response, 200, await checkToolAdd(id, options.allowPrivate, mcpAuth));
+        case 'key': {
+          const result = await setToolAddKey(id, options, mcpAuth);
+          if (result.candidate?.type === 'http') gatewayApps.invalidate(result.candidate.url);
+          return json(response, 200, result);
+        }
+        case 'apply': {
+          const result = await applyToolAdd(id, options, mcpAuth);
+          if (result.add.candidate?.type === 'http') gatewayApps.invalidate(result.add.candidate.url);
+          report = undefined;
+          return json(response, 200, result);
+        }
+        case 'dismiss': return json(response, 200, await dismissToolAdd(id, mcpAuth));
+        case 'sign-in': {
+          const result = await oauth.startAdd(id, port);
+          if (result.status === 429) response.setHeader('Retry-After', '2');
+          return json(response, result.status, result.body);
+        }
+      }
+    }
+
+    switch (endpoint) {
+      case 'GET /api/tool-adds': {
+        const cleanupFailed = await sweepToolAdds();
+        return json(response, 200, { adds: listToolAdds(mcpAuth), cleanupFailed, networkOverride: unsafeNetworkEnv(process.env) });
+      }
+      case 'POST /api/tool-adds': {
+        const { input, name, targets, note } = await body(request);
+        if (typeof input !== 'string') throw new ToolAddError(400, 'invalid_input');
+        return json(response, 200, await prepareToolAdd(input, { origin: 'ui', name, targets, note }, mcpAuth));
+      }
+      case 'POST /api/tool-chat': {
+        const controller = new AbortController();
+        const requestClosed = () => { if (!request.complete) controller.abort(); };
+        const responseClosed = () => { if (!response.writableFinished) controller.abort(); };
+        request.once('close', requestClosed);
+        // IncomingMessage also closes after a complete upload. A later client disconnect closes the response.
+        response.once('close', responseClosed);
+        try {
+          const { message, class: className } = await body(request, 16 * 1024);
+          if (typeof message !== 'string' || message.length > 2000) {
+            throw new HttpError(400, 'Expected a message of at most 2000 characters.');
+          }
+          if (className !== undefined && typeof className !== 'string') throw new HttpError(400, 'Expected a class name.');
+          const result = await toolChat(message, className, mcpAuth, controller.signal);
+          if (!controller.signal.aborted && !response.destroyed) return json(response, 200, result);
+          return;
+        } finally {
+          request.off('close', requestClosed);
+          response.off('close', responseClosed);
+        }
+      }
+      case 'POST /api/mcp-auth/key': {
+        const result = await setSavedToolKey(await body(request), mcpAuth);
+        gatewayApps.invalidate(result.resource);
+        return json(response, 200, result);
+      }
+      case 'GET /api/mcp-auth':
+        return json(response, 200, await oauth.list(await savedToolConfig()));
+      case 'GET /api/gateway-apps':
+        return json(response, 200, await gatewayApps.list(await savedToolConfig(), { refresh: url.searchParams.get('refresh') === '1' }));
+      case 'POST /api/mcp-auth/sign-in':
+      case 'POST /api/mcp-auth/sign-out': {
+        const { resource } = await body(request, 8192);
+        const result = endpoint.endsWith('/sign-in') ? await oauth.start(resource, port, await savedToolConfig()) : await oauth.end(resource);
+        if (result.status === 429) response.setHeader('Retry-After', '2');
+        return json(response, result.status, result.body);
+      }
       case 'GET /api/config':
         return json(response, 200, configSnapshot());
+      case 'POST /api/class-tools': {
+        const { config } = await body(request);
+        let draft: Config;
+        try { draft = validateClassToolsDraft(config); }
+        catch (error) {
+          if (!(error instanceof ConfigError)) throw error;
+          return json(response, 400, { error: error.message, field: error.path });
+        }
+        const saved = await savedToolConfig();
+        oauth.scheduleProbes(saved, true);
+        return json(response, 200, classToolsView(draft, saved ?? empty, readMcpAuthIndex().servers,
+          readRuns(Number.MAX_SAFE_INTEGER, { readOnly: true }), oauth.supported));
+      }
       case 'PUT /api/config': {
         const { config, revision } = await body(request);
-        if (configSnapshot().revision !== revision) {
-          throw new HttpError(409, 'config.json changed. Copy any edits you want to keep, then Discard to reload.');
-        }
-        let validated: Config;
-        try {
-          validated = validateConfig(config);
-        } catch (error) {
-          if (!(error instanceof ConfigError) || !isGroupConfigError(error.path, config)) throw error;
-          return json(response, 400, { error: error.message, field: error.path, configPath: configPath() });
-        }
-        for (const [classIndex, cls] of validated.classes.entries()) {
-          const routeIndex = cls.routes.findIndex(route => route.model.startsWith('opencode/'));
-          if (routeIndex !== -1) {
-            throw new ConfigError(`classes[${classIndex}].routes[${routeIndex}].model`,
-              'Pay-as-you-go OpenCode Zen models are outside the Go subscription');
+        return withConfigWrite(async () => {
+          const previousSnapshot = configSnapshot();
+          if (previousSnapshot.revision !== revision) {
+            throw new HttpError(409, 'config.json changed. Copy any edits you want to keep, then Discard to reload.');
           }
-        }
-        saveConfig(validated);
-        report = undefined;
-        return json(response, 200, configSnapshot());
+          let validated: Config;
+          try {
+            validated = validateConfig(config);
+          } catch (error) {
+            if (!(error instanceof ConfigError) || (!/^(?:toolServers\b|toolSets\b|classes\[\d+\]\.tools\b)/.test(error.path) &&
+                !isGroupConfigError(error.path, config))) throw error;
+            return json(response, 400, { error: error.message, field: error.path, configPath: configPath() });
+          }
+          for (const [classIndex, cls] of validated.classes.entries()) {
+            const routeIndex = cls.routes.findIndex(route => route.model.startsWith('opencode/'));
+            if (routeIndex !== -1) {
+              throw new ConfigError(`classes[${classIndex}].routes[${routeIndex}].model`,
+                'Pay-as-you-go OpenCode Zen models are outside the Go subscription');
+            }
+          }
+          const prevHttp = new Map((previousSnapshot.config.toolServers ?? []).flatMap(server =>
+            server.type === 'http' ? [[server.name, canonicalUrl(server.url)!]] : []));
+          const nextHttp = new Map((validated.toolServers ?? []).flatMap(server =>
+            server.type === 'http' ? [[server.name, canonicalUrl(server.url)!]] : []));
+          saveConfig(validated);
+          await indexSavedTools();
+          for (const [name, oldUrl] of prevHttp) {
+            if (nextHttp.get(name) !== oldUrl) gatewayApps.invalidate(oldUrl);
+          }
+          for (const [name, newUrl] of nextHttp) {
+            if (prevHttp.get(name) !== newUrl) gatewayApps.invalidate(newUrl);
+          }
+          report = undefined;
+          return json(response, 200, configSnapshot());
+        });
       }
       case 'GET /api/templates':
         return json(response, 200, listTemplates());
@@ -441,7 +583,7 @@ export function createUiServer({ latest }: { latest?: LatestLookup } = {}) {
         const checked = report
           ? { ...report.result, accounts: report.result.accounts.filter(result =>
             accounts.some(account => account.id === result.id && report?.connections.has(connection(account)))) }
-          : { configPath: configPath(), configured: false, accounts: [], warnings: [], hostBuildWarnings: [], hostTools: [] };
+          : { configPath: configPath(), configured: false, accounts: [], warnings: [], hostBuildWarnings: [], hostTools: [], mcpSignIns: [] };
         const detection = includeCapabilities
           ? new Map(accounts.map(account => [account, detectCapabilities(account)])) : undefined;
         const routes = selected ? routeStatus(selected, checked, accounts, detection, groups) : [];
@@ -513,40 +655,65 @@ export function createUiServer({ latest }: { latest?: LatestLookup } = {}) {
         if (error.status === 413) return rejectLarge(request, response, error.message);
         return json(response, error.status, { error: error.message });
       }
+      if (error instanceof ToolAddError) return json(response, error.status, { error: error.code, ...error.details });
+      if (error instanceof CredentialConflict) return json(response, 409, { error: error.message });
+      if (error instanceof SecretStoreError) return json(response, 400, { error: error.code });
       if (error instanceof ConfigError) {
         return json(response, 422, { error: error.message, field: error.path, configPath: configPath() });
       }
       return json(response, 500, { error: 'Switchboard could not complete the request.' });
     });
   });
-  return { server, launchToken };
+  let sweep: Promise<number> | undefined;
+  function sweepToolAdds() {
+    sweep ??= sweepStagedCredentials(mcpAuth?.now?.() ?? Date.now(), mcpAuth).finally(() => { sweep = undefined; });
+    return sweep;
+  }
+  server.once('listening', () => {
+    const run = () => { void sweepToolAdds().catch(() => {}); };
+    const timer = setInterval(run, 60 * 60_000).unref();
+    server.once('close', () => clearInterval(timer));
+    run();
+  });
+  return { server, connectKey: access.connectKey };
 }
 
-export async function startUi(options: Parameters<typeof createUiServer>[0] & { port?: number } = {}) {
-  const { port = defaultUiPort, ...serverOptions } = options;
+function validatePort(port: number) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('Invalid port: expected an integer between 1 and 65535');
   }
-  const { server, launchToken } = createUiServer(serverOptions);
-  await new Promise<void>((resolve, reject) => {
-    const onError = (error: NodeJS.ErrnoException) => {
-      if (error.code === 'EADDRINUSE') {
-        reject(new Error(
-          `Port ${port} is already in use on ${loopback}. Another switchboard ui may already be running — stop it, or pass --port N to use a different port.`,
-        ));
-        return;
-      }
-      reject(error);
-    };
-    server.once('error', onError);
-    server.listen(port, loopback, () => {
-      server.off('error', onError);
-      resolve();
+}
+
+export async function startUi({ port = defaultUiPort, latest }: { port?: number; latest?: LatestLookup } = {}) {
+  validatePort(port);
+  const secret = uiSecret(port, true);
+  if (!secret) throw new Error('Switchboard could not load the settings secret');
+  const origin = `http://${loopback}:${port}`;
+  const access = uiAccess(secret);
+  const url = `${origin}/connect#${access.connectKey}`;
+  const { server } = createUiServer({ latest, secret });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, loopback, () => {
+        server.off('error', reject);
+        resolve();
+      });
     });
-  });
-  const address = server.address();
-  if (!address || typeof address === 'string') throw new Error('Switchboard could not find its local port');
-  const url = `http://${loopback}:${address.port}/?token=${launchToken}`;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+    if (!await access.find(origin)) {
+      throw new Error(`Port ${port} is already in use on ${loopback}. Pass --port N to use a different port.`);
+    }
+  }
   console.log(url);
-  return { server, port: address.port, url };
+}
+
+export async function stopUi(port = defaultUiPort) {
+  validatePort(port);
+  const secret = uiSecret(port);
+  const running = secret && await uiAccess(secret).find(`http://${loopback}:${port}`);
+  if (!running) throw new Error(`No Switchboard settings server for this state directory on port ${port}.`);
+  await running.stop();
+  console.log(`Stopped Switchboard settings on port ${port}.`);
 }
