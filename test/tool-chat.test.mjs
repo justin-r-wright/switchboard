@@ -224,6 +224,7 @@ test('a Claude group can serve chat and a capped group returns the plain reason'
   e.config.classes[1].routes = [{ group: 'claude-group', model: 'haiku', effort: 'low' }];
   saveConfig(e.config);
   assert.equal((await toolChat(nonGrammar, 'fast', e.deps)).adds.length, 1);
+  writeFileSync(join(e.claudeHome, 'usage-recovery'), '0', { mode: 0o600 });
   await recordCap('claude-a', '*', 'Fixture quota exceeded');
   const capped = await toolChat(nonGrammar, 'fast', e.deps);
   assert.deepEqual(capped.adds, []);

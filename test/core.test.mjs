@@ -417,7 +417,7 @@ test('account-specific cap isolation and config edits on the next run', async t 
   assert.equal(initial.attempts[1].apiKeySource, 'none');
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(f.state('caps.json')))), ['first:*']);
   const doctor = JSON.parse((await f.command('doctor', '--json')).stdout);
-  assert.deepEqual(doctor.accounts.map(account => account.caps.length), [1, 0, 0]);
+  assert.deepEqual(doctor.accounts.map(account => account.caps.length), [0, 0, 0]);
   f.config(coding(route('third', 'haiku', 'high'), route('second')));
   assert.equal((await f.run()).code, 0);
   assert.equal(f.log().attempts[0].account, 'third');
@@ -478,6 +478,140 @@ test('doctor lifts a stored agy pool cap when quota is back', async t => {
   assert.equal(report.code, 0, report.stderr);
   assert.deepEqual(JSON.parse(report.stdout).accounts.find(account => account.id === 'agy').caps, []);
   assert.equal(Object.hasOwn(JSON.parse(readFileSync(f.state('caps.json'))), 'agy:Gemini Models'), false);
+});
+
+const codexCapReason = 'Codex ordinary usage limit reached';
+
+function codexCapFixture(t) {
+  const f = fixture(t, [account('codex', 'codex', 'codex-cap-recheck'), account('backup')],
+    coding(route('codex', 'gpt-6.2-sol', 'xhigh'), route('backup')));
+  return {
+    ...f,
+    usage(primary, ...extraModels) {
+      const primaryWindow = primary === undefined ? undefined : { usedPercent: primary };
+      writeFileSync(join(dirname(f.configPath), 'codex-cap-recheck', 'config.json'), JSON.stringify({
+        ordinaryUsageAllowed: true,
+        rateLimits: { limitId: 'codex', primary: primaryWindow },
+        rateLimitsByLimitId: Object.fromEntries(extraModels.filter(Boolean).map(({ id, usedPercent }) => [id, { primary: { usedPercent } }])),
+      }), { mode: 0o600 });
+    },
+    caps: () => JSON.parse(readFileSync(f.state('caps.json'))),
+    usageReads: () => readFileSync(join(f.cwd, 'codex-usage-reads'), 'utf8').trim().split('\n').length,
+  };
+}
+
+for (const [label, primary, extraModel, recovered] of [
+  ['all windows have quota', 0, { id: 'another-model', usedPercent: 5 }, true],
+  ['the account window is exhausted', 100, undefined, false],
+  ['another model window is exhausted', 0, { id: 'another-model', usedPercent: 100 }, false],
+  ['the meter has no windows', undefined, undefined, false],
+]) {
+  test(`routing rechecks a stored Codex account cap when ${label}`, async t => {
+    const f = codexCapFixture(t);
+    f.usage(primary, extraModel);
+    await recordCap('codex', '*', codexCapReason, reset);
+    const run = await f.run();
+    assert.equal(run.code, 0, run.stderr);
+    const attempts = f.log().attempts.map(({ account, outcome }) => [account, outcome]);
+    assert.deepEqual(attempts, recovered ? [['codex', 'ok']] : [['codex', 'skipped'], ['backup', 'ok']]);
+    assert.equal(Object.hasOwn(f.caps(), 'codex:*'), !recovered);
+    assert.equal(existsSync(join(f.cwd, 'codex-turn')), recovered);
+    assert.equal(f.usageReads(), recovered ? 2 : 1); // The turn independently enforces the subscription guard.
+    if (!recovered) assert.equal(f.log().attempts[0].resetAt, reset);
+  });
+
+  test(`doctor rechecks a stored Codex account cap when ${label}`, async t => {
+    const f = codexCapFixture(t);
+    f.usage(primary, extraModel);
+    await recordCap('codex', '*', codexCapReason, reset);
+    const result = await f.command('doctor', '--json');
+    assert.equal(result.code, 0, result.stderr);
+    const [report] = JSON.parse(result.stdout).accounts;
+    assert.deepEqual(report.caps.map(cap => cap.scope), recovered ? [] : ['*']);
+    assert.equal(report.accountCap?.resetAt, recovered ? undefined : reset);
+    assert.equal(Object.hasOwn(f.caps(), 'codex:*'), !recovered);
+  });
+}
+
+test('capped Codex runs share the recheck cooldown and retry when it expires', async t => {
+  const f = codexCapFixture(t);
+  f.usage(100);
+  await recordCap('codex', '*', codexCapReason, reset);
+  const runs = await Promise.all([f.run(), f.run()]);
+  assert.ok(runs.every(run => run.code === 0));
+  assert.equal(f.usageReads(), 1);
+
+  f.usage(0);
+  assert.equal((await f.run()).code, 0);
+  assert.equal(f.usageReads(), 1);
+  assert.equal(f.log().attempts[0].quotaSkipped, true);
+
+  const caps = f.caps();
+  caps['codex:*'].recheckedAt -= 60_000;
+  writeFileSync(f.state('caps.json'), JSON.stringify(caps));
+  assert.equal((await f.run()).code, 0);
+  assert.deepEqual(f.log().attempts.map(({ account, outcome }) => [account, outcome]), [['codex', 'ok']]);
+  assert.equal(Object.hasOwn(f.caps(), 'codex:*'), false);
+});
+
+test('a cap is rechecked immediately when its account connection changes', async t => {
+  const f = codexCapFixture(t);
+  f.usage(100);
+  await recordCap('codex', '*', codexCapReason, reset);
+  assert.equal((await f.run()).code, 0);
+  assert.equal(f.usageReads(), 1);
+
+  const config = loadConfig();
+  const newHome = join(f.root, 'new', 'codex-cap-recheck');
+  mkdirSync(newHome, { recursive: true });
+  writeFileSync(join(newHome, 'config.json'), JSON.stringify({
+    ordinaryUsageAllowed: true, rateLimits: { limitId: 'codex', primary: { usedPercent: 0 } },
+  }), { mode: 0o600 });
+  config.accounts[0].home = newHome;
+  saveConfig(config);
+
+  const run = await f.run();
+  assert.equal(run.code, 0, run.stderr);
+  assert.deepEqual(f.log().attempts.map(({ account, outcome }) => [account, outcome]), [['codex', 'ok']]);
+  assert.deepEqual(f.caps(), {});
+});
+
+for (const recovered of [false, true]) {
+  test(`capped Codex models share one account meter check when ${recovered ? 'one recovers' : 'both are exhausted'}`, async t => {
+    const f = codexCapFixture(t);
+    f.config(coding(route('codex', 'another-model', 'xhigh'), route('codex', 'gpt-6.2-sol', 'xhigh'), route('backup')));
+    f.usage(0, { id: 'another-model', usedPercent: 100 }, { id: 'gpt-6.2-sol', usedPercent: recovered ? 25 : 100 });
+    await recordCap('codex', 'another-model', codexCapReason, reset);
+    await recordCap('codex', 'gpt-6.2-sol', codexCapReason, reset);
+
+    const run = await f.run();
+    assert.equal(run.code, 0, run.stderr);
+    const attempts = f.log().attempts.map(({ model, outcome, quotaSkipped }) => [model, outcome, quotaSkipped]);
+    assert.deepEqual(attempts, recovered ? [['another-model', 'skipped', true], ['gpt-6.2-sol', 'ok', undefined]]
+      : [['another-model', 'skipped', true], ['gpt-6.2-sol', 'skipped', true], ['haiku', 'ok', undefined]]);
+    assert.equal(Object.hasOwn(f.caps(), 'codex:gpt-6.2-sol'), !recovered);
+    assert.equal(f.usageReads(), recovered ? 3 : 1); // The recovered route still runs preflight and execution guards.
+  });
+}
+
+test('a recovered Codex model window only clears caps for that model', async t => {
+  const f = codexCapFixture(t);
+  f.usage(10, { id: 'gpt-6.2-sol', usedPercent: 25 });
+  await recordCap('codex', 'gpt-6.2-sol', codexCapReason, reset);
+  await recordCap('codex', 'another-model', codexCapReason, reset);
+  assert.equal((await f.run()).code, 0);
+  assert.deepEqual(f.log().attempts.map(({ account, outcome }) => [account, outcome]), [['codex', 'ok']]);
+  assert.deepEqual(Object.keys(f.caps()), ['codex:another-model']);
+});
+
+test('a recovered Claude family window clears the cap on the resolved model', async t => {
+  const f = fixture(t, [account('claude', 'claude', 'usage-haiku'), account('backup')],
+    coding(route('claude', 'haiku'), route('backup')));
+  mkdirSync(join(dirname(f.configPath), 'usage-haiku'));
+  await recordCap('claude', 'claude-haiku-example', 'Claude usage window exhausted', reset);
+  assert.equal((await f.run()).code, 0);
+  assert.deepEqual(f.log().attempts.map(({ account, outcome }) => [account, outcome]), [['claude', 'ok']]);
+  assert.deepEqual(JSON.parse(readFileSync(f.state('caps.json'))), {});
 });
 
 test('local edit survives and its handoff reaches the backup', async t => {
@@ -751,7 +885,9 @@ test('unavailable routes report reasons and show reset times only for quota fail
 });
 
 test('a stored cap with an unknown reset still reports quota, while a blocked account does not', async t => {
-  const f = fixture(t, [account('capped'), account('blocked')], coding(route('capped'), route('blocked')));
+  const f = fixture(t, [account('capped', 'claude', 'usage-soon-out'), account('blocked')],
+    coding(route('capped'), route('blocked')));
+  mkdirSync(join(dirname(f.configPath), 'usage-soon-out'));
   await recordCap('capped', '*', 'Quota full');
   await recordCap('blocked', 'blocked', 'Access suspended');
   const result = await f.run();

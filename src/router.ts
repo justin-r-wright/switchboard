@@ -17,8 +17,8 @@ import { applyMcpSignIns, canonicalUrl, keySignInAgain, readMcpAuthIndex, record
 import { mcpRedactor, redact } from './redact.js';
 import { reviewAction, sideEffect } from './sidefx.js';
 import {
-  activeCaps, appendRun, checkpointRoute, clearRunActive, liftPoolCaps, markAttempt, markRunActive, recordCap,
-  recordClaudePreflight, retireCheckpoint, startCheckpoint, updatingProvider,
+  activeCaps, appendRun, checkpointRoute, clearRunActive, liftRecoveredCaps, markAttempt, markRunActive, recordCap,
+  recordClaudePreflight, retireCheckpoint, startCapRecheck, startCheckpoint, updatingProvider,
   type ActiveRun, type Cap, type RouteLog, type RunLog,
 } from './state.js';
 import { privateDirectory } from './storage.js';
@@ -77,18 +77,25 @@ async function preflightRoute(account: Account, route: Route, job: Job): Promise
   return adapters[account.provider].preflight(account, route, job);
 }
 
-// A stored agy pool cap can outlive the provider's quota (JRWP-411). Check the live meter before skipping it.
-async function recheckPoolCap(config: Config, account: Account, route: Route, job: Job,
+async function recheckCap(config: Config, account: Account, configured: Account, route: Route, job: Job,
   restriction: ReturnType<typeof routeRestriction>): Promise<Preflight | undefined> {
-  if (job.noTools || restriction?.state !== 'capped' || account.provider !== 'agy') return;
-  const live = await preflightRoute(account, route, job);
+  if (restriction?.state !== 'capped' || (job.noTools && account.provider !== 'claude')) return;
+  // agy rechecks immediately so a newly reported ToS suspension blocks every account.
+  const recheck = account.provider === 'agy' ? { checkedAt: Date.now(), multipleScopes: false }
+    : account.bin ? await startCapRecheck(configured, restriction.cap.scope) : undefined;
+  if (!recheck) return;
+  // A model-specific refusal can hide quota for another capped route on the account.
+  const meterRoute = recheck.multipleScopes ? { ...route, model: '', effort: null } : route;
+  const live = await preflightRoute(account, meterRoute, job);
   if (!account.bin) return live;
   if (!live.ok) {
     // A ToS suspension seen on recheck must still block the provider (JRWP-411 follow-up).
     await recordProviderBlock(config, account, { ...live, reason: sanitize(live.reason, job.prompt) });
     return;
   }
-  return (await liftPoolCaps(account.id, live.windows)).includes(restriction.cap.scope) ? live : undefined;
+  const lifted = await liftRecoveredCaps(account.id, recheck.checkedAt, live.accountWindows ?? live.windows);
+  if (!lifted.includes(restriction.cap.scope)) return;
+  return recheck.multipleScopes ? preflightRoute(account, route, job) : live;
 }
 
 export async function recordProviderBlock(config: Config, account: Account, failure: Pick<Failure, 'blockProvider' | 'reason'>) {
@@ -289,7 +296,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       } else {
         const members = await Promise.all(candidates.map(async ({ route, account, restriction }) => {
           const result = !restriction ? await preflightRoute(account, route, job)
-            : await recheckPoolCap(config, account, route, job, restriction);
+            : await recheckCap(config, account, configuredAccounts.get(account.id)!, route, job, restriction);
           return { route, account, result };
         }));
         if (job.signal?.aborted) return unfinished('Switchboard run aborted');
@@ -379,7 +386,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     }
     let restriction = routeRestriction(selected, account, route, activeCaps(), undefined, { noTools: job.noTools });
     if (!probe && restriction?.state === 'capped') {
-      probe = await recheckPoolCap(config, account, route, job, restriction);
+      probe = await recheckCap(config, account, configuredAccounts.get(account.id)!, route, job, restriction);
       restriction = routeRestriction(selected, account, route, activeCaps(), undefined, { noTools: job.noTools });
     }
     if (restriction && !(probe?.ok === false && !account.bin)) {
@@ -428,7 +435,12 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     }
 
     const resolved: Route = preflight.model ? { ...route, model: preflight.model } : route;
-    const blockedModel = activeCaps().find(cap => cap.account === account.id && cap.scope === capScope(account, resolved));
+    const resolvedScope = capScope(account, resolved);
+    let blockedModel = activeCaps().find(cap => cap.account === account.id && cap.scope === resolvedScope);
+    if (blockedModel && resolved.model !== route.model && account.provider !== 'agy') {
+      const lifted = await liftRecoveredCaps(account.id, Date.parse(log.started), preflight.accountWindows ?? preflight.windows);
+      if (lifted.includes(resolvedScope)) blockedModel = undefined;
+    }
     if (blockedModel) {
       attempt.reason = blockedModel.reason;
       attempt.quotaSkipped = true;
