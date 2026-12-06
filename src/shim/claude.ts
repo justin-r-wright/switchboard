@@ -6,11 +6,14 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { expandRoutes, loadConfig, object } from '../config.js';
+import { readHostMcpConfig } from '../adapters/claude-policy.js';
+import { gitLookupEnv } from '../adapters/process.js';
 import { json, records, text } from '../adapters/shared.js';
+import { claudeConfigServers } from '../mcp.js';
 import { runClass, runSignal } from '../router.js';
 import { readSession, saveSession } from '../state.js';
 import { createStreamRedactor, redact } from '../redact.js';
-import type { Origin } from '../types.js';
+import type { Job, Origin } from '../types.js';
 import { displayInput, displayOutput } from './display.js';
 
 const noValue = new Set(['-p', '--print', '--verbose', '--strict-mcp-config', '--include-partial-messages']);
@@ -121,6 +124,7 @@ async function multicaOrigin(): Promise<Origin | undefined> {
 function parseFlags(args: string[]) {
   let model: string | undefined;
   let resume: string | undefined;
+  let mcpConfig: string | null | undefined;
   const claudeArgs: string[] = [];
   const streamFormats = new Set<string>();
   for (let i = 0; i < args.length; i++) {
@@ -146,6 +150,7 @@ function parseFlags(args: string[]) {
     if (!value || value.startsWith('--')) throw new Error(`Missing value for ${flag}`);
     if (flag === '--model') model = value;
     if (flag === '--resume') resume = value;
+    if (flag === '--mcp-config') mcpConfig = mcpConfig === undefined ? value : null;
     if (flag === '--input-format' || flag === '--output-format') {
       if (value !== 'stream-json') throw new Error(`${flag} must be stream-json`);
       streamFormats.add(flag);
@@ -155,7 +160,18 @@ function parseFlags(args: string[]) {
     }
     if (forwarded.has(flag)) claudeArgs.push(flag, value);
   }
-  return { model, resume, claudeArgs, streamJson: streamFormats.size === 2 };
+  return { model, resume, claudeArgs, mcpConfig, streamJson: streamFormats.size === 2 };
+}
+
+function hostMcp(value: string | null | undefined, cwd: string): Pick<Job, 'mcpServers' | 'hostMcpSkipped'> {
+  if (!value) return {};
+  try {
+    const { servers, skipped } = claudeConfigServers(readHostMcpConfig(value, cwd, gitLookupEnv()));
+    return { mcpServers: servers, hostMcpSkipped: skipped };
+  } catch {
+    // Claude still validates the original flag. Other providers proceed without host MCP.
+    return {};
+  }
 }
 
 function write(event: Record<string, unknown>) {
@@ -214,7 +230,7 @@ async function main() {
     console.log('2.1.109 (Switchboard)');
     return;
   }
-  const { model, resume, claudeArgs, streamJson } = parseFlags(args);
+  const { model, resume, claudeArgs, mcpConfig, streamJson } = parseFlags(args);
   if (!model && (!streamJson || resume)) throw new Error('Pass a Switchboard class with --model');
   const previous = resume ? readSession(resume) : undefined;
   if (resume && (!previous || previous.class !== model)) {
@@ -306,8 +322,10 @@ async function main() {
     // Multica keeps stdin open through the result. Pausing this reader avoids
     // waiting for EOF before returning the result.
     input.pause();
+    const cwd = process.cwd();
     const outcome = await runClass(model, {
-      prompt, cwd: process.cwd(), platform: 'multica', origin: await multicaOrigin(),
+      prompt, cwd, platform: 'multica', origin: await multicaOrigin(),
+      ...hostMcp(mcpConfig, cwd),
       claudeArgs, claudeInput: message, resume: previous, signal,
     }, {
       event(event, attempt) {

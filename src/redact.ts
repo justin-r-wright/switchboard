@@ -2,6 +2,11 @@ import type { McpServer } from './mcp.js';
 
 export const redacted = '[redacted]';
 
+export function displayText(value: string, max: number): string {
+  return value.normalize('NFC').replace(/[\p{Cc}\p{Cf}]/gu, '').replace(/\s+/gu, ' ').trim().slice(0, max);
+}
+
+const minimumSecretLength = 8;
 const streamTailLimit = 2048;
 
 const dqValue = '"(?:\\\\[^\\r\\n]|[^"\\\\\\r\\n])*(?:"|\\\\?(?=\\r|\\n|$))';
@@ -21,6 +26,19 @@ const cookiePatternSource = [
 const keyValuePatternSource = `\\b((?:[\\w-]*[-_]?)?(?:token|password|passwd|secret|api[-_]?key|access[-_]?key(?:[-_]?id)?|credentials?|cookie|authorization)(?:["'])?[ \\t]*[:=][ \\t]*)(?:${dqValue}|${sqValue}|[^\\s,;}"']+)`;
 const cliFlagPatternSource = `(--(?:token|password|secret|api-key)[ \\t]+)(?:${dqValue}|${sqValue}|\\S+)`;
 const tokenPrefixPatternSource = '\\b(?:(?:sk-|sk_live_|rk_live_|oc_sk_|gh[pousr]_|github_pat_|mat_|xox[baprs]-|AIza)[a-z0-9_-]{8,}|npm_(?!(?:config|package|lifecycle)_|(?:execpath|node_execpath)\\b)[a-z0-9_-]{8,}|glpat-[a-z0-9_-]{8,}(?:\\.[a-z0-9_-]+)*|eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+)';
+
+const intakeTokenPattern = new RegExp(tokenPrefixPatternSource +
+  '|\\b(?:pypi-|hf_|SG\\.|whsec_)[a-z0-9_-]{8,}|\\b(?:AKIA[0-9A-Z]{16}|bearer\\s+\\S{8,}|eyJ[\\w-]+\\.[\\w-]+)', 'i');
+
+export function looksLikeSecret(text: string): boolean {
+  if (text.search(privateKeyBeginPattern) !== -1 || intakeTokenPattern.test(text)) return true;
+  for (const match of text.matchAll(/[A-Za-z0-9_-]{32,}/g)) {
+    const before = text.slice(Math.max(0, match.index - 7), match.index);
+    if (/sha(?:256|512):$/i.test(before) && /^[a-f0-9]+$/i.test(match[0])) continue;
+    if (/[a-z]/i.test(match[0]) && /\d/.test(match[0])) return true;
+  }
+  return false;
+}
 
 const privateKeyPattern = new RegExp(privateKeyPatternSource, 'g');
 const authHeaderPattern = new RegExp(authHeaderPatternSource, 'gi');
@@ -178,23 +196,60 @@ export function redact(value: string): string {
     .replace(tokenPrefixPattern, redacted);
 }
 
-export function mcpRedactor(servers: readonly McpServer[] = []): (value: string) => string {
+export function omitPrompt(value: string, prompt: string): string {
+  if (!prompt) return value;
+  const marker = '[prompt omitted]';
+  const escaped = JSON.stringify(prompt).slice(1, -1);
+  return escaped === prompt ? value.replaceAll(prompt, marker)
+    : value.replaceAll(escaped, marker).replaceAll(prompt, marker);
+}
+
+export function redactEnvSecrets(value: string, marker = redacted): string {
+  const secrets = Object.entries(process.env)
+    .filter(([key, secret]) => /TOKEN|SECRET|PASSWORD|API_KEY|_KEY$/.test(key) && (secret?.length ?? 0) >= minimumSecretLength)
+    .map(([, secret]) => secret!)
+    .sort((a, b) => b.length - a.length);
+  for (const secret of secrets) {
+    const escaped = JSON.stringify(secret).slice(1, -1);
+    value = value.replaceAll(escaped, marker);
+    if (escaped !== secret) value = value.replaceAll(secret, marker);
+  }
+  return value;
+}
+
+export function mcpRedactor(servers: readonly McpServer[] = [], classServers: readonly McpServer[] = []): (value: string) => string {
   const literals = new Set<string>();
-  for (const server of servers) {
+  function collect(secret: string) {
+    if (!secret) return;
+    literals.add(secret);
+    literals.add(JSON.stringify(secret).slice(1, -1));
+  }
+  for (const server of [...servers, ...classServers]) {
     const values = server.type === 'http' ? server.headers : server.env;
     for (const value of Object.values(values)) {
+      collect(value);
       const authToken = /^(?:Bearer|Basic)\s+(\S+)$/i.exec(value)?.[1];
-      for (const secret of [value, authToken]) {
-        if (!secret) continue;
-        literals.add(secret);
-        literals.add(JSON.stringify(secret).slice(1, -1));
+      if (authToken) collect(authToken);
+    }
+    if (server.type === 'http') {
+      collect(server.url);
+    } else {
+      for (const arg of server.args) {
+        if (arg.length >= minimumSecretLength && !/^--?[A-Za-z][\w-]*$/.test(arg)) collect(arg);
+        const value = /^--[\w-]+=([\s\S]*)$/.exec(arg)?.[1];
+        if (value && value.length >= minimumSecretLength) collect(value);
       }
+    }
+  }
+  for (const server of classServers) {
+    if (server.type !== 'stdio') continue;
+    for (const value of [server.command, server.cwd, ...server.args]) {
+      if (value) collect(value);
     }
   }
   if (!literals.size) return redact;
   const byLength = [...literals].sort((a, b) => b.length - a.length).map(secret =>
-    // A numeric setting can be a single digit. Match it as a whole number so
-    // diagnostic codes and other longer numbers survive.
+    // Match numeric values as whole numbers so longer numbers survive.
     /^\d+$/.test(secret) ? new RegExp(`(?<!\\d)${secret}(?!\\d)`, 'g') : secret);
   return value => redact(byLength.reduce<string>((text, secret) => text.replaceAll(secret, redacted), value));
 }

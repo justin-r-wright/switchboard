@@ -239,6 +239,12 @@ export function claudeTurnArgs(route: Route, policy: ClaudeLaunch, session?: str
   return args;
 }
 
+export function claudeNoToolsTurnArgs(route: Route, policy: ClaudeLaunch): string[] {
+  const args = [...claudeProbeArgs(policy), '--model', route.model];
+  if (route.effort) args.push('--effort', route.effort);
+  return args;
+}
+
 function input(job: Job) {
   const original = object(job.claudeInput?.message);
   let content: unknown = job.prompt;
@@ -267,7 +273,8 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
   let sent = false;
   try {
     return await binding.policy.use(job.signal, async policy => {
-      const process = launch(policy.account, claudeTurnArgs(route, policy, resumeId(job, account)), {
+      const args = job.noTools ? claudeNoToolsTurnArgs(route, policy) : claudeTurnArgs(route, policy, resumeId(job, account));
+      const process = launch(policy.account, args, {
         cwd: policy.cwd, env: policy.env, signal: job.signal,
       });
       const lines = process.lines[Symbol.asyncIterator]();
@@ -372,6 +379,7 @@ async function runTurn(process: Process, lines: AsyncIterableIterator<string>, p
             unfinished.delete(id);
             if (!reported.has(id) && !pending.has(id)) {
               pending.set(id, block);
+              process.toolStarted(id);
               // The timeline sees the call now. Routing waits for a verified result.
               emit({ type: 'tool_start', tool: { id, name: text(block.name) ?? 'unknown Claude tool', input: block.input } });
             }
@@ -392,6 +400,7 @@ async function runTurn(process: Process, lines: AsyncIterableIterator<string>, p
         const call = pending.get(id);
         if (call) {
           pending.delete(id);
+          process.toolFinished(id);
           tool(call, block);
         }
         const content = block.content;
@@ -424,6 +433,7 @@ async function runTurn(process: Process, lines: AsyncIterableIterator<string>, p
       }
     }
     if (type === 'result') {
+      process.toolsFinished();
       result = event;
       finalText = text(event.result) ?? finalText;
       effortRan = text(event.effort) ?? effortRan;
@@ -440,7 +450,8 @@ async function runTurn(process: Process, lines: AsyncIterableIterator<string>, p
   }
   for (const block of [...pending.values(), ...unfinished.values()]) tool(block);
   const exit = await process.closed;
-  failure ??= processFailure(exit);
+  const stopped = processFailure(exit);
+  failure = stopped?.watchdogTimeout ? stopped : failure ?? stopped;
   if (!failure && exit.code !== 0) {
     const diagnostic = process.stderr();
     failure = claudeFailure(result ?? {}, diagnostic, route.model)
