@@ -27,7 +27,7 @@ import { sideEffect } from '../dist/sidefx.js';
 import { recordCap } from '../dist/state.js';
 import { openTimeline, pruneTimelines, readProviderLog, readTimeline, retention } from '../dist/timeline.js';
 import { trackSessions } from '../dist/usage.js';
-import { assertDiagnostic, assertPrivateDiagnostic, assertSavedDiagnostic, diagnostics, prepareDiagnostic } from './codex-diagnostics-fixtures.mjs';
+import { assertDiagnostic, assertPrivateDiagnostic, assertSavedDiagnostic, diagnosticNodeArgs, diagnostics, prepareDiagnostic } from './codex-diagnostics-fixtures.mjs';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const shim = fileURLToPath(new URL('../dist/shim/claude.js', import.meta.url));
@@ -36,7 +36,7 @@ const reset = '2038-01-19T03:14:07.000Z';
 const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
   '--permission-mode', 'bypassPermissions', '--disallowedTools', 'AskUserQuestion', '--model', 'coding'];
 
-function fixture(t, accounts, classes, { git = false } = {}) {
+function fixture(t, accounts, classes, { git = false, nodeArgs: fixtureNodeArgs = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'switchboard-test-'));
   const cwd = join(root, 'work');
   mkdirSync(cwd);
@@ -73,7 +73,7 @@ function fixture(t, accounts, classes, { git = false } = {}) {
   }
   function start(bin, argv, input, env = {}, workdir = cwd, onEvent, nodeArgs = []) {
     const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('MULTICA_')));
-    const child = spawn(process.execPath, ['--import', goUsageStub, ...nodeArgs, bin, ...argv], {
+    const child = spawn(process.execPath, ['--import', goUsageStub, ...fixtureNodeArgs, ...nodeArgs, bin, ...argv], {
       cwd: workdir, timeout: 25_000,
       env: { ...inherited, TMPDIR: attemptsDir, MULTICA_TOKEN: 'fixture-token', MULTICA_CLI_PATH: join(root, 'multica'), ...env },
     });
@@ -3794,7 +3794,8 @@ test('review regression: auth.json parse reason is independent of the file body'
 
 for (const entry of diagnostics) {
   test(`Codex CLI and Multica diagnostics keep file values private: ${entry.name}`, async t => {
-    const f = fixture(t, [account('codex', 'codex', entry.mode)], coding(route('codex', 'gpt-6.2-sol', 'xhigh')));
+    const f = fixture(t, [account('codex', 'codex', entry.mode)], coding(route('codex', 'gpt-6.2-sol', 'xhigh')),
+      { nodeArgs: diagnosticNodeArgs });
     const home = join(dirname(f.configPath), entry.mode);
     const resuming = entry.method === 'thread/resume';
     // The CLI starts fresh, so replay the same provider error as a start reply there.
