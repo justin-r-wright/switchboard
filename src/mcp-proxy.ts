@@ -2,6 +2,7 @@ import { lstatSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { appIdPattern } from './config.js';
 import {
   authEntry, canonicalUrl, keySignInAgain, loadSignedIn, mcpName, proxyHeaders, tokenPath, updateAuthEntry, withServerLock,
   type Tokens,
@@ -9,6 +10,7 @@ import {
 import { keyHeader, keyStore, loadKeyCredential, rejectKey } from './mcp-keys.js';
 import { bearerChallenge, boundedJson, record, unsafeNetworkEnv } from './mcp-network.js';
 import { nearingExpiry, refreshTokens, rejectAccess } from './mcp-oauth.js';
+import { displayText } from './redact.js';
 import { keychainStore, SecretStoreError, type SecretStore } from './secret-store.js';
 
 type Message = Record<string, unknown>;
@@ -19,6 +21,7 @@ type ProxyOptions = {
   url?: string;
   headers?: string | Record<string, string>;
   name?: string;
+  apps?: readonly string[];
   store: SecretStore;
   credential?: 'oauth' | 'key' | 'none';
   keys?: SecretStore;
@@ -105,14 +108,21 @@ function fingerprint(path: string) {
 const visibleAscii = (value: unknown, limit: number): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= limit && !/[^\x21-\x7e]/.test(value);
 
-export async function runProxy({ stdin, stdout, stderr, url, headers, name, store, credential = 'oauth', keys = keyStore(), responseLimit = maxResponse, fetch, env, signal }: ProxyOptions) {
+export async function runProxy({ stdin, stdout, stderr, url, headers, name, apps, store, credential = 'oauth', keys = keyStore(), responseLimit = maxResponse, fetch, env, signal }: ProxyOptions) {
   const label = name && mcpName.test(name) && !/\s/.test(name) ? name : 'server';
   const variable = unsafeNetworkEnv(env);
   const forwarded = proxyHeaders(typeof headers === 'string' ? json(headers) : headers ?? {});
   const resource = url && canonicalUrl(url) === url ? url : undefined;
+  const validApps = apps === undefined ||
+    (apps.length > 0 && apps.length <= 30 && apps.every(id => typeof id === 'string' && appIdPattern.test(id)));
   const startError = variable ? new ProxyError(-32000, `Switchboard won't connect: ${variable} is set`, `unsafe_environment ${variable}`)
     : !resource ? new ProxyError(-32000, "Switchboard won't connect: invalid server URL", 'invalid_url')
-      : !forwarded ? new ProxyError(-32000, "Switchboard won't connect: invalid headers", 'invalid_headers') : undefined;
+      : !forwarded ? new ProxyError(-32000, "Switchboard won't connect: invalid headers", 'invalid_headers')
+        : !validApps ? new ProxyError(-32000, "Switchboard won't connect: invalid app filter", 'invalid_apps') : undefined;
+  const appPrefixes = validApps && apps ? [...new Set(apps)].map(id => `${id}_`) : undefined;
+  const allowedTool = (toolName: unknown) => typeof toolName === 'string' && appPrefixes!.some(prefix => toolName.startsWith(prefix));
+  const blockedSurface = (method: unknown) => typeof method === 'string' &&
+    (method.startsWith('resources/') || method.startsWith('prompts/') || method === 'completion/complete');
   const keyMessage = keySignInAgain(label);
   const diagnose = (code: string) => { stderr.write(`switchboard-mcp-proxy: ${label} ${code}\n`); };
   if (startError) diagnose(startError.diagnostic);
@@ -293,12 +303,40 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, stor
       if (!lastInitialize && resource && (credential !== 'oauth' || await currentTokens(resource))) {
         throw new ProxyError(-32000, 'initialize is required', 'not_initialized');
       }
+      if (appPrefixes) {
+        if (message.method === 'tools/call') {
+          const toolName = record(message.params) ? message.params.name : undefined;
+          if (!allowedTool(toolName)) {
+            const shown = typeof toolName === 'string' ? displayText(toolName, 128) : '';
+            throw new ProxyError(-32602, `tool ${shown || 'unknown'} is not enabled for this class`, 'tool_not_enabled');
+          }
+        } else if (blockedSurface(message.method)) {
+          throw new ProxyError(-32601, `method ${displayText(message.method as string, 128)} is not enabled for this class`, 'method_not_enabled');
+        }
+      }
       await recovering;
       const using = session;
       const deliver = async (reply: Message, secrets: (string | undefined)[]) => {
         const replyToRequest = !Object.hasOwn(reply, 'method') && Object.hasOwn(reply, 'id');
         if (replyToRequest && (!hasId || responded || reply.id !== message.id)) return;
         if (replyToRequest) responded = true;
+        if (appPrefixes && replyToRequest && record(reply.result)) {
+          if (message.method === 'initialize' && record(reply.result.capabilities)) {
+            const capabilities = { ...reply.result.capabilities };
+            delete capabilities.resources;
+            delete capabilities.prompts;
+            delete capabilities.completions;
+            reply = { ...reply, result: { ...reply.result, capabilities } };
+          } else if (message.method === 'tools/list' && Array.isArray(reply.result.tools)) {
+            reply = {
+              ...reply,
+              result: {
+                ...reply.result,
+                tools: reply.result.tools.filter(tool => record(tool) && allowedTool(tool.name)),
+              },
+            };
+          }
+        }
         await emit(reply, secrets);
       };
       if (await relay(message, using, deliver) === 'expired') {
@@ -367,11 +405,22 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, stor
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { SWITCHBOARD_MCP_URL: url, SWITCHBOARD_MCP_NAME: name, SWITCHBOARD_MCP_HEADERS: headers, SWITCHBOARD_MCP_AUTH: auth } = process.env;
+  const {
+    SWITCHBOARD_MCP_URL: url,
+    SWITCHBOARD_MCP_NAME: name,
+    SWITCHBOARD_MCP_HEADERS: headers,
+    SWITCHBOARD_MCP_AUTH: auth,
+    SWITCHBOARD_MCP_APPS: rawApps,
+  } = process.env;
   const stop = new AbortController();
   const shutdown = () => stop.abort();
   process.once('SIGTERM', shutdown);
-  await runProxy({ stdin: process.stdin, stdout: process.stdout, stderr: process.stderr, url, name, headers,
-    store: keychainStore(), credential: auth === 'key' ? 'key' : 'oauth', fetch: globalThis.fetch, env: process.env, signal: stop.signal });
+  await runProxy({
+    stdin: process.stdin, stdout: process.stdout, stderr: process.stderr, url, name, headers,
+    apps: rawApps === undefined ? undefined : rawApps.split(','),
+    store: keychainStore(),
+    credential: auth === 'key' ? 'key' : auth === 'none' ? 'none' : 'oauth',
+    fetch: globalThis.fetch, env: process.env, signal: stop.signal,
+  });
   process.off('SIGTERM', shutdown);
 }

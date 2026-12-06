@@ -6,13 +6,14 @@ import { detectCapabilities } from '../capabilities.js';
 import { classToolServer, classToolsView } from '../class-tools.js';
 import { cliVersions, type LatestLookup } from '../cli-versions.js';
 import { absoluteAccount, autoOrder, ConfigError, configPath, memberReset, object, settingsSnapshot as configSnapshot, validateClassToolsDraft } from '../config.js';
+import { uiGatewayApps } from '../gateway-apps.js';
 import { staleHostWarnings } from '../host-builds.js';
 import { findBinary, hosts, hostStatuses } from '../hosts.js';
 import {
   discoverAccounts, doctor, listModels, listTemplates, loadConfig, readRuns, routeStatus, saveConfig, validateConfig,
   type Account, type Class, type Config, type DoctorResult, type Group,
 } from '../index.js';
-import { CredentialConflict, readMcpAuthIndex, syncClassMcpServers } from '../mcp-auth.js';
+import { canonicalUrl, CredentialConflict, readMcpAuthIndex, syncClassMcpServers } from '../mcp-auth.js';
 import { unsafeNetworkEnv } from '../mcp-network.js';
 import { SecretStoreError } from '../secret-store.js';
 import { applyToolAdd, checkToolAdd, chooseToolAdd, dismissToolAdd, listToolAdds, prepareToolAdd, setSavedToolKey,
@@ -180,7 +181,8 @@ function isGroupConfigError(field: string, config: unknown): boolean {
 export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
   latest?: LatestLookup; secret?: string; mcpAuth?: McpAuthOptions;
 } = {}) {
-  const oauth = uiMcpAuth(mcpAuth);
+  const gatewayApps = uiGatewayApps(mcpAuth);
+  const oauth = uiMcpAuth({ ...mcpAuth, onAuthChange: resource => gatewayApps.invalidate(resource) });
   const page = readFileSync(new URL('../../src/ui/index.html', import.meta.url), 'utf8');
   const hash = (tag: string) => `'sha256-${digest(page.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))![1], 'base64')}'`;
   const csp = "default-src 'none'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -372,9 +374,14 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
       switch (action) {
         case 'choose': return json(response, 200, await chooseToolAdd(id, options.choice, mcpAuth));
         case 'check': return json(response, 200, await checkToolAdd(id, options.allowPrivate, mcpAuth));
-        case 'key': return json(response, 200, await setToolAddKey(id, options, mcpAuth));
+        case 'key': {
+          const result = await setToolAddKey(id, options, mcpAuth);
+          if (result.candidate?.type === 'http') gatewayApps.invalidate(result.candidate.url);
+          return json(response, 200, result);
+        }
         case 'apply': {
           const result = await applyToolAdd(id, options, mcpAuth);
+          if (result.add.candidate?.type === 'http') gatewayApps.invalidate(result.add.candidate.url);
           report = undefined;
           return json(response, 200, result);
         }
@@ -418,10 +425,15 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
           response.off('close', responseClosed);
         }
       }
-      case 'POST /api/mcp-auth/key':
-        return json(response, 200, await setSavedToolKey(await body(request), mcpAuth));
+      case 'POST /api/mcp-auth/key': {
+        const result = await setSavedToolKey(await body(request), mcpAuth);
+        gatewayApps.invalidate(result.resource);
+        return json(response, 200, result);
+      }
       case 'GET /api/mcp-auth':
         return json(response, 200, await oauth.list(await savedToolConfig()));
+      case 'GET /api/gateway-apps':
+        return json(response, 200, await gatewayApps.list(await savedToolConfig(), { refresh: url.searchParams.get('refresh') === '1' }));
       case 'POST /api/mcp-auth/sign-in':
       case 'POST /api/mcp-auth/sign-out': {
         const { resource } = await body(request, 8192);
@@ -447,7 +459,8 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
       case 'PUT /api/config': {
         const { config, revision } = await body(request);
         return withConfigWrite(async () => {
-          if (configSnapshot().revision !== revision) {
+          const previousSnapshot = configSnapshot();
+          if (previousSnapshot.revision !== revision) {
             throw new HttpError(409, 'config.json changed. Copy any edits you want to keep, then Discard to reload.');
           }
           let validated: Config;
@@ -465,8 +478,18 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
                 'Pay-as-you-go OpenCode Zen models are outside the Go subscription');
             }
           }
+          const prevHttp = new Map((previousSnapshot.config.toolServers ?? []).flatMap(server =>
+            server.type === 'http' ? [[server.name, canonicalUrl(server.url)!]] : []));
+          const nextHttp = new Map((validated.toolServers ?? []).flatMap(server =>
+            server.type === 'http' ? [[server.name, canonicalUrl(server.url)!]] : []));
           saveConfig(validated);
           await indexSavedTools();
+          for (const [name, oldUrl] of prevHttp) {
+            if (nextHttp.get(name) !== oldUrl) gatewayApps.invalidate(oldUrl);
+          }
+          for (const [name, newUrl] of nextHttp) {
+            if (prevHttp.get(name) !== newUrl) gatewayApps.invalidate(newUrl);
+          }
           report = undefined;
           return json(response, 200, configSnapshot());
         });

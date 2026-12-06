@@ -19,6 +19,7 @@ export type ToolServer =
   | { name: string; type: 'http'; url: string }
   | { name: string; type: 'stdio'; command: string; args?: string[]; cwd?: string };
 export type ToolSet = { name: string; servers: string[] };
+/** `server` may be `<server>` (whole server) or `<server>/<app>` (one app of an HTTP tool server). */
 export type ToolRef = { server: string } | { set: string };
 export type Class = {
   name: string;
@@ -106,6 +107,7 @@ export type Job = {
   hostMcpServers?: import('./mcp.js').McpServer[];
   classMcpServers?: import('./mcp.js').McpServer[];
   classReplaced?: string[];
+  classAppResources?: string[];
   originalMcpServers?: import('./mcp.js').McpServer[];
   hostMcpSkipped?: string[];
   requiredHostTools?: string[];

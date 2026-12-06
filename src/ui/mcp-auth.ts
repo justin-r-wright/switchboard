@@ -12,7 +12,7 @@ import { keychainStore, SecretStoreError } from '../secret-store.js';
 import { toolReferences } from '../class-tools.js';
 import type { Config } from '../types.js';
 
-export type McpAuthOptions = ToolAddDeps;
+export type McpAuthOptions = ToolAddDeps & { onAuthChange?: (resource: string) => void };
 const probeIntervalMs = 10 * 60_000;
 const activeSignInLimit = 5;
 
@@ -150,10 +150,12 @@ export function uiMcpAuth(options: McpAuthOptions = {}) {
             Object.assign(entry, { status: 'needs-sign-in', signedInAt: undefined, lastError: undefined });
           });
         });
+        options.onAuthChange?.(resource);
         return { status: 200, body: { status: 'needs-sign-in', revoked: false } };
       }
       const result = await signOut(resource, store, row?.staged ? guardedFetch({ allowPrivate: false }, options) : fetcher);
       if (result.status === 'signed-in') return { status: 409, body: { ...result, error: 'sign_out_conflict' } };
+      options.onAuthChange?.(resource);
       return { status: 200, body: result };
     } catch (error) {
       if (!(error instanceof SecretStoreError)) throw error;
@@ -197,6 +199,7 @@ export function uiMcpAuth(options: McpAuthOptions = {}) {
         const add = await finishToolSignIn(attempt.add.id, attempt.add.digest, options, save);
         if (add.status !== 'ready') return callbackPage(response, 400, 'Signed in, but Switchboard could not list the tools.');
       } else await save();
+      options.onAuthChange?.(resource);
       return callbackPage(response, 200, `Signed in to ${new URL(resource).host}. You can close this tab.`);
     } catch (error) {
       const code = error instanceof OAuthError || error instanceof SecretStoreError ? error.code : 'token_exchange_failed';

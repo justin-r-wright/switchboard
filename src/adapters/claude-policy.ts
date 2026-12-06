@@ -8,7 +8,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { isDeepStrictEqual } from 'node:util';
 import { privateContextRoot } from '../context.js';
 import { childPath, resolveExecutable } from '../executables.js';
-import { applyClaudeMcpSignIns } from '../mcp-auth.js';
+import { applyClaudeMcpSignIns, canonicalUrl } from '../mcp-auth.js';
 import { claudeConfigServers, stdioCommand, type McpConfig, type McpServer } from '../mcp.js';
 import { redact } from '../redact.js';
 import type { Account, ClaudeRefusalKind, ClaudeSettingsRefusal, Job } from '../types.js';
@@ -602,15 +602,32 @@ export function claudeLaunchPolicy(account: Account, job?: Job) {
   const { forwarded, settings, mcpConfig: hostMcp } = hostOptions(selected, job, cwd ?? home);
   const flagMcp = hostMcp?.config;
   let mcpConfig = flagMcp ?? (job?.mcpServers?.length ? acpMcpConfig(job.mcpServers) : undefined);
-  if (flagMcp && job?.classMcpServers?.length) {
-    const additions = acpMcpConfig(job.classMcpServers).mcpServers;
+  if (flagMcp && (job?.classMcpServers?.length || job?.classAppResources?.length)) {
+    const additions = acpMcpConfig(job.classMcpServers ?? []).mcpServers;
     // Only replace entries still matching the host snapshot read by the shim.
     const original = new Map(claudeConfigServers(flagMcp).servers.map(server => [server.name, server]));
+    const appResources = new Set(job.classAppResources);
+    const added = new Set<string>();
     mcpConfig = { mcpServers: { ...flagMcp.mcpServers } };
     for (const [name, server] of Object.entries(additions)) {
       const replaced = job.classReplaced?.includes(name) && original.has(name) &&
         isDeepStrictEqual(original.get(name), job.hostMcpServers?.find(entry => entry.name === name));
-      if (!Object.hasOwn(mcpConfig.mcpServers, name) || replaced) mcpConfig.mcpServers[name] = server;
+      if (!Object.hasOwn(mcpConfig.mcpServers, name) || replaced) {
+        mcpConfig.mcpServers[name] = server;
+        added.add(name);
+      }
+    }
+    if (appResources.size) {
+      for (const [name, raw] of Object.entries(mcpConfig.mcpServers)) {
+        if (added.has(name)) continue;
+        const parsed = original.get(name);
+        const url = parsed?.type === 'http' ? parsed.url
+          : raw && typeof raw === 'object' && !Array.isArray(raw) &&
+              (raw as Record<string, unknown>).type === 'http' && typeof (raw as Record<string, unknown>).url === 'string'
+            ? (raw as Record<string, unknown>).url as string : undefined;
+        const canonical = url ? canonicalUrl(url) : undefined;
+        if (canonical && appResources.has(canonical)) delete mcpConfig.mcpServers[name];
+      }
     }
   }
   let env: Record<string, string>;

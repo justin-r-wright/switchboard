@@ -135,6 +135,8 @@ async function main(args: string[]) {
       const tools = run.tools;
       if (tools?.class.length) {
         const details = [
+          ...(tools.apps ?? []).map(({ name, apps }) => `apps ${name}: ${apps.join(', ')}`),
+          ...(tools.narrowed?.length ? [`narrowed host ${tools.narrowed.join(', ')}`] : []),
           ...(tools.replaced ?? []).map(name => `replaced host ${name}`),
           ...(tools.withheld ?? []).map(({ name, cause }) => `withheld ${name}: ${cause}`),
           ...(tools.skipped ?? []).map(({ name, provider }) => `${provider} skipped ${name}`),

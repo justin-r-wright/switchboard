@@ -8,8 +8,8 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { defaultToolCwd, mergeRunTools, resolveClassTools } from '../dist/class-tools.js';
-import { loadConfig, saveConfig, validateConfig } from '../dist/config.js';
+import { appReferences, classToolsView, defaultToolCwd, mergeRunTools, resolveClassTools, toolReferences } from '../dist/class-tools.js';
+import { loadConfig, saveConfig, splitToolRef, validateClassToolsDraft, validateConfig } from '../dist/config.js';
 import { authEntry, readTokens, recordMcpServers, sha256, tokenPath, updateAuthEntry } from '../dist/mcp-auth.js';
 import { readRuns, statePath } from '../dist/state.js';
 import { atomicJson } from '../dist/storage.js';
@@ -90,7 +90,7 @@ test('class tools expand in order, keep every source, and merge safely with host
   ]);
   const host = { ...http('search', search.server.url + '/'), headers: { Authorization: 'Bearer fixture' } };
   const sibling = { ...http('other'), headers: {} };
-  const merge = (status, original = host) => mergeRunTools([original, sibling], [], [search, docs], () => status);
+  const merge = (status, original = host) => mergeRunTools([original, sibling], [], [search, docs], () => status === undefined ? undefined : { status });
   const replaced = merge('signed-in');
   assert.deepEqual(replaced.servers, [sibling, search.server, docs.server]);
   assert.deepEqual(replaced.classServers, [search.server, docs.server]);
@@ -114,7 +114,7 @@ test('class tools expand in order, keep every source, and merge safely with host
       [{ name: 'docs', cause: 'name conflict' }]);
   }
   assert.deepEqual(mergeRunTools([docs.server], [], [docs], () => undefined).record.replaced, ['docs']);
-  assert.deepEqual(mergeRunTools(undefined, ['search'], [search], () => 'signed-in').record.withheld,
+  assert.deepEqual(mergeRunTools(undefined, ['search'], [search], () => ({ status: 'signed-in' })).record.withheld,
     [{ name: 'search', cause: 'name conflict' }]);
 });
 
@@ -234,8 +234,12 @@ for (const major of [1, 2]) {
     writeFileSync(join(untrusted, 'fixture-tool'), '#!/bin/sh\n/usr/bin/touch ' + marker + '\n', { mode: 0o700 });
     writeFileSync(join(f.cwd, 'package.json'), '{}');
     writeFileSync(join(f.cwd, '.npmrc'), 'ignore-scripts=true\n');
-    setTools(f.draft, [http('search'), stdio('docs', { args: [cdRecords] })]);
+    const gw = http('gw', 'https://gw.example.test/mcp');
+    f.draft.toolServers = [http('search'), stdio('docs', { args: [cdRecords] }), gw];
+    f.draft.classes[0].tools = [{ server: 'search' }, { server: 'docs' }, { server: 'gw/alpha' }];
     saveConfig(f.draft);
+    await recordMcpServers([{ ...gw, headers: {} }], 'switchboard');
+    await updateAuthEntry(gw.url, entry => { entry.status = 'signed-in'; entry.auth = 'oauth'; });
     assert.deepEqual(loadConfig(), JSON.parse(JSON.stringify(f.draft)));
     const local = String.raw`"loc\u0061l" : { "command" : "host-fixture", "args" : [ "\u0061" ],
       "env" : { "HOST_NOTE" : "opaque value" }, "privateField" : { "order" : [2, 1], "text" : "},\"{" } }`;
@@ -251,22 +255,29 @@ for (const major of [1, 2]) {
     const claudeSnapshot = readFileSync(join(f.cwd, 'claude-mcp-snapshot.json'));
     const claude = JSON.parse(claudeSnapshot).mcpServers;
     for (const config of [codex, goMcp, claude]) {
-      assert.deepEqual(Object.keys(config).filter(name => name !== 'legacy'), ['local', 'search', 'docs']);
+      assert.deepEqual(Object.keys(config).filter(name => name !== 'legacy'), ['local', 'search', 'docs', 'gw']);
       assert.equal(config.search.url, f.draft.toolServers[0].url);
+      assert.equal(config.gw.url, undefined);
+      const gwEnv = config.gw.env ?? config.gw.environment;
+      assert.equal(gwEnv.SWITCHBOARD_MCP_APPS, 'alpha');
+      assert.equal(gwEnv.SWITCHBOARD_MCP_URL, gw.url);
     }
+    assert.ok(!JSON.stringify({ codex, goMcp, claude }).includes('"url":"' + gw.url));
     assert.ok(claudeSnapshot.includes(Buffer.from(local)), 'Claude rewrote the local host entry bytes');
     assert.ok(claudeSnapshot.includes(Buffer.from(legacy)), 'Claude rewrote the skipped host entry bytes');
     const dir = realpathSync(defaultToolCwd());
     assert.equal(statSync(dir).mode & 0o777, 0o700);
     assert.deepEqual(readFileSync(cdRecords, 'utf8').trim().split('\n'), [dir, dir, dir]);
     assert.equal(existsSync(marker), false);
-    assert.deepEqual(run.log.tools, { host: ['local', 'legacy'], class: ['search', 'docs'] });
+    assert.deepEqual(run.log.tools, {
+      host: ['local', 'legacy'], class: ['search', 'docs', 'gw'], apps: [{ name: 'gw', apps: ['alpha'] }],
+    });
     for (const artifact of [JSON.stringify(run.log), JSON.stringify(run.timeline), run.stderr, f.cli('doctor', '--json')]) {
-      for (const secret of [f.draft.toolServers[0].url, cdRecords, dir, 'fixture-tool', 'opaque value']) {
+      for (const secret of [f.draft.toolServers[0].url, gw.url, cdRecords, dir, 'fixture-tool', 'opaque value']) {
         assert.equal(artifact.includes(secret), false, 'tool details in diagnostics');
       }
     }
-    assert.match(f.cli('log', '--last', '1'), /class tools: search, docs/);
+    assert.match(f.cli('log', '--last', '1'), /class tools: search, docs, gw \(apps gw: alpha\)/);
 
     // An explicit folder is carried through the Claude wrapper as well.
     if (major === 1) {
@@ -588,4 +599,162 @@ test('class tools list class startup failures and host-only failures with their 
     { name: 'sentry', cause: 'failed to start', provider: 'opencode-go', source: 'class' },
     { name: 'legacy', cause: 'unsupported by this provider', provider: 'opencode-go', source: 'host' },
   ] });
+});
+
+test('per-app server/app refs validate cleanly and resolve union, whole-server override, and references', () => {
+  assert.deepEqual(splitToolRef('gw'), { server: 'gw' });
+  assert.deepEqual(splitToolRef('gw/alpha'), { server: 'gw', app: 'alpha' });
+  assert.deepEqual(splitToolRef('gw/a/b'), { server: 'gw', app: 'a/b' });
+
+  const cfg = base(
+    [{ set: 'bundle' }, { server: 'gw/alpha' }, { server: 'gw/alpha-2' }],
+    [http('gw', 'https://gw.example.test/mcp'), stdio('local')],
+    [{ name: 'bundle', servers: ['gw/beta', 'gw/alpha'] }],
+  );
+  cfg.classes.push({ name: 'whole', routes: [{ account: 'fixture', model: 'haiku', effort: null }], tools: [{ server: 'gw' }] });
+  assert.deepEqual(validateConfig(cfg), cfg);
+  assert.deepEqual(validateClassToolsDraft(cfg), cfg);
+
+  const invalid = [
+    ['classes[0].tools[1].server', c => { c.classes[0].tools[1].server = 'nope/alpha'; }, /unknown server nope/],
+    ['toolSets[0].servers[0]', c => { c.toolSets[0].servers[0] = 'nope/alpha'; }, /unknown server nope/],
+    ['classes[0].tools[1].server', c => { c.classes[0].tools[1].server = 'local/alpha'; }, /per-app tools need an HTTP tool server/],
+    ['toolSets[0].servers[0]', c => { c.toolSets[0].servers[0] = 'local/alpha'; }, /per-app tools need an HTTP tool server/],
+    ['classes[0].tools[1].server', c => { c.classes[0].tools[1].server = 'gw/Al_pha'; }, /app ids use lowercase letters, digits and dashes/],
+    ['toolSets[0].servers[0]', c => { c.toolSets[0].servers[0] = 'gw/Al_pha'; }, /app ids use lowercase letters, digits and dashes/],
+    ['classes[0].tools[1].server', c => { c.classes[0].tools[1].server = 'gw/a/b'; }, /at most one \//],
+    ['toolSets[0].servers[0]', c => { c.toolSets[0].servers[0] = 'gw/a/b'; }, /at most one \//],
+    ['classes[0].tools[1].server', c => { c.classes[0].tools[1].server = 'gw/'; }, /app ids use lowercase letters, digits and dashes/],
+  ];
+  for (const [path, edit, message] of invalid) {
+    for (const validator of [validateConfig, validateClassToolsDraft]) {
+      const clone = structuredClone(cfg);
+      edit(clone);
+      assert.throws(() => validator(clone), error => error.path === path && message.test(error.message), path);
+    }
+  }
+
+  const parsed = validateConfig(cfg);
+  const [resolved] = resolveClassTools(parsed, parsed.classes[0]);
+  assert.deepEqual(resolved.apps, ['alpha', 'alpha-2', 'beta']);
+  assert.deepEqual(resolved.from, [{ kind: 'set', set: 'bundle' }, { kind: 'direct' }]);
+
+  const withWhole = structuredClone(parsed);
+  withWhole.classes[0].tools.push({ server: 'gw' });
+  const [wholeResolved] = resolveClassTools(withWhole, withWhole.classes[0]);
+  assert.equal(wholeResolved.apps, undefined);
+
+  assert.deepEqual(toolReferences(parsed, new Set(['gw'])), { classes: ['coding', 'whole'], sets: ['bundle'] });
+  assert.deepEqual(appReferences(parsed, 'gw', 'alpha'), { classes: ['coding', 'whole'], sets: ['bundle'] });
+  assert.deepEqual(appReferences(parsed, 'gw', 'beta'), { classes: ['coding', 'whole'], sets: ['bundle'] });
+  assert.deepEqual(appReferences(parsed, 'gw', 'gamma'), { classes: ['whole'], sets: [] });
+});
+
+test('per-app tools fail closed when unsigned, drop host copies across providers, and keep whole-server behavior', async t => {
+  const gw = http('gw', 'https://gw.example.test/mcp');
+  const hostCopy = { ...http('seo', gw.url + '/'), headers: { Authorization: 'Bearer host-secret' } };
+
+  for (const status of ['needs-sign-in', 'unknown', undefined]) {
+    const f = isolated(t, [['codex', 'mcp-host-class-cap'], ['opencode-go', 'go-v2-mcp-class-cap'], ['claude', 'mcp-snapshot']]);
+    const docsDir = join(f.root, 'bin');
+    mkdirSync(docsDir);
+    writeFileSync(join(docsDir, 'fixture-tool'), '#!/bin/sh\ntrue\n', { mode: 0o700 });
+    f.draft.toolServers = [stdio('docs'), gw];
+    f.draft.classes[0].tools = [{ server: 'docs' }, { server: 'gw/alpha' }];
+    saveConfig(f.draft);
+    if (status !== undefined) {
+      await recordMcpServers([{ ...gw, headers: {} }], 'switchboard');
+      await updateAuthEntry(gw.url, entry => { entry.status = status; });
+    }
+    const run = await f.shim({ hostTools: { seo: { type: 'http', url: gw.url } }, path: [docsDir, process.env.PATH].join(':') });
+    assert.equal(run.code, 0, run.stderr);
+    assert.deepEqual(run.log.tools.withheld, [{ name: 'gw', cause: 'sign-in required' }]);
+    assert.deepEqual(run.log.tools.narrowed, ['seo']);
+    const codex = jsonFile(join(f.cwd, 'codex-host-mcp.json'));
+    const goRecords = jsonLines(join(f.cwd, 'go-mcp.jsonl'));
+    const goMcp = Object.fromEntries(goRecords.map(row => [row.name, row.config]));
+    const claude = jsonFile(join(f.cwd, 'claude-mcp-snapshot.json')).mcpServers;
+    for (const config of [codex, goMcp, claude]) {
+      assert.equal(config.gw, undefined);
+      assert.equal(config.seo, undefined);
+    }
+
+    f.draft.classes[0].requiredHostTools = ['gw'];
+    saveConfig(f.draft);
+    const failed = await f.shim({ hostTools: { seo: { type: 'http', url: gw.url } }, path: [docsDir, process.env.PATH].join(':') });
+    assert.equal(failed.code, 1);
+    assert.deepEqual(failed.log.attempts, []);
+    assert.match(failed.stdout, /gw needs you to sign in in Switchboard/);
+  }
+
+  for (const major of [1, 2]) {
+    const go = (major === 1 ? 'go-mcp' : 'go-v2-mcp') + '-class-cap';
+    const f = isolated(t, [['codex', 'mcp-host-class-cap'], ['opencode-go', go], ['claude', 'mcp-class-snapshot']]);
+    const docsDir = join(f.root, 'bin');
+    mkdirSync(docsDir);
+    writeFileSync(join(docsDir, 'fixture-tool'), '#!/bin/sh\ntrue\n', { mode: 0o700 });
+    f.draft.toolServers = [stdio('docs'), gw];
+    f.draft.classes[0].tools = [{ server: 'docs' }, { server: 'gw/alpha' }, { server: 'gw/beta' }];
+    f.draft.classes[0].requiredHostTools = ['seo'];
+    saveConfig(f.draft);
+    await recordMcpServers([{ ...gw, headers: {} }], 'switchboard');
+    await updateAuthEntry(gw.url, entry => { entry.status = 'signed-in'; entry.auth = 'key'; });
+
+    const run = await f.shim({
+      hostTools: { seo: { type: 'http', url: gw.url, headers: hostCopy.headers }, local: { command: 'host-fixture' } },
+      path: [docsDir, process.env.PATH].join(':'),
+    });
+    assert.equal(run.code, 0, run.stderr + '\n' + run.stdout);
+    assert.deepEqual(run.log.tools.apps, [{ name: 'gw', apps: ['alpha', 'beta'] }]);
+    assert.deepEqual(run.log.tools.narrowed, ['seo']);
+    const codex = jsonFile(join(f.cwd, 'codex-host-mcp.json'));
+    const goRecords = jsonLines(join(f.cwd, 'go-mcp.jsonl'));
+    const goMcp = major === 1 ? goRecords[0].mcp : Object.fromEntries(goRecords.map(row => [row.name, row.config]));
+    const claude = jsonFile(join(f.cwd, 'claude-mcp-snapshot.json')).mcpServers;
+    for (const config of [codex, goMcp, claude]) {
+      assert.equal(config.seo, undefined);
+      const gwEnv = config.gw.env ?? config.gw.environment;
+      assert.equal(gwEnv.SWITCHBOARD_MCP_APPS, 'alpha,beta');
+      assert.equal(gwEnv.SWITCHBOARD_MCP_AUTH, 'key');
+      assert.ok(config.local);
+    }
+    const logText = f.cli('log', '--last', '1');
+    assert.match(logText, /apps gw: alpha, beta/);
+    assert.match(logText, /narrowed host seo/);
+  }
+
+  // Whole-server regression: host copy seo stays present when class uses whole gw.
+  const whole = isolated(t, [['claude', 'mcp-snapshot']]);
+  whole.draft.toolServers = [gw];
+  whole.draft.classes[0].tools = [{ server: 'gw' }];
+  saveConfig(whole.draft);
+  await recordMcpServers([{ ...gw, headers: {} }], 'switchboard');
+  await updateAuthEntry(gw.url, entry => { entry.status = 'signed-in'; });
+  const wholeRun = await whole.shim({ hostTools: { seo: { type: 'http', url: gw.url } } });
+  assert.equal(wholeRun.code, 0, wholeRun.stderr);
+  assert.equal(wholeRun.log.tools.narrowed, undefined);
+  const wholeClaude = jsonFile(join(whole.cwd, 'claude-mcp-snapshot.json')).mcpServers;
+  assert.equal(wholeClaude.seo.env.SWITCHBOARD_MCP_URL, gw.url);
+  assert.equal(wholeClaude.seo.env.SWITCHBOARD_MCP_APPS, undefined);
+  assert.equal(wholeClaude.gw.env.SWITCHBOARD_MCP_URL, gw.url);
+  assert.equal(wholeClaude.gw.env.SWITCHBOARD_MCP_APPS, undefined);
+
+  // classToolsView surfaces apps, hostCopies, and lastRun.apps / lastRun.narrowed.
+  const entries = [
+    { resource: gw.url, names: ['gw', 'seo'], hosts: ['switchboard', 'multica'], lastSeen: new Date().toISOString(), status: 'signed-in', auth: 'oauth' },
+  ];
+  const cfg = validateConfig({
+    version: 1,
+    accounts: [{ id: 'fixture', home: 'ok', provider: 'claude' }],
+    toolServers: [gw],
+    classes: [{ name: 'coding', routes: [{ account: 'fixture', model: 'haiku', effort: null }], tools: [{ server: 'gw/alpha' }] }],
+  });
+  const view = classToolsView(cfg, cfg, entries, [wholeRun.log, {
+    ...wholeRun.log,
+    tools: { host: ['seo'], class: ['gw'], apps: [{ name: 'gw', apps: ['alpha'] }], narrowed: ['seo'] },
+  }].slice(1), true);
+  assert.deepEqual(view.classes[0].tools[0].apps, ['alpha']);
+  assert.deepEqual(view.classes[0].tools[0].hostCopies, ['seo']);
+  assert.deepEqual(view.classes[0].lastRun.apps, [{ name: 'gw', apps: ['alpha'] }]);
+  assert.deepEqual(view.classes[0].lastRun.narrowed, ['seo']);
 });

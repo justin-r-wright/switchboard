@@ -137,7 +137,7 @@ function prepareDefaultToolCwd(dir: string, workspace: string) {
 export async function runClass(className: string, job: Job, hooks: Hooks = {}): Promise<RunResult> {
   if (job.noTools) {
     job = { ...job, mcpServers: undefined, hostMcpServers: undefined, classMcpServers: undefined,
-      classReplaced: undefined, originalMcpServers: undefined, hostMcpSkipped: undefined,
+      classReplaced: undefined, classAppResources: undefined, originalMcpServers: undefined, hostMcpSkipped: undefined,
       requiredHostTools: undefined, claudeArgs: undefined, claudeInput: undefined, resume: undefined };
   }
   const run = job.runId ?? `r_${randomUUID()}`;
@@ -162,14 +162,16 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
     let routedJob = { ...job, runId: run };
     const tools = !job.noTools && selected.tools?.length ? resolveClassTools(config, selected) : [];
     if (tools.length || job.mcpServers?.length || job.hostMcpSkipped?.length) {
-      const status = new Map((tools.length ? readMcpAuthIndex().servers : []).map(row => [row.resource, row.status]));
-      const merged = mergeRunTools(job.mcpServers, job.hostMcpSkipped, tools, url => status.get(url));
+      const auth = new Map((tools.length ? readMcpAuthIndex().servers : [])
+        .map(row => [row.resource, { status: row.status, auth: row.auth }]));
+      const merged = mergeRunTools(job.mcpServers, job.hostMcpSkipped, tools, url => auth.get(url));
       log.tools = merged.record;
       if (tools.length) {
         const classServers = tools.map(tool => tool.server);
         redactValue = mcpRedactor(job.mcpServers, classServers);
         routedJob = { ...routedJob, mcpServers: merged.servers, hostMcpServers: job.mcpServers ?? [],
-          classMcpServers: merged.classServers, classReplaced: merged.record.replaced };
+          classMcpServers: merged.classServers, classReplaced: merged.record.replaced,
+          classAppResources: merged.appResources.length ? merged.appResources : undefined };
         const dir = defaultToolCwd();
         if (merged.classServers.some(server => server.type === 'stdio' && server.cwd === dir) &&
             !prepareDefaultToolCwd(dir, job.cwd)) {
