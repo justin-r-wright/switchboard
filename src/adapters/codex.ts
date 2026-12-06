@@ -5,6 +5,8 @@ import { chmod, copyFile, mkdir, readdir, stat, symlink } from 'node:fs/promises
 import { basename, join } from 'node:path';
 import { object } from '../config.js';
 import { prependContextPointer, privateContextRoot, taskContextPointer } from '../context.js';
+import { isRequiredTool } from '../host-tools.js';
+import { mcpRedactor, omitPrompt, redactEnvSecrets } from '../redact.js';
 import { statePath } from '../state.js';
 import { privateDirectory } from '../storage.js';
 import type { Account, Adapter, Attempt, Failure, HostToolCause, HostTools, Job, Model, NormEvent, Route, TokenCounts, ToolEvent, ToolResult, Window } from '../types.js';
@@ -188,6 +190,7 @@ async function withServer<T>(
         return Promise.race([request, disconnected.then(failure => { throw new ProviderError(failure); })]);
       },
       subscribe(handler) { notify = handler; },
+      reportTools: emit => toolEvents(emit, process),
       disconnected,
       observedCause: observed.current,
     };
@@ -199,6 +202,7 @@ async function withServer<T>(
     } finally {
       process.stop();
       await consume;
+      if (disconnectFailure?.watchdogTimeout) throw new ProviderError(disconnectFailure);
     }
   } finally {
     await prepared.cleanup?.();
@@ -206,6 +210,7 @@ async function withServer<T>(
 }
 
 type Server = {
+  reportTools: (emit: (event: NormEvent) => void) => ReturnType<typeof toolEvents>;
   request(method: string, params?: Fields, onError?: RpcErrorHandler): Promise<Fields>;
   subscribe(handler: Notify): void;
   disconnected: Promise<Failure>;
@@ -220,11 +225,8 @@ function snapshots(response: Fields): [string, Fields][] {
   return limits;
 }
 
-export function codexAllowance(response: Fields, model: string) {
-  const limits = snapshots(response);
-  const relevant = limits.filter(([key, limit]) =>
-    key === 'codex' || limit.normalModelSlug === model || key === model || !model);
-  const windows: Window[] = relevant.flatMap(([id, limit]) => ['primary', 'secondary'].flatMap(name => {
+function codexWindows(limits: [string, Fields][]): Window[] {
+  return limits.flatMap(([id, limit]) => ['primary', 'secondary'].flatMap(name => {
     const window = object(limit[name]);
     return typeof window.usedPercent === 'number'
       ? [{
@@ -233,6 +235,13 @@ export function codexAllowance(response: Fields, model: string) {
       }]
       : [];
   }));
+}
+
+export function codexAllowance(response: Fields, model: string) {
+  const limits = snapshots(response);
+  const relevant = limits.filter(([key, limit]) =>
+    key === 'codex' || limit.normalModelSlug === model || key === model || !model);
+  const windows = codexWindows(relevant);
   let failure: Failure | undefined;
   if (!limits.length) {
     failure = outage('Codex usage limits could not be confirmed');
@@ -249,7 +258,7 @@ export function codexAllowance(response: Fields, model: string) {
   } else if (response.ordinaryUsageAllowed !== true || text(response.rateLimitGate) === 'blocked') {
     failure = outage('Codex usage limits could not be confirmed');
   }
-  return { windows, failure };
+  return { windows, failure, accountWindows: relevant.length < limits.length ? codexWindows(limits) : undefined };
 }
 
 type CodexModel = Model & { defaultEffort?: string };
@@ -355,8 +364,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
         if (Object.keys(snapshot).length) usageUpdates.set(turn, { thread, totals: snapshot });
       }
       // Host-forwarded servers are optional unless the class requires their name or "*".
-      const requiredSet = new Set(job.requiredHostTools);
-      const isRequired = (name: string) => requiredSet.has('*') || requiredSet.has(name);
+      const isRequired = (name: string) => isRequiredTool(job.requiredHostTools, name);
       const forwarded = job.mcpServers?.map(server => server.name);
       const hostTools: HostTools | undefined = forwarded?.length ? { forwarded } : undefined;
       if (hostTools) attempt.hostTools = hostTools;
@@ -412,12 +420,21 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
       attempt.providerSession = threadId;
       attempt.modelRan = text(start.model) ?? route.model;
       attempt.effortRan = text(start.reasoningEffort) ?? route.effort ?? undefined;
-      const reportTool = toolEvents(emit);
+      const reportTool = server.reportTools(emit);
       const messages = new Map<unknown, string>();
       let turnId: string | undefined;
       let finished: (value: Failure | undefined) => void = () => {};
       const done = new Promise<Failure | undefined>(resolve => { finished = resolve; });
       let errorEvent: Failure | undefined;
+      const prompt = prependContextPointer(job.prompt, pointer);
+      const redactValue = mcpRedactor(job.originalMcpServers ?? job.mcpServers);
+      const turnFailure = (error?: Fields) => codexFailure(error, {
+        observedCause: server.observedCause(),
+        redactMessage(message) {
+          const withoutPrompt = omitPrompt(omitPrompt(message, prompt), job.prompt);
+          return redactValue(redactEnvSecrets(withoutPrompt));
+        },
+      });
       server.subscribe((method, params) => {
         observeHostTool(method, params);
         observeThread(params);
@@ -454,7 +471,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
             reportTool(key, () => toolCall(item, type), method === 'item/completed' ? toolResult(item) : undefined);
           }
         } else if (method === 'error' && main) {
-          const error = codexFailure(object(params.error), { observedCause: server.observedCause() });
+          const error = turnFailure(object(params.error));
           if (params.willRetry !== true || error.outcome === 'cap' || error.alarm) {
             errorEvent = error;
             finished(errorEvent);
@@ -465,18 +482,17 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
           if (turn.status === 'completed') {
             finished(undefined);
           } else if (turn.error) {
-            finished(codexFailure(object(turn.error), { observedCause: server.observedCause() }));
+            finished(turnFailure(object(turn.error)));
           } else if (errorEvent) {
             finished(errorEvent);
           } else if (turn.status === 'interrupted') {
             const detail = server.observedCause();
             finished(failed(detail ? `Codex turn interrupted: ${detail}` : 'Codex turn interrupted'));
           } else {
-            finished(codexFailure({}, { observedCause: server.observedCause() }));
+            finished(turnFailure());
           }
         }
       });
-      const prompt = prependContextPointer(job.prompt, pointer);
       attempt.usage = { source: 'none', promptBytes: Buffer.byteLength(prompt) };
       const turn = await server.request('turn/start', {
         threadId, input: [{ type: 'text', text: prompt }],
@@ -520,10 +536,10 @@ export const codex: Adapter = {
       return await withServer(account, job, true, async server => {
         const authIssue = await subscriptionIssue(server);
         if (authIssue) return { ok: false, kind: 'other', reason: authIssue, subscription: false };
-        const { windows, failure } = codexAllowance(await readLimits(server), route.model);
+        const { windows, failure, accountWindows } = codexAllowance(await readLimits(server), route.model);
         if (failure) return { ...failure, ok: false, kind: failure.outcome, windows, subscription: true };
         if (route.model) validateModel(await modelList(server), route);
-        return { ok: true, windows };
+        return { ok: true, windows, accountWindows };
       });
     } catch (error) {
       return preflightError(error);

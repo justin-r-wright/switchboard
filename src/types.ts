@@ -15,14 +15,23 @@ export type Account = {
 export type Route = { account: string; model: string; effort: string | null };
 export type Group = { name: string; accounts: string[]; mode?: 'manual' | 'auto' };
 export type GroupRoute = { group: string; model: string; effort: string | null };
+export type ToolServer =
+  | { name: string; type: 'http'; url: string }
+  | { name: string; type: 'stdio'; command: string; args?: string[]; cwd?: string };
+export type ToolSet = { name: string; servers: string[] };
+export type ToolRef = { server: string } | { set: string };
 export type Class = {
   name: string;
   requires?: string[];
   safeCommands?: string[];
   requiredHostTools?: string[];
+  tools?: ToolRef[];
   routes: (Route | GroupRoute)[];
 };
-export type Config = { version: 1; accounts: Account[]; classes: Class[]; groups?: Group[] };
+export type Config = {
+  version: 1; accounts: Account[]; classes: Class[]; groups?: Group[];
+  toolServers?: ToolServer[]; toolSets?: ToolSet[];
+};
 export type Model = { id: string; label: string; efforts: string[] };
 export type UsageFailure = 'extra_usage_unverified' | 'paid_usage_enabled';
 export type ClaudeRefusalKind = 'overage_on' | 'spend_on' | 'unreadable' | 'signed_out' | 'identity_mismatch'
@@ -42,6 +51,7 @@ export type Failure = {
   alarm?: boolean;
   blockProvider?: boolean;
   terminalPreflight?: boolean;
+  watchdogTimeout?: true;
   claudeRefusalKind?: ClaudeRefusalKind;
   claudeSettingsRefusal?: ClaudeSettingsRefusal;
   claudeUsageDiagnostic?: string;
@@ -65,7 +75,7 @@ export type ToolResult = {
   durationMs?: number;
 };
 export type HostToolCause = 'sign-in required' | 'timed out while starting' | 'connection closed'
-  | 'request failed' | 'command not found' | 'failed to start' | `HTTP ${number}`;
+  | 'request failed' | 'command not found' | 'failed to start' | 'unsupported by this provider' | 'name conflict' | `HTTP ${number}`;
 export type HostTools = {
   forwarded: string[];
   unavailable?: { name: string; cause: HostToolCause; required?: true }[];
@@ -75,7 +85,7 @@ export type NormEvent =
   | { type: 'tool_start'; tool: ToolEvent }
   | { type: 'tool_end'; id: string; ok: boolean; output?: string }
   | { type: 'tool_result'; result: ToolResult }
-  | { type: 'host_tool_unavailable'; name: string; cause: HostToolCause; required: boolean }
+  | { type: 'host_tool_unavailable'; name: string; cause: HostToolCause; required: boolean; source?: 'class' }
   | { type: 'text'; text: string }
   | { type: 'claude'; raw: Record<string, unknown> };
 
@@ -88,15 +98,29 @@ export type Job = {
   origin?: Origin;
   signal?: AbortSignal;
   runId?: string;
+  noTools?: true;
+  omitContent?: true;
   claudeArgs?: string[];
   claudeInput?: Record<string, unknown>;
   mcpServers?: import('./mcp.js').McpServer[];
+  hostMcpServers?: import('./mcp.js').McpServer[];
+  classMcpServers?: import('./mcp.js').McpServer[];
+  classReplaced?: string[];
+  originalMcpServers?: import('./mcp.js').McpServer[];
+  hostMcpSkipped?: string[];
   requiredHostTools?: string[];
   resume?: Session;
 };
 
 export type Preflight = (
-  | { ok: true; model?: string; windows?: Window[]; binding?: import('./adapters/claude.js').ClaudeBinding }
+  | {
+    ok: true;
+    model?: string;
+    windows?: Window[];
+    /** The full meter if windows were filtered to the route's model. */
+    accountWindows?: Window[];
+    binding?: import('./adapters/claude.js').ClaudeBinding;
+  }
   | ({ ok: false; kind: Failure['outcome']; subscription?: boolean; windows?: Window[] } & Omit<Failure, 'outcome'>)
 ) & { claudeAccountEmail?: string };
 

@@ -1,0 +1,36 @@
+{
+  "servers": [
+    {
+      "server": {
+        "name": "com.openseo/openseo",
+        "title": "OpenSEO",
+        "remotes": [{ "type": "streamable-http", "url": "https://mcp.openseo.example/mcp" }]
+      },
+      "_meta": { "io.modelcontextprotocol.registry/official": { "status": "active", "isLatest": true } }
+    },
+    {
+      "server": {
+        "name": "com.posthog/mcp",
+        "remotes": [{ "type": "streamable-http", "url": "https://mcp.posthog.com/mcp" }]
+      },
+      "_meta": { "io.modelcontextprotocol.registry/official": { "status": "active", "isLatest": true } }
+    },
+    {
+      "server": {
+        "name": "io.github.PostHog/mcp",
+        "remotes": [{ "type": "streamable-http", "url": "https://posthog.example/mcp" }]
+      },
+      "_meta": { "io.modelcontextprotocol.registry/official": { "status": "active", "isLatest": true } }
+    },
+    {
+      "server": {
+        "name": "app.linear/linear",
+        "remotes": [
+          { "type": "streamable-http", "url": "https://mcp.linear.app/mcp" },
+          { "type": "streamable-http", "url": "https://mcp.linear.app/mcp/readonly" }
+        ]
+      },
+      "_meta": { "io.modelcontextprotocol.registry/official": { "status": "active", "isLatest": true } }
+    }
+  ]
+}

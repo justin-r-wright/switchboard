@@ -3,10 +3,12 @@ import { createHash } from 'node:crypto';
 import { isAbsolute, join, resolve } from 'node:path';
 import { gatewayActivations, isRetainedGatewayBuild, releaseIdPattern } from './gateway.js';
 import { atomicJson, privateDirectory, readPrivate, withLock } from './storage.js';
+import type { RunTools } from './class-tools.js';
 import {
   closeSync, constants, fchmodSync, fstatSync, linkSync, lstatSync, openSync, readdirSync, readSync, rmSync, writeFileSync,
 } from 'node:fs';
 import type { Account, Attempt, ClaudeRefusalKind, ClaudeSettingsRefusal, Failure, Job, Origin, Provider, Route, Session, Window } from './types.js';
+import { matchesUsageScope, usageCacheMs, usageConnection } from './usage.js';
 
 export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiKeySource' | 'hostTools'> &
   Pick<Failure, 'claudeRefusalKind' | 'claudeSettingsRefusal' | 'claudeUsageDiagnostic'> &
@@ -40,13 +42,20 @@ export type RunLog = {
   origin?: Origin;
   review?: { reason: 'uncertain_side_effects'; recovery: 'inspect_and_resume' };
   attempts: RouteLog[];
+  tools?: RunTools;
 };
 
 export type Cap = { account: string; scope: string; until: string | null; reason: string; resetAt?: string };
+type StoredCap = Cap & { recordedAt?: number; recheckedAt?: number; recheckedConnection?: string };
 const unknownResetMs = 15 * 60 * 1000;
 
 export function statePath(name: string): string {
   return join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'switchboard', name);
+}
+
+// The config write lock is outermost. Never acquire it under a server or index lock.
+export function withConfigWrite<T>(write: () => T | Promise<T>): Promise<T> {
+  return withLock(statePath('config-write'), write);
 }
 
 export const runIdPattern = /^r_[a-z0-9-]{1,64}$/;
@@ -327,8 +336,9 @@ export async function recordClaudePreflight(account: Account,
 }
 
 export function activeCaps({ readOnly = false } = {}): Cap[] {
-  return Object.values(readObject<Cap>(statePath('caps.json'), { readOnly }))
-    .filter(cap => cap.until === null || Date.parse(cap.until) > Date.now());
+  return Object.values(readObject<StoredCap>(statePath('caps.json'), { readOnly }))
+    .filter(cap => cap.until === null || Date.parse(cap.until) > Date.now())
+    .map(({ recordedAt, recheckedAt, recheckedConnection, ...cap }) => cap);
 }
 
 export async function recordCap(account: string, scope: string, reason: string, resetAt?: string): Promise<void> {
@@ -337,26 +347,54 @@ export async function recordCap(account: string, scope: string, reason: string, 
     : resetAt && Number.isFinite(Date.parse(resetAt)) ? resetAt
     : new Date(Date.now() + unknownResetMs).toISOString();
   await withLock(path, () => {
-    const caps = readObject<Cap>(path);
+    const caps = readObject<StoredCap>(path);
     const key = `${account}:${scope}`;
     const previous = caps[key];
     if (!previous || until === null || (previous.until && Date.parse(until) >= Date.parse(previous.until))) {
       caps[key] = { account, scope, until, reason, resetAt };
     }
+    caps[key].recordedAt = Date.now();
+    delete caps[key].recheckedAt;
+    delete caps[key].recheckedConnection;
     atomicJson(path, caps);
   });
 }
 
-/** Lifts this account's pool caps where every live window for that pool has quota left. Returns the lifted scopes. */
-export async function liftPoolCaps(account: string, windows: Window[] = []): Promise<string[]> {
+/** Share the Settings meter's freshness across the account's existing caps and CLI processes. */
+export async function startCapRecheck(account: Account, scope?: string) {
+  const path = statePath('caps.json');
+  const connection = createHash('sha256').update(usageConnection(account)).digest('hex');
+  return withLock(path, () => {
+    const caps = readObject<StoredCap>(path);
+    const checkedAt = Date.now();
+    const active = Object.values(caps).filter(cap => cap.account === account.id && cap.scope !== 'blocked' &&
+      cap.until !== null && Date.parse(cap.until) > checkedAt);
+    if (scope !== undefined) {
+      const cap = active.find(cap => cap.scope === scope);
+      if (!cap || (cap.recheckedConnection === connection && checkedAt - (cap.recheckedAt ?? 0) < usageCacheMs)) return;
+    }
+    for (const cap of active) {
+      cap.recheckedAt = checkedAt;
+      cap.recheckedConnection = connection;
+    }
+    if (active.length) atomicJson(path, caps);
+    return { checkedAt, multipleScopes: active.length > 1 };
+  });
+}
+
+/** Returns the scopes for which every reported window has quota. */
+export async function liftRecoveredCaps(account: string, checkedAt: number, windows: Window[] = []): Promise<string[]> {
+  if (!windows.length) return [];
   const path = statePath('caps.json');
   return withLock(path, () => {
-    const caps = readObject<Cap>(path);
+    const caps = readObject<StoredCap>(path);
     const lifted: string[] = [];
     for (const [key, cap] of Object.entries(caps)) {
-      if (cap.account !== account) continue;
-      const pool = windows.filter(({ appliesTo }) => appliesTo && 'pool' in appliesTo && appliesTo.pool === cap.scope);
-      if (pool.length && pool.every(window => (window.remainingPercent ?? 0) > 0)) {
+      if (cap.account !== account || cap.scope === 'blocked' || (cap.recordedAt ?? 0) > checkedAt) continue;
+      const relevant = cap.scope === '*' ? windows
+        : windows.filter(({ appliesTo }) => appliesTo && matchesUsageScope(appliesTo, cap.scope));
+      if (relevant.length && relevant.every(({ remainingPercent }) =>
+        Number.isFinite(remainingPercent) && (remainingPercent ?? 0) > 0)) {
         delete caps[key];
         lifted.push(cap.scope);
       }
