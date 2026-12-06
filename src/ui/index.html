@@ -9753,7 +9753,7 @@ const toolAdds = (() => {
       ex.filteredReply = filterChatReply(ex.reply, returned);
       updateChatSendState();
       if (returned.length) {
-        expand(stateFor(returned[0]), true, shouldFocus);
+        expand(stateFor(returned[0]), false, shouldFocus);
         const summaryParts = returned.map(add => `${stateFor(add).name}, ${cardStatusLabel(add, states.get(add.id))}`);
         announce(`${countText(returned.length, 'card')}: ${summaryParts.join('. ')}. 0 of ${returned.length} added.`);
       } else {
@@ -10452,7 +10452,7 @@ const toolAdds = (() => {
     if (nextItem) {
       const nextAdd = adds.find(a => a.id === nextItem.id);
       const nextState = stateFor(nextAdd);
-      expand(nextState, true, true);
+      expand(nextState, false, true);
       const addedCount = owner.items.filter(row => row.status === 'added').length;
       if (verb === 'added') {
         announce(`${label} added. ${addedCount} of ${owner.items.length} added. ${nextState.name} is open.`);

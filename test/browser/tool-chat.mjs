@@ -201,6 +201,8 @@ test('Add tools by chat in the settings browser', async t => {
 
     const chx1 = page.locator('#tool-chat-1');
     await chx1.locator('.chx-cards .tc.open').waitFor();
+    assert.equal(await focused(chx1.locator('.chx-cards .tc.open h3')), true);
+    assert.equal(await focused(role(chx1.locator('.chx-cards .tc.open'), 'Add')), false);
     await displayed(chx1, "Marketing doesn't exist yet. Add will create it.");
     // Build Note 1: status lines for the returned cards must not repeat in the reply.
     const replyText = await chx1.locator('.chx-reply').textContent();
@@ -244,9 +246,11 @@ test('Add tools by chat in the settings browser', async t => {
     // Click second jack to jump to PostHog, then back to first jack.
     await chx1.locator('.jt button.jb', { hasText: 'posthog' }).click();
     assert.equal(await chx1.locator('.chx-cards .tc.open h3').textContent(), 'posthog');
+    assert.equal(await focused(chx1.locator('.chx-cards .tc.open h3')), true);
     assert.equal(await chx1.locator('.jt button.jb[aria-current=true] .jn').textContent(), 'posthog');
     await chx1.locator('.jt button.jb', { hasText: 'openseo' }).click();
     assert.equal(await chx1.locator('.chx-cards .tc.open h3').textContent(), 'openseo');
+    assert.equal(await focused(chx1.locator('.chx-cards .tc.open h3')), true);
 
     // Mode switch to Paste while exchange is live keeps request log visible (Frame F9) and preserves drafts.
     await box.fill('draft chat text');
@@ -262,18 +266,24 @@ test('Add tools by chat in the settings browser', async t => {
     await page.locator('#add-tool-mode-chat').evaluate(n => n.closest('label').click());
     await box.fill('');
 
-    // Add openseo -> auto-opens posthog -> Add posthog -> auto-opens linear -> Dismiss linear -> folds!
+    // Add openseo -> auto-opens posthog (h3 focused) -> jump to linear -> Dismiss linear -> auto-opens posthog (h3 focused) -> Add posthog -> folds!
     await role(chx1.locator('.chx-cards .tc.open'), 'Add').click();
     await chx1.locator('.chx-cards .tc.open h3', { hasText: 'posthog' }).waitFor();
+    assert.equal(await focused(chx1.locator('.chx-cards .tc.open h3')), true);
+    assert.equal(await focused(role(chx1.locator('.chx-cards .tc.open'), 'Add')), false);
     assert.equal(await chx1.locator('.jt-n').textContent(), '1 of 3 added');
     assert.equal(await chx1.locator('.jt li.done .jb').evaluate(n => n.tagName), 'SPAN');
     await displayed(chx1.locator('.chx-cards .tc.open'), 'fixture-market');
-    await role(chx1.locator('.chx-cards .tc.open'), 'Add').click();
+    await chx1.locator('.jt button.jb', { hasText: 'linear' }).click();
     await chx1.locator('.chx-cards .tc.open h3', { hasText: 'linear' }).waitFor();
-    assert.equal(await chx1.locator('.jt-n').textContent(), '2 of 3 added');
     await displayed(chx1.locator('.chx-cards .tc.open'), 'Sign in (OAuth)');
     await displayed(chx1.locator('.chx-cards .tc.open'), 'Claude Code (claude-a)');
     await role(chx1.locator('.chx-cards .tc.open'), 'Dismiss').click();
+    await chx1.locator('.chx-cards .tc.open h3', { hasText: 'posthog' }).waitFor();
+    assert.equal(await chx1.locator('.jt-n').textContent(), '1 of 3 added · 1 dismissed');
+    assert.equal(await focused(chx1.locator('.chx-cards .tc.open h3')), true);
+    assert.equal(await focused(role(chx1.locator('.chx-cards .tc.open'), 'Add')), false);
+    await role(chx1.locator('.chx-cards .tc.open'), 'Add').click();
 
     await page.locator('#tool-chat-1.chx.folded').waitFor();
     assert.equal(await focused(box), true);
@@ -298,6 +308,7 @@ test('Add tools by chat in the settings browser', async t => {
     await box.press('Enter');
     const chx2 = page.locator('#tool-chat-2');
     await chx2.locator('.chx-cards .tc.open').waitFor();
+    assert.equal(await focused(chx2.locator('.chx-cards .tc.open h3')), true);
     await displayed(chx2, 'Pick one');
     await chx2.locator('.tc-choice', { hasText: 'beta-choices' }).click();
     await role(chx2.locator('.chx-cards .tc.open'), 'Check').waitFor();
