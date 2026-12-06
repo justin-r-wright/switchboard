@@ -113,7 +113,14 @@ export type Job = {
 };
 
 export type Preflight = (
-  | { ok: true; model?: string; windows?: Window[]; binding?: import('./adapters/claude.js').ClaudeBinding }
+  | {
+    ok: true;
+    model?: string;
+    windows?: Window[];
+    /** The full meter if windows were filtered to the route's model. */
+    accountWindows?: Window[];
+    binding?: import('./adapters/claude.js').ClaudeBinding;
+  }
   | ({ ok: false; kind: Failure['outcome']; subscription?: boolean; windows?: Window[] } & Omit<Failure, 'outcome'>)
 ) & { claudeAccountEmail?: string };
 

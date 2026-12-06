@@ -192,6 +192,9 @@ if (provider === 'claude') {
   } : mode === 'usage-soon' || mode === 'usage-soon-out' ? {
     five_hour: { utilization: 10, resets_at: resetsIn(1) },
     seven_day: { utilization: mode === 'usage-soon-out' ? 100 : 40, resets_at: resetsIn(24) },
+  } : mode === 'usage-haiku' ? {
+    five_hour: { utilization: 10, resets_at: resetsIn(1) },
+    model_scoped: [{ display_name: 'Haiku', utilization: 25 }],
   } : undefined;
   const probe = args.includes('--no-session-persistence');
   const settingsPath = switchArgs('--settings');
@@ -667,6 +670,11 @@ if (provider === 'claude') {
         respond(request, { account: signedOut ? null : { type: mode === 'api-key' ? 'apiKey' : 'chatgpt' } });
         break;
       case 'account/rateLimits/read':
+        if (mode === 'codex-cap-recheck') {
+          appendFileSync('codex-usage-reads', 'read\n');
+          respond(request, JSON.parse(readFileSync(join(account, 'config.json'), 'utf8')));
+          break;
+        }
         respond(request, {
           ordinaryUsageAllowed: true,
           rateLimits: {

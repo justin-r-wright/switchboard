@@ -11,8 +11,9 @@ import { staleHostWarnings } from './host-builds.js';
 import { hostToolHealth } from './host-tools.js';
 import { canonicalUrl, readMcpAuthIndex } from './mcp-auth.js';
 import { blockedReason, recordProviderBlock, routeRestriction } from './router.js';
-import { activeCaps, liftPoolCaps, readRuns, type Cap } from './state.js';
+import { activeCaps, liftRecoveredCaps, readRuns, type Cap } from './state.js';
 import type { Class, Account, Failure, Group, Preflight, Provider, Route, UsageFailure, Window } from './types.js';
+import { matchesUsageScope } from './usage.js';
 
 export { loadConfig, validateConfig, saveConfig } from './config.js';
 export { readRuns } from './state.js';
@@ -92,8 +93,9 @@ export async function doctor({ accountId, probeOptIn = false, includeClaudeEmail
   for (const configured of config.accounts) {
     if (accountId !== undefined && configured.id !== accountId) continue;
     const account = absoluteAccount(configured);
+    const checkedAt = Date.now();
     const { blocked, result, status } = await check(account, undefined, { probeOptIn });
-    if (result?.ok) await liftPoolCaps(account.id, result.windows);
+    if (result?.ok) await liftRecoveredCaps(account.id, checkedAt, result.accountWindows ?? result.windows);
     if (result && !result.ok) await recordProviderBlock(config, account, result);
     const caps = activeCaps().filter(cap => cap.account === account.id);
     accounts.push({
@@ -177,9 +179,7 @@ export type RouteStatus = {
 function applies(window: Window, account: Account, route: Route): boolean {
   const scope = window.appliesTo;
   if (!scope) return true;
-  if ('pool' in scope) return capScope(account, route) === scope.pool;
-  if ('family' in scope) return route.model.toLowerCase().includes(scope.family);
-  return route.model === scope.model || route.model === scope.alternate;
+  return matchesUsageScope(scope, 'pool' in scope ? capScope(account, route) : route.model);
 }
 
 export function routeStatus(

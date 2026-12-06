@@ -8,6 +8,7 @@ import {
   closeSync, constants, fchmodSync, fstatSync, linkSync, lstatSync, openSync, readdirSync, readSync, rmSync, writeFileSync,
 } from 'node:fs';
 import type { Account, Attempt, ClaudeRefusalKind, ClaudeSettingsRefusal, Failure, Job, Origin, Provider, Route, Session, Window } from './types.js';
+import { matchesUsageScope, usageCacheMs } from './usage.js';
 
 export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiKeySource' | 'hostTools'> &
   Pick<Failure, 'claudeRefusalKind' | 'claudeSettingsRefusal' | 'claudeUsageDiagnostic'> &
@@ -45,6 +46,7 @@ export type RunLog = {
 };
 
 export type Cap = { account: string; scope: string; until: string | null; reason: string; resetAt?: string };
+type StoredCap = Cap & { recordedAt?: number; recheckedAt?: number };
 const unknownResetMs = 15 * 60 * 1000;
 
 export function statePath(name: string): string {
@@ -334,8 +336,9 @@ export async function recordClaudePreflight(account: Account,
 }
 
 export function activeCaps({ readOnly = false } = {}): Cap[] {
-  return Object.values(readObject<Cap>(statePath('caps.json'), { readOnly }))
-    .filter(cap => cap.until === null || Date.parse(cap.until) > Date.now());
+  return Object.values(readObject<StoredCap>(statePath('caps.json'), { readOnly }))
+    .filter(cap => cap.until === null || Date.parse(cap.until) > Date.now())
+    .map(({ recordedAt, recheckedAt, ...cap }) => cap);
 }
 
 export async function recordCap(account: string, scope: string, reason: string, resetAt?: string): Promise<void> {
@@ -344,26 +347,45 @@ export async function recordCap(account: string, scope: string, reason: string, 
     : resetAt && Number.isFinite(Date.parse(resetAt)) ? resetAt
     : new Date(Date.now() + unknownResetMs).toISOString();
   await withLock(path, () => {
-    const caps = readObject<Cap>(path);
+    const caps = readObject<StoredCap>(path);
     const key = `${account}:${scope}`;
     const previous = caps[key];
     if (!previous || until === null || (previous.until && Date.parse(until) >= Date.parse(previous.until))) {
       caps[key] = { account, scope, until, reason, resetAt };
     }
+    caps[key].recordedAt = Date.now();
+    delete caps[key].recheckedAt;
     atomicJson(path, caps);
   });
 }
 
-/** Lifts this account's pool caps where every live window for that pool has quota left. Returns the lifted scopes. */
-export async function liftPoolCaps(account: string, windows: Window[] = []): Promise<string[]> {
+/** Reserve one recheck per usage-cache interval across independent runs. */
+export async function startCapRecheck({ account, scope }: Cap): Promise<number | undefined> {
   const path = statePath('caps.json');
   return withLock(path, () => {
-    const caps = readObject<Cap>(path);
+    const caps = readObject<StoredCap>(path);
+    const cap = caps[`${account}:${scope}`];
+    const now = Date.now();
+    if (!cap?.until || Date.parse(cap.until) <= now || now - (cap.recheckedAt ?? 0) < usageCacheMs) return;
+    cap.recheckedAt = now;
+    atomicJson(path, caps);
+    return now;
+  });
+}
+
+/** Returns the scopes for which every reported window has quota. */
+export async function liftRecoveredCaps(account: string, checkedAt: number, windows: Window[] = []): Promise<string[]> {
+  if (!windows.length) return [];
+  const path = statePath('caps.json');
+  return withLock(path, () => {
+    const caps = readObject<StoredCap>(path);
     const lifted: string[] = [];
     for (const [key, cap] of Object.entries(caps)) {
-      if (cap.account !== account) continue;
-      const pool = windows.filter(({ appliesTo }) => appliesTo && 'pool' in appliesTo && appliesTo.pool === cap.scope);
-      if (pool.length && pool.every(window => (window.remainingPercent ?? 0) > 0)) {
+      if (cap.account !== account || cap.scope === 'blocked' || (cap.recordedAt ?? 0) > checkedAt) continue;
+      const relevant = cap.scope === '*' ? windows
+        : windows.filter(({ appliesTo }) => appliesTo && matchesUsageScope(appliesTo, cap.scope));
+      if (relevant.length && relevant.every(({ remainingPercent }) =>
+        Number.isFinite(remainingPercent) && (remainingPercent ?? 0) > 0)) {
         delete caps[key];
         lifted.push(cap.scope);
       }

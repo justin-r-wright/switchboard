@@ -225,11 +225,8 @@ function snapshots(response: Fields): [string, Fields][] {
   return limits;
 }
 
-export function codexAllowance(response: Fields, model: string) {
-  const limits = snapshots(response);
-  const relevant = limits.filter(([key, limit]) =>
-    key === 'codex' || limit.normalModelSlug === model || key === model || !model);
-  const windows: Window[] = relevant.flatMap(([id, limit]) => ['primary', 'secondary'].flatMap(name => {
+function codexWindows(limits: [string, Fields][]): Window[] {
+  return limits.flatMap(([id, limit]) => ['primary', 'secondary'].flatMap(name => {
     const window = object(limit[name]);
     return typeof window.usedPercent === 'number'
       ? [{
@@ -238,6 +235,13 @@ export function codexAllowance(response: Fields, model: string) {
       }]
       : [];
   }));
+}
+
+export function codexAllowance(response: Fields, model: string) {
+  const limits = snapshots(response);
+  const relevant = limits.filter(([key, limit]) =>
+    key === 'codex' || limit.normalModelSlug === model || key === model || !model);
+  const windows = codexWindows(relevant);
   let failure: Failure | undefined;
   if (!limits.length) {
     failure = outage('Codex usage limits could not be confirmed');
@@ -254,7 +258,7 @@ export function codexAllowance(response: Fields, model: string) {
   } else if (response.ordinaryUsageAllowed !== true || text(response.rateLimitGate) === 'blocked') {
     failure = outage('Codex usage limits could not be confirmed');
   }
-  return { windows, failure };
+  return { windows, failure, accountWindows: relevant.length < limits.length ? codexWindows(limits) : undefined };
 }
 
 type CodexModel = Model & { defaultEffort?: string };
@@ -532,10 +536,10 @@ export const codex: Adapter = {
       return await withServer(account, job, true, async server => {
         const authIssue = await subscriptionIssue(server);
         if (authIssue) return { ok: false, kind: 'other', reason: authIssue, subscription: false };
-        const { windows, failure } = codexAllowance(await readLimits(server), route.model);
+        const { windows, failure, accountWindows } = codexAllowance(await readLimits(server), route.model);
         if (failure) return { ...failure, ok: false, kind: failure.outcome, windows, subscription: true };
         if (route.model) validateModel(await modelList(server), route);
-        return { ok: true, windows };
+        return { ok: true, windows, accountWindows };
       });
     } catch (error) {
       return preflightError(error);

@@ -21,13 +21,13 @@ import { toolChat } from '../tool-chat.js';
 import { readClaudePreflights, withConfigWrite } from '../state.js';
 import { hasProviderLog, readProviderLog, readTimeline, runIdPattern } from '../timeline.js';
 import type { UsageFailure } from '../types.js';
+import { usageCacheMs } from '../usage.js';
 import { defaultUiPort, loopback, newSecret, uiAccess, uiSecret } from './access.js';
 import { uiMcpAuth, type McpAuthOptions } from './mcp-auth.js';
 import { copySignIn, reuseOffer, signInInstructions } from './sign-in.js';
 
 export { defaultUiPort };
 const empty: Config = { version: 1, accounts: [], classes: [] };
-const usageCacheMs = 60_000;
 // Bound draft uploads and concurrent CLI calls independently.
 const maxBody = 1024 * 1024;
 const maxDrain = maxBody * 2;

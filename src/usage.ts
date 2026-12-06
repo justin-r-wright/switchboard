@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto';
-import type { TokenCounts } from './types.js';
+import type { TokenCounts, Window } from './types.js';
+
+export const usageCacheMs = 60_000;
+
+export function matchesUsageScope(scope: NonNullable<Window['appliesTo']>, modelOrPool: string): boolean {
+  if ('pool' in scope) return scope.pool === modelOrPool;
+  if ('family' in scope) return modelOrPool.toLowerCase().includes(scope.family);
+  return scope.model === modelOrPool || scope.alternate === modelOrPool;
+}
 
 export function sessionHash(id: string): string {
   return createHash('sha256').update(id).digest('hex');
