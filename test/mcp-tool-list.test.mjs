@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { listAllTools, maxListPages, maxListTools } from '../dist/mcp-tool-list.js';
+import { listAllTools, maxListPages, maxListTools, toolListRequestId } from '../dist/mcp-tool-list.js';
 
 const tool = (name, extra = {}) => ({ name, inputSchema: { type: 'object', properties: {} }, annotations: undefined, ...extra });
 
@@ -319,18 +319,27 @@ test('tool listing follows the listing table', async t => {
   for (const tc of cases) {
     await t.test(tc.name, async () => {
       const cursors = [];
+      const pageNumbers = [];
       let calls = 0;
-      const result = await listAllTools(async cursor => {
+      const result = await listAllTools(async (cursor, pageNumber) => {
         cursors.push(cursor);
+        pageNumbers.push(pageNumber);
         const idx = calls++;
         return tc.pages[idx](cursor);
       });
       assert.equal(calls, tc.expectedCalls);
+      assert.deepEqual(pageNumbers, Array.from({ length: tc.expectedCalls }, (_, i) => i + 1));
       if (tc.expectedCursors) assert.deepEqual(cursors, tc.expectedCursors);
       if (tc.expected) assert.deepEqual(result, tc.expected);
       if (tc.check) tc.check(result);
     });
   }
+
+  await t.test('L1: toolListRequestId formats 1-based page numbers', () => {
+    assert.equal(toolListRequestId(1), 'switchboard-list-1');
+    assert.equal(toolListRequestId(2), 'switchboard-list-2');
+    assert.equal(toolListRequestId(maxListPages), 'switchboard-list-10');
+  });
 
   await t.test('L2: rejected page call propagates error after 1 call', async () => {
     let calls = 0;

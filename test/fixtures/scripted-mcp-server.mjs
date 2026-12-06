@@ -56,7 +56,7 @@ export function scriptedServer(scenario) {
       const cursor = body.params?.cursor;
       const index = pageFor(cursor);
       const own = typeof body.id === 'string' && body.id.startsWith('switchboard-list-');
-      log.push({ kind: 'list', index, own, first: cursor === undefined, idType: typeof body.id });
+      log.push({ kind: 'list', index, own, first: cursor === undefined, idType: typeof body.id, id: body.id, body });
       if (scenario.listIds && typeof body.id !== scenario.listIds) return J({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'invalid request id' } });
       if (index < 0) return J({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'invalid cursor' } });
       const page = scenario.pages[index];

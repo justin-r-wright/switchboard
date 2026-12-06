@@ -1425,6 +1425,7 @@ test('discovery and the run proxy agree on every listing', async t => {
       alpha: alpha && { ref: alpha.ref, tools: alpha.tools, status: alpha.status },
       lists: current.log.filter(entry => entry.kind === 'list').length,
       listIds: [...new Set(current.log.filter(entry => entry.kind === 'list').map(entry => entry.idType))].join(','),
+      listRequests: current.log.filter(entry => entry.kind === 'list').map(entry => entry.body),
       calls: current.log.filter(entry => entry.kind === 'call').map(entry => entry.name),
       authRow: authEntry(SCRIPTED_RESOURCE)?.status,
     };
@@ -1471,6 +1472,7 @@ test('discovery and the run proxy agree on every listing', async t => {
         seen.add(next);
         cursor = next;
       }
+      const ownListRequests = server.log.filter(entry => entry.kind === 'list' && entry.own).map(entry => entry.body);
       const call = await request('tools/call', { name: 'alpha_one', arguments: {} });
       const gatewayCall = await request('tools/call', { name: 'gw_call_read', arguments: {} });
       return {
@@ -1484,6 +1486,7 @@ test('discovery and the run proxy agree on every listing', async t => {
           .reduce((most, run) => Math.max(most, run), 0),
         upstreamCalls: server.log.filter(entry => entry.kind === 'call').map(entry => entry.name),
         ownListIds: [...new Set(server.log.filter(entry => entry.kind === 'list' && entry.own).map(entry => entry.idType))].join(','),
+        ownListRequests,
         privateReplies: received.filter(message => typeof message.id === 'string').length,
       };
     } finally {
@@ -1520,6 +1523,12 @@ test('discovery and the run proxy agree on every listing', async t => {
     assert.ok(d.calls.every(name => name === 'gw_list_apps') && d.calls.length <= 1, `${label}: unexpected tools/call`);
     if (d.lists > 0) assert.equal(d.listIds, 'string', `${label}: discovery sent non-string list id`);
     if (p.ownListIds) assert.equal(p.ownListIds, 'string', `${label}: proxy sent non-string list id`);
+    assert.deepEqual(d.listRequests, p.ownListRequests, `${label}: discovery and run proxy sent different tools/list requests`);
+    for (const req of d.listRequests) {
+      assert.equal(req.jsonrpc, '2.0', `${label}: unexpected jsonrpc`);
+      assert.equal(req.method, 'tools/list', `${label}: unexpected method`);
+      assert.match(String(req.id), /^switchboard-list-(?:[1-9]|10)$/, `${label}: unexpected list id ${req.id}`);
+    }
     assert.equal(d.authRow, 'open', `${label}: auth row mutated`);
 
     // L10 & L11 outcomes.
@@ -1648,4 +1657,53 @@ test('gateway discovery gives up after its time budget', async t => {
     assert.equal(again.state, 'ok', hc.name);
     assert.equal(current.log.filter(entry => entry.kind === 'list').length, 1, hc.name);
   }
+});
+
+test('discovery and the run proxy send identical L1 switchboard-list-<n> request IDs across listings', async t => {
+  const { store } = isolatedState(t);
+  const gw = await startGatewayMcpFixture({ pageSize: 4 });
+  t.after(gw.close);
+
+  const ui = await startSettings(t, store);
+  await recordMcpServers([{ type: 'http', name: 'gw', url: gw.resource, headers: {} }], 'switchboard');
+  await updateAuthEntry(gw.resource, row => { row.status = 'open'; });
+  await ui.save({
+    version: 1,
+    accounts: [{ id: 'fixture', home: 'ok', provider: 'claude' }],
+    toolServers: [{ name: 'gw', type: 'http', url: gw.resource }],
+    classes: [{ name: 'coding', routes: [{ account: 'fixture', model: 'haiku', effort: null }] }],
+  });
+
+  const res = await ui.api('gateway-apps?refresh=1');
+  assert.equal(res.status, 200);
+  const expectedRequests = [
+    { jsonrpc: '2.0', id: 'switchboard-list-1', method: 'tools/list', params: {} },
+    { jsonrpc: '2.0', id: 'switchboard-list-2', method: 'tools/list', params: { cursor: '4' } },
+  ];
+  const discoveryRequests = gw.requests.filter(r => r.body?.method === 'tools/list').map(r => r.body);
+  assert.deepEqual(discoveryRequests, expectedRequests);
+
+  const proxy = launchProxy(t, gw.resource, store, { apps: ['alpha'] });
+  await proxy.send('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+  proxy.notify('notifications/initialized');
+
+  const beforeFirst = gw.requests.length;
+  const firstList = await proxy.send('tools/list', {});
+  assert.deepEqual(firstList.result.tools.map(tool => tool.name), ['alpha_one']);
+  const firstOwnRequests = gw.requests
+    .slice(beforeFirst)
+    .filter(r => r.body?.method === 'tools/list' && typeof r.body?.id === 'string')
+    .map(r => r.body);
+  assert.deepEqual(firstOwnRequests, expectedRequests);
+  assert.deepEqual(firstOwnRequests, discoveryRequests);
+
+  const beforeSecond = gw.requests.length;
+  const secondList = await proxy.send('tools/list', {});
+  assert.deepEqual(secondList.result.tools.map(tool => tool.name), ['alpha_one']);
+  const secondOwnRequests = gw.requests
+    .slice(beforeSecond)
+    .filter(r => r.body?.method === 'tools/list' && typeof r.body?.id === 'string')
+    .map(r => r.body);
+  assert.deepEqual(secondOwnRequests, expectedRequests);
+  assert.equal(proxy.received.some(message => typeof message.id === 'string'), false);
 });

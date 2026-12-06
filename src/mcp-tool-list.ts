@@ -4,6 +4,8 @@ export const maxListPages = 10;
 export const maxListTools = 1000;
 const maxCursorLength = 4096;
 
+export const toolListRequestId = (pageNumber: number) => `switchboard-list-${pageNumber}`;
+
 export type ListedTool = {
   name: string;
   inputSchema?: Record<string, unknown>;
@@ -22,13 +24,13 @@ export type ToolListing =
 // A reply counts as a page only in the shape checked below. Anything else fails the whole listing:
 // nothing is cut short and nothing is guessed. `tools` holds every counted entry, repeated names included.
 export async function listAllTools(
-  page: (cursor: string | undefined) => Promise<Record<string, unknown> | undefined>,
+  page: (cursor: string | undefined, pageNumber: number) => Promise<Record<string, unknown> | undefined>,
 ): Promise<ToolListing> {
   const tools: ListedTool[] = [];
   const sent = new Set<string>();
   let cursor: string | undefined;
   for (let request = 0; request < maxListPages; request++) {
-    const reply = await page(cursor);
+    const reply = await page(cursor, request + 1);
     if (!reply) return { ok: false, reason: 'request', message: 'no reply' };
     if (record(reply.error)) {
       return { ok: false, reason: 'request', message: typeof reply.error.message === 'string' ? reply.error.message : 'request failed' };

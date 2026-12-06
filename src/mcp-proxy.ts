@@ -10,7 +10,7 @@ import {
 import { keyHeader, keyStore, loadKeyCredential, rejectKey } from './mcp-keys.js';
 import { bearerChallenge, boundedJson, record, unsafeNetworkEnv } from './mcp-network.js';
 import { nearingExpiry, refreshTokens, rejectAccess } from './mcp-oauth.js';
-import { listAllTools } from './mcp-tool-list.js';
+import { listAllTools, toolListRequestId } from './mcp-tool-list.js';
 import { displayText } from './redact.js';
 import { keychainStore, SecretStoreError, type SecretStore } from './secret-store.js';
 
@@ -124,7 +124,6 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, apps
   type FilterCatalog = { names: Set<string>; gatewayPrefixes: string[] };
   let filterCatalog: FilterCatalog | undefined;
   let listingFilter: Promise<void> | undefined;
-  let listSerial = 0;
   const computeGatewayPrefixes = (names: ReadonlySet<string>): string[] => {
     const prefixes: string[] = [];
     for (const toolName of names) {
@@ -324,8 +323,8 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, apps
   async function refreshFilterCatalog() {
     const listError = new ProxyError(-32000, "couldn't list tools for this class's app filter", 'app_filter_list_failed');
     try {
-      const listing = await listAllTools(async cursor => {
-        const id = `switchboard-list-${++listSerial}`;
+      const listing = await listAllTools(async (cursor, n) => {
+        const id = toolListRequestId(n);
         const request: Message = { jsonrpc: '2.0', id, method: 'tools/list', params: cursor ? { cursor } : {} };
         let responseMsg: Message | undefined;
         await relayWithRecovery(request, async reply => {

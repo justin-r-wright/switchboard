@@ -7,7 +7,7 @@ import { keyStore } from './mcp-keys.js';
 import { guardedFetch, McpNetworkError, record } from './mcp-network.js';
 import { initializeMessage } from './mcp-oauth.js';
 import { runProxy } from './mcp-proxy.js';
-import { listAllTools, type ListedTool } from './mcp-tool-list.js';
+import { listAllTools, toolListRequestId, type ListedTool } from './mcp-tool-list.js';
 import { displayText, redact } from './redact.js';
 import { keychainStore } from './secret-store.js';
 import type { ToolAddDeps } from './tool-adds.js';
@@ -248,10 +248,10 @@ async function discoverGateway(
     if (!init.result) return { state: 'error', listedAt, error: displayText(redact(init.error ?? 'failed to initialize'), 200) };
     send({ method: 'notifications/initialized' });
 
-    const listing = await listAllTools(cursor => {
-      // A string id, as in the run proxy's own listing, so the server gets the same request from both.
-      const id = `switchboard-list-${nextId++}`;
-      send({ method: 'tools/list', id, params: cursor ? { cursor } : {} });
+    const listing = await listAllTools((cursor, n) => {
+      // A string id built from the 1-based page number, so discovery and the run proxy send identical requests.
+      const id = toolListRequestId(n);
+      send({ id, method: 'tools/list', params: cursor ? { cursor } : {} });
       return received(id);
     });
     // A request that failed may work next time: `error`, which isn't cached. Any other failed listing is how
