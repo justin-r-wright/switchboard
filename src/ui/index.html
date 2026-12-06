@@ -1770,6 +1770,132 @@ code.arg{display:inline-block;max-width:100%;overflow-wrap:anywhere;padding:0 5p
 .picker .tc.flat{margin-top:var(--s3)}
 @media (prefers-reduced-motion:reduce){.tn.done::before{animation:none}}
 
+/* ---------- Mode switch: Paste · Chat (reuses .seg.two) ---------- */
+.atv-head{display:grid;gap:var(--s1)}
+.atv-head>.atv-mode{margin-top:var(--s2);justify-self:start}
+.atv-mode label{gap:6px}
+.atv-mode svg{width:14px;height:14px;flex:none;color:var(--muted)}
+.atv-mode .pr{font:600 var(--fs-3)/1 var(--font-mono);color:var(--muted)}
+.atv-mode label:has(input:checked) :is(svg,.pr){color:var(--accent)}
+
+/* ---------- Chat panel (reuses .paste as the container) ---------- */
+.chat-row{display:flex;gap:var(--s2);align-items:flex-end;min-width:0}
+.chat-row>textarea{flex:1;min-width:0;display:block;box-sizing:border-box;min-height:40px;max-height:118px;resize:none;overflow-y:auto;
+  padding:9px var(--s3);border:1px solid var(--control-line);border-radius:var(--r1);background:var(--surface);color:var(--fg);
+  font:400 var(--fs-3)/20px var(--font-sans);field-sizing:content}
+.chat-row>textarea::placeholder{color:var(--muted)}
+.chat-row>textarea:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
+.chat-row>textarea[aria-invalid=true]{border-color:var(--risk)}
+.chat-row>.btn{height:40px;flex:none}
+.chat-count{justify-self:end;margin:0;font-size:var(--fs-1);color:var(--muted);font-variant-numeric:tabular-nums}
+.chat-count.warn{color:var(--warn)}
+.chat-count.over{color:var(--risk)}
+.chat-eg button{all:unset;box-sizing:border-box;cursor:pointer;position:relative;font:400 var(--fs-1)/18px var(--font-sans);color:var(--fg);
+  background:var(--surface-2);padding:0 6px;border-radius:4px;overflow-wrap:anywhere}
+.chat-eg button:hover{background:var(--accent-soft);color:var(--accent)}
+.chat-eg button:focus-visible,.chx-stop .lnk:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.chat-key{margin:0;display:flex;gap:6px;align-items:center;font-size:var(--fs-1);color:var(--muted)}
+.chat-key svg,.chx-req svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.chat-runs{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s1) var(--s4);align-items:center;margin-top:var(--s1);
+  padding-top:var(--s3);border-top:1px solid var(--line);min-width:0}
+.chat-runs>label{display:flex;align-items:center;gap:var(--s2);font-size:var(--fs-1);font-weight:500;color:var(--muted);white-space:nowrap}
+.chat-runs select{width:auto;min-width:120px;font-family:var(--font-mono)}
+.chat-runs p{margin:0;font-size:var(--fs-1);color:var(--muted);text-wrap:pretty}
+
+/* ---------- Request log ---------- */
+.chlog{display:grid;gap:var(--s4);min-width:0}
+.chx{display:grid;gap:var(--s2);min-width:0;animation:mcp-open var(--dur) var(--ease) both}
+.chx+.chx{padding-top:var(--s4);border-top:1px solid var(--line)}
+.chx-req{display:grid;grid-template-columns:16px minmax(0,1fr) auto;column-gap:var(--s2);align-items:start;min-width:0}
+.chx-pr{font:600 var(--fs-4)/22px var(--font-mono);color:var(--accent);text-align:center}
+.chx-req>p{margin:0;font:500 var(--fs-3)/22px var(--font-sans);white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
+.chx-req>time{font-size:var(--fs-1);line-height:22px;color:var(--muted);white-space:nowrap}
+.chx-req.gone>svg{margin-top:4px;color:var(--warn);justify-self:center}
+.chx-req.gone>p{color:var(--muted)}
+.chx-out{display:grid;gap:var(--s2);padding-left:24px;min-width:0}
+.chx-reply{margin:0;font-size:var(--fs-2);color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere}
+.chx-reply.solo{color:var(--fg)}
+.chx-out>.ferr{margin:0;align-items:center;flex-wrap:wrap;gap:var(--s1) var(--s3)}
+.chx-cards{display:grid;gap:var(--s3);min-width:0;margin-top:var(--s1)}
+
+/* Waiting row: the rail wire, live */
+.chx-wait{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3);min-height:32px}
+.chx-wire{position:relative;flex:none;width:56px;height:10px;
+  background:linear-gradient(var(--line),var(--line)) 0 50%/calc(100% - 5px) 3px no-repeat}
+.chx-wire::before{content:"";position:absolute;left:0;top:3.5px;height:3px;width:calc(100% - 5px);
+  background:linear-gradient(90deg,transparent,var(--accent),transparent) -70% 0/40% 100% no-repeat;animation:scan 1.4s linear infinite}
+.chx-wire::after{content:"";position:absolute;right:0;top:0;width:10px;height:10px;box-sizing:border-box;border-radius:50%;
+  border:2px solid var(--accent);background:var(--surface);box-shadow:0 0 0 4px var(--accent-soft);animation:mcp-pulse 1.2s var(--ease) infinite}
+.chx-wire.end{background:linear-gradient(var(--line),var(--line)) 0 50%/calc(100% - 7px) 3px no-repeat}
+.chx-wire.end::before{display:none}
+.chx-wire.end::after{content:"×";right:-2px;top:-2px;width:14px;height:14px;border:0;box-shadow:none;animation:none;display:grid;place-items:center;
+  font:700 9px/1 var(--font-sans);color:var(--surface);background:var(--muted)}
+.chx-wait .t{font-size:var(--fs-2)}
+.chx-wait .t .num{font-weight:600;color:var(--accent);font-variant-numeric:tabular-nums}
+.chx-wait>.btn{margin-left:auto}
+.chx-stop{margin:0;display:flex;align-items:center;gap:var(--s3);font-size:var(--fs-2);color:var(--muted)}
+.chx-stop>span:last-child{min-width:0}
+.chx-stop .lnk{all:unset;cursor:pointer;color:var(--accent)}
+@media (prefers-reduced-motion:reduce){
+  .chx{animation:none}
+  .chx-wire::before{animation:none;background:linear-gradient(var(--accent),var(--accent)) 0 0/50% 100% no-repeat}
+  .chx-wire::after{animation:none}
+}
+
+/* Jack tally: one named jack per card, joined by the wire */
+.jt{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s4);min-width:0;margin-left:-6px}
+.jt>ol{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;align-items:center;row-gap:var(--s1);min-width:0}
+.jt li{display:flex;align-items:center;min-width:0}
+.jt li+li::before{content:"";flex:none;width:16px;height:3px;margin:0 2px;border-radius:2px;background:var(--control-line)}
+.jt li.done+li.done::before{background:var(--accent)}
+.jt .jb{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;gap:6px;min-width:0;min-height:28px;padding:0 6px;
+  border-radius:var(--r1);cursor:pointer;transition:background var(--dur) var(--ease)}
+.jt span.jb{cursor:default}
+.jt button.jb:hover{background:var(--surface-2)}
+.jt button.jb:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.jt .jk{flex:none;width:12px;height:12px;box-sizing:border-box;border-radius:50%;border:2px solid var(--control-line);background:var(--surface);
+  transition:background var(--dur) var(--ease),border-color var(--dur) var(--ease)}
+.jt .jn{font:500 var(--fs-2)/18px var(--font-mono);color:var(--fg);overflow-wrap:anywhere;min-width:0}
+.jt button.jb:hover .jk{border-color:var(--accent)}
+.jt .cur .jk{border-color:var(--accent);box-shadow:0 0 0 4px var(--accent-soft)}
+.jt .cur .jn{font-weight:600}
+.jt .done .jk{border-color:var(--accent);background:var(--accent)}
+.jt :is(.x,.risk) .jk{width:14px;height:14px;border:0;display:grid;place-items:center;font:700 9px/1 var(--font-sans);color:var(--surface)}
+.jt .x .jk{background:var(--muted)}
+.jt .x .jn{color:var(--muted)}
+.jt .risk .jk{background:var(--risk)}
+.jt .risk.cur .jk{box-shadow:0 0 0 4px var(--accent-soft)}
+.jt-n{font-size:var(--fs-2);color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.jt-n b{color:var(--fg);font-weight:600}
+/* Folded: bare jacks, the name is on hover */
+.chx.folded .jt li+li::before{width:10px}
+.chx.folded .jt{margin-left:0}
+.chx.folded .jt .jb{padding:0;min-height:22px}
+
+/* Folded exchange: every card added or dismissed */
+.chx.folded .chx-req{grid-template-columns:16px minmax(0,1fr) auto}
+.chx.folded .chx-req>p{font-weight:400;color:var(--muted)}
+.chx.folded .chx-pr{color:var(--control-line)}
+.chx.folded .jt{justify-content:flex-end}
+
+@media (max-width:640px){
+  .atv-head>.atv-mode{justify-self:stretch;display:grid;grid-template-columns:1fr 1fr}
+  .atv-mode label{min-height:44px}
+  .chat-row{flex-wrap:wrap}
+  .chat-row>textarea{font-size:16px;line-height:22px;min-height:44px;max-height:132px;padding:10px var(--s3)}
+  .chat-row>.btn{flex:1 1 100%;justify-content:center;height:44px}
+  .chat-eg button::after{content:"";position:absolute;inset:-12px 0}
+  .chat-eg{row-gap:var(--s3)}
+  .chat-runs{grid-template-columns:minmax(0,1fr)}
+  .chat-runs select{height:44px;width:auto;min-width:120px;flex:none}
+  .chat-runs>label{flex-wrap:wrap;row-gap:var(--s1)}
+  .chx-out{padding-left:0}
+  .chx-wait>.btn{height:44px}
+  .jt button.jb{min-height:44px}
+  .chx.folded .chx-req{grid-template-columns:16px minmax(0,1fr)}
+  .chx.folded .jt{grid-column:2;justify-content:flex-start}
+}
+
 </style>
 </head>
 <body>
@@ -2187,15 +2313,16 @@ function expire() {
     button('Copy command', () => void copy('switchboard ui', 'Command copied.')))));
 }
 
-async function api(endpoint, { method = 'GET', data } = {}) {
+async function api(endpoint, { method = 'GET', data, signal } = {}) {
   const proof = localStorage.getItem('switchboard-browser-proof');
   let response;
   try {
     response = await fetch(`/api/${endpoint}`, {
       method, headers: { 'Switchboard-Browser-Proof': proof ?? '', ...(data ? { 'Content-Type': 'application/json' } : {}) },
-      body: data ? JSON.stringify(data) : undefined, cache: 'no-store',
+      body: data ? JSON.stringify(data) : undefined, cache: 'no-store', signal,
     });
-  } catch {
+  } catch (error) {
+    if (signal?.aborted || error?.name === 'AbortError') throw error;
     showConnection(true);
     throw new Error('Can’t reach Switchboard.');
   }
@@ -9152,16 +9279,25 @@ const toolAdds = (() => {
   const urlText = signIns.urlText;
   const validName = /^[a-z0-9_-]{1,64}$/i;
   const narrowPaste = typeof matchMedia === 'function' && matchMedia('(max-width:360px)');
+  const narrowChat = typeof matchMedia === 'function' && matchMedia('(max-width:640px)');
   const pasteHint = () => narrowPaste.matches ? 'URL or command' : 'https://… or a command';
+  const modeKey = 'switchboard-add-tool-mode';
+  const classKey = 'switchboard-tool-chat-class';
+  const chatExample = 'Add PostHog and Linear to the Marketing set';
+  const readStorage = key => { try { return localStorage?.getItem?.(key) ?? null; } catch { return null; } };
+  const writeStorage = (key, value) => { try { localStorage?.setItem?.(key, value); } catch {} };
   const code = text => el('code', {}, text);
-  const post = (endpoint, data = {}) => api(endpoint, { method: 'POST', data });
+  const post = (endpoint, data = {}, signal) => api(endpoint, { method: 'POST', data, signal });
   const action = (id, step, data) => post(`tool-adds/${id}/${step}`, data);
   const terminal = add => add.status === 'added' || add.status === 'dismissed';
+  const itemDone = item => item.status === 'added' || item.status === 'dismissed' || item.status === 'gone';
   const nameOf = add => add.candidate?.name ?? add.input.name ?? 'Tool';
   const origin = add => ({ cli: 'Prepared by an agent (CLI)', mcp: 'Prepared by an agent (MCP)', chat: 'Prepared in chat' })[add.origin] ?? 'Pasted';
   const timeOrder = (a, b) => b.createdAt.localeCompare(a.createdAt);
   const countText = (n, text, plural = text + 's') => `${n} ${n === 1 ? text : plural}`;
   let adds, cleanupFailed = 0, networkOverride, loadError, listRequest, generation = 0, timer, expandedId;
+  const exchanges = [];
+  let chatSeq = 0, activeChat = null, chatDraft = '';
 
   function message(error, fallback = "Couldn't update this tool. Try again.") {
     switch (error.error) {
@@ -9294,6 +9430,349 @@ const toolAdds = (() => {
     });
   }
 
+  function svgNode(viewBox, shapes, extra = {}) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', viewBox);
+    svg.setAttribute('aria-hidden', 'true');
+    for (const [k, v] of Object.entries(extra)) svg.setAttribute(k, v);
+    for (const [tag, attrs] of shapes) {
+      const shape = document.createElementNS(ns, tag);
+      for (const [k, v] of Object.entries(attrs)) shape.setAttribute(k, String(v));
+      svg.append(shape);
+    }
+    return svg;
+  }
+
+  function clipboardIcon() {
+    return svgNode('0 0 24 24', [
+      ['rect', { x: 8, y: 3, width: 8, height: 4, rx: 1 }],
+      ['path', { d: 'M16 5h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2' }],
+    ], { fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
+  }
+
+  function emptyTallyIcon() {
+    return svgNode('0 0 64 28', [
+      ['path', { d: 'M10 14h44', stroke: 'currentColor', 'stroke-width': 3 }],
+      ['circle', { cx: 10, cy: 14, r: 5, fill: 'var(--surface)', stroke: 'currentColor', 'stroke-width': 2.5 }],
+      ['circle', { cx: 32, cy: 14, r: 5, fill: 'var(--surface)', stroke: 'currentColor', 'stroke-width': 2.5 }],
+      ['circle', { cx: 54, cy: 14, r: 5, fill: 'var(--surface)', stroke: 'currentColor', 'stroke-width': 2.5 }],
+    ], { style: 'width:64px;height:28px' });
+  }
+
+  function formatElapsed(ms) {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+  }
+
+  function cardStatusLabel(add, state) {
+    if (add.status === 'added') return 'Added';
+    if (add.status === 'dismissed' || add.status === 'gone') return 'Dismissed';
+    if (add.status === 'ready' && add.runner && !state?.trusted) return 'Review command';
+    return statuses[add.status]?.[0] ?? add.status;
+  }
+
+  function exchangeOwning(addId) {
+    return exchanges.find(ex => ex.phase === 'done' && ex.items.some(item => item.id === addId));
+  }
+
+  function prefixesForAdd(add) {
+    const raw = [
+      add.candidate?.name,
+      add.input?.kind === 'name' ? add.input.name : undefined,
+      add.input?.kind === 'url' ? add.input.url : undefined,
+      add.input?.name?.slice(0, 64),
+      add.input?.url?.slice(0, 64),
+      add.renamedFrom,
+    ];
+    return [...new Set(raw.filter(v => typeof v === 'string' && v.trim()).map(v => v.trim().toLowerCase()))];
+  }
+
+  function filterChatReply(reply, returned) {
+    if (!reply) return '';
+    if (!returned.length) return reply;
+    const keepPrefixes = returned.filter(add => add.status === 'needs-check').flatMap(prefixesForAdd);
+    const hidePrefixes = returned.filter(add => add.status !== 'needs-check').flatMap(prefixesForAdd);
+    return reply.split('\n').filter(line => {
+      const lower = line.toLowerCase();
+      if (keepPrefixes.some(prefix => lower.startsWith(prefix + ': '))) return true;
+      return !hidePrefixes.some(prefix => lower.startsWith(prefix + ': '));
+    }).join('\n');
+  }
+
+  function classHasClaude(cls) {
+    return (cls.routes ?? []).some(route => {
+      if ('group' in route) return groupByName(route.group)?.accounts.some(id => accountById(id)?.provider === 'claude');
+      return accountById(route.account)?.provider === 'claude';
+    });
+  }
+
+  function syncChatClassSelect(select) {
+    if (!select) return;
+    const classes = draft?.classes ?? [];
+    const claudeClasses = classes.filter(classHasClaude);
+    const otherClasses = classes.filter(cls => !classHasClaude(cls));
+    if (!claudeClasses.length) {
+      select.disabled = true;
+      select.replaceChildren(el('option', { value: '' }, 'No class has a Claude route'));
+      return;
+    }
+    select.disabled = false;
+    const savedChoice = readStorage(classKey);
+    const current = select.value && claudeClasses.some(c => c.name === select.value) ? select.value : undefined;
+    const chosen = current
+      ?? (savedChoice && claudeClasses.some(c => c.name === savedChoice) ? savedChoice : undefined)
+      ?? (claudeClasses.some(c => c.name === 'fast') ? 'fast' : claudeClasses[0].name);
+    select.replaceChildren(
+      ...claudeClasses.map(cls => el('option', { value: cls.name, selected: cls.name === chosen }, cls.name)),
+      ...otherClasses.map(cls => el('option', { value: cls.name, disabled: true }, `${cls.name} · no Claude route`)),
+    );
+    select.value = chosen;
+  }
+
+  function syncExchanges() {
+    for (const ex of exchanges) {
+      if (ex.phase !== 'done' || !ex.items.length) continue;
+      for (const item of ex.items) {
+        const liveAdd = adds?.find(add => add.id === item.id);
+        const state = states.get(item.id);
+        if (liveAdd) {
+          item.status = liveAdd.status;
+          item.name = state?.name ?? nameOf(liveAdd);
+        } else if (adds && !itemDone(item) && !state?.busy) {
+          item.status = 'gone';
+        }
+      }
+      ex.folded = ex.items.every(itemDone);
+    }
+  }
+
+  function renderJackTally(ex, candidates) {
+    const folded = ex.folded;
+    const addedCount = ex.items.filter(item => item.status === 'added').length;
+    const dismissedCount = ex.items.filter(item => item.status === 'dismissed' || item.status === 'gone').length;
+    const items = ex.items.map(item => {
+      const done = itemDone(item);
+      const isAdded = item.status === 'added';
+      const isRisk = item.status === 'not-found' || item.status === 'failed';
+      const liveAdd = candidates.get(item.id) ?? adds?.find(a => a.id === item.id);
+      const state = liveAdd ? stateFor(liveAdd) : states.get(item.id);
+      const isOpen = !done && Boolean(state?.open);
+      const liClass = isAdded ? 'done' : done ? 'x' : [isRisk ? 'risk' : '', isOpen ? 'cur' : ''].filter(Boolean).join(' ');
+      const glyph = isAdded ? '' : (done || isRisk) ? '×' : '';
+      const statusText = liveAdd ? cardStatusLabel(liveAdd, state) : (isAdded ? 'Added' : 'Dismissed');
+      if (folded) {
+        return el('li', { class: liClass },
+          el('span', { class: 'jb', title: `${item.name} · ${statusText}` },
+            el('span', { class: 'jk', 'aria-hidden': 'true' }, glyph),
+            el('span', { class: 'sr-only' }, `${item.name}, ${statusText.toLowerCase()}. `)));
+      }
+      if (done) {
+        return el('li', { class: liClass },
+          el('span', { class: 'jb' },
+            el('span', { class: 'jk', 'aria-hidden': 'true' }, glyph),
+            el('span', { class: 'jn' }, item.name),
+            el('span', { class: 'sr-only' }, `, ${isAdded ? 'added' : 'dismissed'}`)));
+      }
+      return el('li', { class: liClass },
+        button([
+          el('span', { class: 'jk', 'aria-hidden': 'true' }, glyph),
+          el('span', { class: 'jn' }, item.name),
+          el('span', { class: 'sr-only' }, `, ${statusText}. Open card`),
+        ], () => {
+          const targetAdd = candidates.get(item.id) ?? adds?.find(a => a.id === item.id);
+          if (!targetAdd) return;
+          expand(stateFor(targetAdd), false, true);
+        }, { id: `${ex.root.id}-jb-${item.id}`, class: 'jb', 'aria-current': isOpen ? 'true' : undefined }));
+    });
+    const countNode = folded
+      ? el('span', { class: 'jt-n' }, el('b', {}, `${ex.items.length} of ${ex.items.length}`), ' done')
+      : el('span', { class: 'jt-n' }, el('b', {}, `${addedCount} of ${ex.items.length}`), ' added',
+        dismissedCount ? ` · ${dismissedCount} dismissed` : '');
+    const ol = el('ol', {}, items);
+    return folded ? el('div', { class: 'jt' }, ol, countNode)
+      : el('div', { class: 'jt', role: 'group', 'aria-label': 'Cards from this request' }, ol, countNode);
+  }
+
+  function renderExchange(ex, candidates) {
+    const root = ex.root;
+    const isRemoved = ex.phase === 'removed';
+    root.className = 'chx' + (ex.folded ? ' folded' : '');
+    root.setAttribute('aria-label', isRemoved ? 'Message removed' : ex.text);
+    if (ex.folded) {
+      ex.outEl = null;
+      ex.cardsEl = null;
+      const req = el('header', { class: 'chx-req' },
+        el('span', { class: 'chx-pr', 'aria-hidden': 'true' }, '›'),
+        el('p', {}, ex.text),
+        renderJackTally(ex, candidates));
+      root.replaceChildren(req);
+      return root;
+    }
+    if (ex.phase === 'done' && ex.items.length && ex.outEl?.parentNode === root && ex.cardsEl?.parentNode === ex.outEl) {
+      const timeEl = root.querySelector('.chx-req > time');
+      if (timeEl) timeEl.textContent = ageLabel(ex.createdAt);
+      const activeCards = ex.items.filter(item => !itemDone(item))
+        .map(item => candidates.get(item.id)).filter(Boolean).map(add => card(add));
+      ex.outEl.querySelector('.jt')?.replaceWith(renderJackTally(ex, candidates));
+      place(ex.cardsEl, activeCards);
+      ex.cardsEl.hidden = !activeCards.length;
+      return root;
+    }
+    const req = el('header', { class: 'chx-req' + (isRemoved ? ' gone' : '') },
+      isRemoved ? signIns.keyIcon() : el('span', { class: 'chx-pr', 'aria-hidden': 'true' }, '›'),
+      el('p', {}, isRemoved ? 'Message removed' : ex.text),
+      el('time', { datetime: new Date(ex.createdAt).toISOString() }, ageLabel(ex.createdAt)));
+    let outChildren = [];
+    if (ex.phase === 'waiting') {
+      ex.outEl = null;
+      ex.cardsEl = null;
+      outChildren = [el('div', { class: 'chx-wait' },
+        el('span', { class: 'chx-wire', 'aria-hidden': 'true' }),
+        el('span', { class: 't' }, 'Looking up… ', el('span', { class: 'num' }, formatElapsed(Date.now() - ex.startedAt))),
+        button('Cancel', () => cancelChat(ex), { id: `${root.id}-cancel` }))];
+    } else if (ex.phase === 'stopped') {
+      ex.outEl = null;
+      ex.cardsEl = null;
+      outChildren = [el('p', { class: 'chx-stop' },
+        el('span', { class: 'chx-wire end', 'aria-hidden': 'true' }),
+        el('span', {}, 'Stopped. Anything already found is in ',
+          button('Waiting to add', () => {
+            const heading = byId('waiting-tool-heading');
+            const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+            heading?.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+            heading?.focus();
+          }, { class: 'lnk' }), '.'))];
+    } else if (ex.phase === 'removed') {
+      ex.outEl = null;
+      ex.cardsEl = null;
+      outChildren = [ex.reply && el('p', { class: 'chx-reply solo' }, ex.reply)];
+    } else if (ex.phase === 'error') {
+      ex.outEl = null;
+      ex.cardsEl = null;
+      outChildren = [el('p', { class: 'ferr', role: 'alert' }, ex.errorText,
+        button('Try again', () => { if (!activeChat) void sendChat(ex.text, ex.className, ex); }, { id: `${root.id}-retry` }))];
+    } else if (ex.phase === 'done') {
+      if (!ex.items.length) {
+        ex.outEl = null;
+        ex.cardsEl = null;
+        outChildren = [ex.reply && el('p', { class: 'chx-reply solo' }, ex.reply)];
+      } else {
+        const activeCards = ex.items.filter(item => !itemDone(item))
+          .map(item => candidates.get(item.id)).filter(Boolean).map(add => card(add));
+        if (!ex.cardsEl) ex.cardsEl = el('div', { class: 'chx-cards' });
+        place(ex.cardsEl, activeCards);
+        ex.cardsEl.hidden = !activeCards.length;
+        outChildren = [
+          ex.filteredReply && el('p', { class: 'chx-reply' }, ex.filteredReply),
+          renderJackTally(ex, candidates),
+          ex.cardsEl,
+        ];
+      }
+    }
+    const out = el('div', { class: 'chx-out' }, outChildren);
+    ex.outEl = ex.phase === 'done' && ex.items.length ? out : null;
+    root.replaceChildren(req, out);
+    return root;
+  }
+
+  function updateChatSendState() {
+    addToolView?.chat?.update();
+  }
+
+  function cancelChat(ex) {
+    if (!ex || ex.phase !== 'waiting') return;
+    ex.phase = 'stopped';
+    if (activeChat === ex) activeChat = null;
+    const ctrl = ex.controller;
+    ex.controller = null;
+    ctrl?.abort();
+    updateChatSendState();
+    updateList();
+    announce('Stopped.');
+    (byId('tool-chat') ?? byId('tool-paste') ?? byId('add-tool-button'))?.focus();
+    void refresh(true);
+  }
+
+  async function sendChat(text, className, existing) {
+    if (activeChat || expired) return;
+    const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
+    let ex = existing;
+    const wasSendFocused = document.activeElement?.id === 'tool-chat-send';
+    if (!ex) {
+      const idNum = ++chatSeq;
+      ex = {
+        id: idNum, text, className, createdAt: Date.now(), startedAt: Date.now(),
+        phase: 'waiting', controller, reply: '', filteredReply: '', items: [], folded: false, errorText: '',
+        root: el('article', { class: 'chx', id: `tool-chat-${idNum}` }), outEl: null, cardsEl: null,
+      };
+      exchanges.unshift(ex);
+    } else {
+      ex.phase = 'waiting';
+      ex.startedAt = Date.now();
+      ex.controller = controller;
+      ex.errorText = '';
+    }
+    activeChat = ex;
+    updateChatSendState();
+    updateList();
+    if (wasSendFocused) byId(`${ex.root.id}-cancel`)?.focus();
+    announce('Looking up');
+    try {
+      const payload = ex.className ? { message: ex.text, class: ex.className } : { message: ex.text };
+      const result = await post('tool-chat', payload, controller?.signal);
+      if (ex.phase !== 'waiting' || expired) return;
+      activeChat = null;
+      ex.controller = null;
+      if (result.removed) {
+        ex.text = null;
+        ex.phase = 'removed';
+        ex.reply = result.reply ?? '';
+        chatDraft = '';
+        const box = addToolView?.chat?.field;
+        if (box) {
+          box.value = '';
+          addToolView.chat.update();
+        }
+        const cancelHadFocus = document.activeElement?.id === `${ex.root.id}-cancel`;
+        updateChatSendState();
+        updateList();
+        announce('Message removed. Keys go in the key field on a card.');
+        if (cancelHadFocus) byId('tool-chat')?.focus();
+        return;
+      }
+      ex.phase = 'done';
+      ex.reply = result.reply ?? '';
+      const returned = Array.isArray(result.adds) ? result.adds : [];
+      const box = addToolView?.chat?.field;
+      const activeId = document.activeElement?.id;
+      const shouldFocus = (activeId === 'tool-chat' || activeId === 'tool-chat-send' || activeId === `${ex.root.id}-cancel`)
+        && (!box || box.value === '');
+      for (const add of [...returned].reverse()) record(add);
+      ex.items = returned.map(add => ({ id: add.id, name: stateFor(add).name, status: add.status }));
+      ex.filteredReply = filterChatReply(ex.reply, returned);
+      updateChatSendState();
+      if (returned.length) {
+        expand(stateFor(returned[0]), true, shouldFocus);
+        const summaryParts = returned.map(add => `${stateFor(add).name}, ${cardStatusLabel(add, states.get(add.id))}`);
+        announce(`${countText(returned.length, 'card')}: ${summaryParts.join('. ')}. 0 of ${returned.length} added.`);
+      } else {
+        updateList();
+        if (ex.reply) announce(ex.reply);
+        if (activeId === `${ex.root.id}-cancel`) byId('tool-chat')?.focus();
+      }
+    } catch (error) {
+      if (ex.phase !== 'waiting' || controller?.signal?.aborted || error?.name === 'AbortError') return;
+      if (expired) return;
+      activeChat = null;
+      ex.controller = null;
+      ex.phase = 'error';
+      ex.errorText = error?.status ? (error.message || "Couldn't reach Switchboard.") : "Couldn't reach Switchboard.";
+      updateChatSendState();
+      updateList();
+    }
+  }
+
   function updateList() {
     const waiting = (adds ?? []).filter(add => !terminal(add));
     const badge = byId('waiting-tool-count');
@@ -9310,8 +9789,24 @@ const toolAdds = (() => {
       if (state.busy && !terminal(state.add)) candidates.set(state.add.id, state.add);
       if (adds && !next && !state.busy) states.delete(state.add.id);
     }
+    syncExchanges();
+    const ownedIds = new Set();
+    for (const ex of exchanges) {
+      if (ex.phase !== 'done') continue;
+      for (const item of ex.items) {
+        if (!itemDone(item)) ownedIds.add(item.id);
+      }
+    }
+    if (addToolView?.chat?.select) syncChatClassSelect(addToolView.chat.select);
+    const chatEmpty = panel.querySelector('#tool-chat-empty');
+    const chatLog = panel.querySelector('#tool-chat-log');
+    if (chatEmpty) chatEmpty.hidden = !(addToolView?.mode === 'chat' && exchanges.length === 0);
+    if (chatLog) {
+      chatLog.hidden = exchanges.length === 0;
+      place(chatLog, exchanges.map(ex => renderExchange(ex, candidates)));
+    }
     if (list) {
-      const ids = [...candidates.values()].sort((a, b) =>
+      const ids = [...candidates.values()].filter(add => !ownedIds.has(add.id)).sort((a, b) =>
         Number(b.id === expandedId) - Number(a.id === expandedId) || timeOrder(a, b));
       const cards = ids.map(add => card(add));
       if (loadError) cards.unshift(banner("Couldn't load waiting tools.", 'risk', button('Try again', () => void refresh())));
@@ -9319,7 +9814,7 @@ const toolAdds = (() => {
         el('b', {}, 'Nothing waiting to add'), el('p', {}, 'Tools you paste here or an agent prepares show up here.')) :
         el('div', { 'aria-busy': 'true', class: 'atv-list' }, el('div', { class: 'skeleton' }), el('div', { class: 'skeleton' })));
       place(list, cards);
-      byId('waiting-list-count').textContent = waiting.length;
+      byId('waiting-list-count').textContent = ids.length;
       const cleanup = byId('waiting-cleanup');
       cleanup.hidden = !cleanupFailed;
       cleanup.textContent = cleanupFailed ? `Switchboard couldn't remove ${cleanupFailed} saved sign-ins for dismissed tools. It will try again.` : '';
@@ -9336,7 +9831,8 @@ const toolAdds = (() => {
       const add = candidates.get(pickerCard.dataset.addId);
       place(pickerCard, add ? [card(add, true)] : []);
     }
-    if (focused && document.activeElement === document.body && focused.startsWith('tool-add-')) byId(focused)?.focus({ preventScroll: true });
+    if (focused && document.activeElement === document.body &&
+        (focused.startsWith('tool-add-') || focused.startsWith('tool-chat-'))) byId(focused)?.focus({ preventScroll: true });
     updateButtons();
   }
 
@@ -9376,6 +9872,11 @@ const toolAdds = (() => {
     generation++;
     listRequest = undefined;
     for (const state of states.values()) state.signIn = undefined;
+    if (activeChat) {
+      activeChat.controller?.abort();
+      activeChat.controller = null;
+      activeChat = null;
+    }
   }
   function record(add) {
     generation++;
@@ -9449,12 +9950,123 @@ const toolAdds = (() => {
 
   function picker({ form, next }) { return [form, next]; }
 
+  function chatComposer() {
+    const field = el('textarea', {
+      id: 'tool-chat', rows: 1, spellcheck: 'true',
+      placeholder: 'Name the tools and where they go',
+      'aria-describedby': 'tool-chat-key',
+    });
+    field.value = chatDraft;
+    const submit = el('button', { id: 'tool-chat-send', type: 'submit', class: 'btn', 'aria-disabled': 'true' }, 'Send');
+    const count = el('p', { id: 'tool-chat-count', class: 'chat-count', hidden: true });
+    const select = el('select', {
+      id: 'tool-chat-class',
+      'aria-describedby': 'tool-chat-class-help',
+      onchange: () => { if (!select.disabled && select.value) writeStorage(classKey, select.value); },
+    });
+    syncChatClassSelect(select);
+    const hasFieldSizing = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('field-sizing', 'content');
+    function resize() {
+      if (hasFieldSizing) return;
+      field.style.height = 'auto';
+      const maxH = narrowChat?.matches ? 132 : 118;
+      if (field.scrollHeight) field.style.height = Math.min(field.scrollHeight, maxH) + 'px';
+    }
+    function update() {
+      chatDraft = field.value;
+      const len = field.value.length;
+      const trimmed = field.value.trim();
+      const showCount = len > 1800;
+      const over = len > 2000;
+      count.hidden = !showCount;
+      count.textContent = showCount ? `${len.toLocaleString('en-US')} / 2,000` : '';
+      count.className = 'chat-count' + (over ? ' over' : '');
+      if (over) field.setAttribute('aria-invalid', 'true');
+      else field.removeAttribute('aria-invalid');
+      field.setAttribute('aria-describedby', showCount ? 'tool-chat-key tool-chat-count' : 'tool-chat-key');
+      const canSend = Boolean(trimmed) && !over && !activeChat;
+      submit.setAttribute('aria-disabled', String(!canSend));
+      resize();
+    }
+    function send() {
+      const raw = field.value;
+      if (!raw.trim() || raw.length > 2000 || activeChat) return;
+      const chosenClass = !select.disabled && select.value ? select.value : undefined;
+      field.value = '';
+      chatDraft = '';
+      update();
+      void sendChat(raw, chosenClass);
+    }
+    field.addEventListener('input', update);
+    field.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && activeChat) {
+        event.preventDefault();
+        cancelChat(activeChat);
+        return;
+      }
+      if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing) {
+        event.preventDefault();
+        send();
+      }
+    });
+    const form = el('form', { class: 'paste chat', 'aria-label': 'Chat', onsubmit: event => {
+      event.preventDefault();
+      send();
+    } },
+    el('label', { class: 'lbl', for: 'tool-chat' }, 'Ask for tools'),
+    el('div', { class: 'chat-row' }, field, submit),
+    count,
+    el('p', { class: 'paste-eg chat-eg' }, 'For example',
+      button(chatExample, () => {
+        field.value = chatExample;
+        update();
+        field.focus();
+        field.setSelectionRange?.(chatExample.length, chatExample.length);
+      }, { class: '' })),
+    el('p', { class: 'chat-key', id: 'tool-chat-key' }, signIns.keyIcon(), 'Never paste keys here. Cards have a key field.'),
+    el('div', { class: 'chat-runs' },
+      el('label', { for: 'tool-chat-class' }, 'Chat runs on', select),
+      el('p', { id: 'tool-chat-class-help' },
+        "Used only when Switchboard can't read your message directly. Runs on a Claude route in this class, with no tools, on your subscription.")));
+    update();
+    return { form, field, select, update };
+  }
+
   function page() {
+    const mode = addToolView.mode ?? 'paste';
+    const subtitle = el('p', { class: 'muted', id: 'add-tool-subtitle' }, mode === 'chat'
+      ? 'Ask for MCP servers by name. Nothing changes until you press Add on a card.'
+      : 'Paste an MCP server address or a command. Nothing changes until you press Add.');
+    const composerHost = el('div', { id: 'add-tool-composer' },
+      mode === 'chat' ? addToolView.chat.form : addToolView.paste.form);
+    const setMode = next => {
+      if (addToolView.mode === next) return;
+      addToolView.mode = next;
+      writeStorage(modeKey, next);
+      subtitle.textContent = next === 'chat'
+        ? 'Ask for MCP servers by name. Nothing changes until you press Add on a card.'
+        : 'Paste an MCP server address or a command. Nothing changes until you press Add.';
+      composerHost.replaceChildren(next === 'chat' ? addToolView.chat.form : addToolView.paste.form);
+      updateList();
+      if (next === 'chat') addToolView.chat.update();
+    };
+    const modeSwitch = el('div', { class: 'seg two atv-mode', role: 'radiogroup', 'aria-label': 'Add by' },
+      el('label', {},
+        el('input', { id: 'add-tool-mode-paste', type: 'radio', name: 'add-tool-mode', value: 'paste',
+          checked: mode === 'paste', onchange: () => setMode('paste') }),
+        clipboardIcon(), 'Paste'),
+      el('label', {},
+        el('input', { id: 'add-tool-mode-chat', type: 'radio', name: 'add-tool-mode', value: 'chat',
+          checked: mode === 'chat', onchange: () => setMode('chat') }),
+        el('span', { class: 'pr', 'aria-hidden': 'true' }, '›'), 'Chat'));
     return el('div', { class: 'atv' },
       el('div', { class: 'atv-head' }, el('h1', { id: 'add-tool-heading', tabindex: -1 }, 'Add a tool'),
-        el('p', { class: 'muted' }, 'Paste an MCP server address or a command. Nothing changes until you press Add.')),
-      addToolView.paste.form,
-      el('section', { class: 'atv-sec' }, el('h2', {}, 'Waiting to add',
+        modeSwitch, subtitle),
+      composerHost,
+      el('div', { class: 'atv-empty', id: 'tool-chat-empty', hidden: !(mode === 'chat' && exchanges.length === 0) },
+        emptyTallyIcon(), el('b', {}, 'No requests yet'), el('p', {}, 'Each server you name gets its own card here.')),
+      el('section', { class: 'chlog', id: 'tool-chat-log', 'aria-label': 'Requests', hidden: exchanges.length === 0 }),
+      el('section', { class: 'atv-sec' }, el('h2', { id: 'waiting-tool-heading', tabindex: -1 }, 'Waiting to add',
         el('span', { class: 'badge acc', id: 'waiting-list-count' })),
         el('div', { class: 'atv-list', id: 'waiting-tool-list' }), el('p', { class: 'atv-clean', id: 'waiting-cleanup', hidden: true })),
       el('section', { class: 'atv-sec', id: 'recently-added-tools', hidden: true },
@@ -9466,8 +10078,9 @@ const toolAdds = (() => {
     signIns.close();
     setUsagePop(false);
     usageView = connectView = undefined;
-    addToolView = { paste: paste(emptyTargets, initial) };
-    render('tool-paste');
+    const mode = initial ? 'paste' : (readStorage(modeKey) === 'chat' ? 'chat' : 'paste');
+    addToolView = { mode, paste: paste(emptyTargets, initial), chat: chatComposer() };
+    render(mode === 'chat' ? 'tool-chat' : 'tool-paste');
     void refresh();
   }
 
@@ -9510,7 +10123,7 @@ const toolAdds = (() => {
     state.root.querySelector('.tc-min')?.focus();
   }
 
-  function expand(state, focusAction = false) {
+  function expand(state, focusAction = false, moveFocus = true) {
     if (expandedId && expandedId !== state.add.id) {
       const previous = states.get(expandedId);
       if (previous && !previous.busy && !previous.signIn) {
@@ -9523,6 +10136,7 @@ const toolAdds = (() => {
     expandedId = state.add.id;
     drawCard(state);
     updateList();
+    if (!moveFocus) return;
     const node = focusAction ? state.root.querySelector('.btn.pri:not(:disabled), .tn-act .btn') :
       state.root.querySelector('h3');
     (node ?? state.root.querySelector('.cmdb') ?? state.root.querySelector('h3'))?.focus();
@@ -9829,6 +10443,29 @@ const toolAdds = (() => {
     }
   }
 
+  function finishChatCardStep(addId, verb) {
+    const owner = exchangeOwning(addId);
+    if (!owner) return false;
+    const item = owner.items.find(row => row.id === addId);
+    const label = item?.name ?? 'Tool';
+    const nextItem = owner.items.find(row => !itemDone(row) && adds?.some(a => a.id === row.id));
+    if (nextItem) {
+      const nextAdd = adds.find(a => a.id === nextItem.id);
+      const nextState = stateFor(nextAdd);
+      expand(nextState, true, true);
+      const addedCount = owner.items.filter(row => row.status === 'added').length;
+      if (verb === 'added') {
+        announce(`${label} added. ${addedCount} of ${owner.items.length} added. ${nextState.name} is open.`);
+      } else {
+        announce(`${label} dismissed. ${nextState.name} is open.`);
+      }
+    } else {
+      announce(`All ${owner.items.length} done.`);
+      (byId('tool-chat') ?? byId('tool-paste') ?? byId('add-tool-button'))?.focus();
+    }
+    return true;
+  }
+
   function apply(state) {
     if (state.busy || expired) return;
     const blocked = blocker(state);
@@ -9843,6 +10480,7 @@ const toolAdds = (() => {
       signIns.close();
       updateList();
       toast(`Added ${nameOf(add)}.`);
+      if (finishChatCardStep(add.id, 'added')) return;
       announce(`Added ${nameOf(add)}.`);
       if (addToolView) byId('recently-added-list')?.querySelector('button')?.focus();
       else {
@@ -9863,7 +10501,10 @@ const toolAdds = (() => {
       state.error && state.error.error !== 'not_trusted' && el('p', { class: 'ferr', id: idFor(state, 'error'),
         tabindex: -1, role: 'alert' }, message(state.error)),
       actionButton(state, 'Dismiss', () => change(state, () => action(state.add.id, 'dismiss'), {
-        after: () => (byId('picker-tool-paste') ?? byId('tool-paste') ?? byId('add-tool-button')).focus(),
+        after: add => {
+          if (finishChatCardStep(add.id, 'dismissed')) return;
+          (byId('picker-tool-paste') ?? byId('tool-paste') ?? byId('add-tool-button')).focus();
+        },
       }), 'dismiss', false),
       reload ? actionButton(state, 'Reload', async () => {
         await readConfig();
@@ -9923,6 +10564,19 @@ const toolAdds = (() => {
         shadow.hidden = value !== add.shadows.name;
         byId(idFor(state, 'shadow')).checked = false;
       }
+      if (exchangeOwning(add.id)) {
+        syncExchanges();
+        const chatLog = panel.querySelector('#tool-chat-log');
+        if (chatLog) {
+          const candidates = new Map((adds ?? []).filter(a => !terminal(a)).map(a => [a.id, a]));
+          for (const ex of exchanges) {
+            if (ex.phase === 'done' && !ex.folded && ex.items.some(i => i.id === add.id)) {
+              const oldJt = ex.root.querySelector('.jt');
+              if (oldJt) oldJt.replaceWith(renderJackTally(ex, candidates));
+            }
+          }
+        }
+      }
       updateButtons();
     }) : el('h3', { tabindex: -1 }, state.name);
     const rename = icon(state.nameEdit ? '✓' : '✎', state.nameEdit ? 'Done renaming' : 'Rename tool', () => {
@@ -9964,6 +10618,16 @@ const toolAdds = (() => {
         continue;
       }
       if (attempt.phase === 'waiting') signIns.updateWait(attempt, suffix => idFor(state, suffix));
+    }
+    for (const ex of exchanges) {
+      if (ex.phase === 'waiting') {
+        const num = ex.root.querySelector('.chx-wait .t .num');
+        if (num) num.textContent = formatElapsed(Date.now() - ex.startedAt);
+      }
+      if (!ex.folded) {
+        const timeEl = ex.root.querySelector('.chx-req > time');
+        if (timeEl) timeEl.textContent = ageLabel(ex.createdAt);
+      }
     }
   }
   byId('add-tool-button').addEventListener('click', () => {
