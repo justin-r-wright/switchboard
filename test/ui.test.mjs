@@ -4211,7 +4211,7 @@ test('Tool sets preview shared changes, preserve direct assignments and reuse si
     ['review', 'research']);
   assert.equal(config().toolSets, undefined);
   sheetClick('Save');
-  await waitFor(() => config().toolSets?.length === 1);
+  await waitFor(() => !panel.inert && config().toolSets?.length === 1);
   assert.deepEqual(config().toolSets, [{ name: 'marketing', servers: ['openseo', 'posthog'] }]);
   assert.deepEqual(config().classes.slice(0, 2).map(cls => cls.tools), [[{ set: 'marketing' }], [{ set: 'marketing' }]]);
   click('set-select-0');
@@ -4234,7 +4234,7 @@ test('Tool sets preview shared changes, preserve direct assignments and reuse si
   assert.deepEqual(reviewRows(), ['design gains openseo, signed in. posthog, command.']);
   assert.match(nodeText(sheet), /Classes that change.*Commands.*Args changed.*plain text/);
   sheetClick('Save');
-  await waitFor(() => config().classes[2].tools?.length === 1);
+  await waitFor(() => !panel.inert && config().classes[2].tools?.length === 1);
   click('class-select-2');
   const bundle = () => find('class-set-0-toggle');
   await waitFor(() => bundle()?.getAttribute('aria-expanded') === 'false');
@@ -4293,7 +4293,7 @@ test('Tool sets preview shared changes, preserve direct assignments and reuse si
   assert.match(h.text(), /Leaves the set/);
   await ui.evaluate('persist()');
   sheetClick('Save');
-  await waitFor(() => config().toolSets[0].servers.length === 1);
+  await waitFor(() => !panel.inert && config().toolSets[0].servers.length === 1);
   assert.match(nodeText(row('openseo')), /Direct/);
   assert.doesNotMatch(h.text(), /Leaves the set/);
 
@@ -4307,7 +4307,7 @@ test('Tool sets preview shared changes, preserve direct assignments and reuse si
   await ui.evaluate('persist()');
   assert.deepEqual(reviewRows(), ['review loses posthog.', 'research loses posthog.', 'design loses posthog.']);
   sheetClick('Save');
-  await waitFor(() => config().toolSets.length === 0);
+  await waitFor(() => !panel.inert && config().toolSets.length === 0);
   assert.deepEqual(config().classes.map(cls => cls.tools), [[], [{ server: 'openseo' }], []]);
   const dom = JSON.stringify(findNodes(panel, () => true).map(node => [node.attrs, nodeText(node)]));
   for (const secret of [...fixture.secrets, ...authorization, ...authorization.map(url => new URL(url).searchParams.get('state'))]) {
