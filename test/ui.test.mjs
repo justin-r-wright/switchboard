@@ -3209,7 +3209,7 @@ function hasClass(node, name) {
 }
 
 function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, clipboardReject = false,
-  signInsFetch, classToolsFetch, browserOpen, extra = {}, mockClock = true } = {}) {
+  signInsFetch, gatewayAppsFetch, classToolsFetch, browserOpen, extra = {}, mockClock = true } = {}) {
   if (mockClock) t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.parse('2026-11-30T20:00:00Z') });
   const copied = [];
   const selectedNodes = [];
@@ -3250,6 +3250,7 @@ function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, cl
     },
     fetch: async (url, options) => {
       if (url.startsWith('/api/mcp-auth') && signInsFetch) return signInsFetch(url, options);
+      if (url.startsWith('/api/gateway-apps') && gatewayAppsFetch) return gatewayAppsFetch(url, options);
       if (['/api/config', '/api/class-tools'].includes(url) && classToolsFetch) return classToolsFetch(url, options);
       if (url === '/api/hosts') {
         hostsCallCount++;
@@ -3266,6 +3267,7 @@ function connectUiHarness(t, { hostsResponse, doctorWarnings, narrow = false, cl
         '/api/cli-versions': { tools: [], checkedAt: '2026-11-30T20:00:00.000Z' },
         '/api/usage': { revision: 'r1', accounts: [] },
         '/api/mcp-auth': { supported: false, probing: false, full: false, servers: [] },
+        '/api/gateway-apps': { servers: [] },
         '/api/class-tools': { oauthSupported: false, catalog: [], classes: [] },
       };
       return { ok: true, status: 200, json: async () => payloads[url] ?? {} };
@@ -3352,15 +3354,19 @@ test('Connect apps renders ordered hosts, substitutes tokens, escapes quotes, an
   assert.equal(ui.copied.at(-1), '/opt/bin/switchboard');
   assert.equal(nodeText(ui.byId('toast')), 'Command copied.');
 
-  // Class picker defaults to coding; switching to fast updates Orca SCM custom command.
-  const classSelect = ui.byId('host-class');
-  assert.ok(classSelect.children.find(opt => opt.attrs.value === 'coding')?.attrs.selected === '');
-  classSelect.dispatch('change', { target: { value: 'fast' } });
-  assert.equal(nodeText(ui.byId('announcer')), 'Commands now use fast.');
+  // No page-level #host-class selector, and OpenBot has no class chooser.
+  assert.equal(findNodes(panel, node => node.id === 'host-class').length, 0);
+  assert.equal(findNodes(panel, node => node.tag === 'select').length, 0);
 
+  // Per-step class chooser defaults to coding; switching to fast updates Orca SCM, Orca chat, and Multica commands.
   ui.byId('host-select-orca-scm').dispatch('click');
   assert.ok(nodeText(panel).includes('Not verified'));
   assert.ok(nodeText(panel).includes("Can't check"));
+  const scmSelect = findNodes(panel, node => node.tag === 'select')[0];
+  assert.ok(scmSelect);
+  assert.ok(scmSelect.children.find(opt => opt.attrs.value === 'coding')?.attrs.selected === '');
+  scmSelect.dispatch('change', { target: { value: 'fast' } });
+  assert.equal(nodeText(ui.byId('announcer')), 'Commands now use fast.');
   const scmCopyBtn = findNodes(panel, node => node.tag === 'button' && node.getAttribute('aria-label') === 'Copy Custom command')[0];
   scmCopyBtn.dispatch('click');
   await ui.flush();
@@ -3368,6 +3374,8 @@ test('Connect apps renders ordered hosts, substitutes tokens, escapes quotes, an
 
   // Orca chat script code-block copy escapes single quotes in PATH and uses .ln/.w wrapping.
   ui.byId('host-select-orca-chat').dispatch('click');
+  const chatSelect = findNodes(panel, node => node.tag === 'select')[0];
+  assert.ok(chatSelect.children.find(opt => opt.attrs.value === 'fast')?.attrs.selected === '');
   const pre = findNodes(panel, node => node.tag === 'pre')[0];
   const lineSpans = pre.children.filter(child => hasClass(child, 'ln'));
   assert.equal(lineSpans.length, 5);
@@ -3380,8 +3388,11 @@ test('Connect apps renders ordered hosts, substitutes tokens, escapes quotes, an
   assert.match(ui.copied.at(-1), /exec '\/opt\/bin\/switchboard' acp fast/);
   assert.doesNotMatch(ui.copied.at(-1), /\{\{/);
 
-  // Multica undo code block uses "Copy undo step N command" aria-label.
+  // Multica shows the chooser only on step 3 and uses "Copy undo step N command" aria-label on undo.
   ui.byId('host-select-multica').dispatch('click');
+  const multicaSelects = findNodes(panel, node => node.tag === 'select');
+  assert.equal(multicaSelects.length, 1);
+  assert.ok(multicaSelects[0].children.find(opt => opt.attrs.value === 'fast')?.attrs.selected === '');
   const undoCopyBtn = findNodes(panel, node => node.tag === 'button' && node.getAttribute('aria-label') === 'Copy undo step 1 command')[0];
   assert.ok(undoCopyBtn);
 });
@@ -3799,11 +3810,12 @@ test('Connect apps handles copy failure fallback, edge states, and narrow-width 
     assert.ok(hasClass(edgeUi.byId('panel').children[0], 'insights'));
     assert.ok(hasClass(edgeUi.byId('panel').children[0], 'connect-page'));
     assert.equal(findNodes(edgeUi.byId('panel'), node => node.id === 'host-class').length, 0);
-    assert.ok(nodeText(edgeUi.byId('panel')).includes('No classes yet, so commands show <class>'));
-    assert.ok(nodeText(edgeUi.byId('panel')).includes('Add one on the Classes tab.'));
+    assert.ok(!nodeText(edgeUi.byId('panel')).includes('Add a class in Classes first.'));
     assert.ok(nodeText(edgeUi.byId('panel')).includes("switchboard isn't on your PATH"));
     edgeUi.byId('host-select-multica').dispatch('click');
     assert.ok(nodeText(edgeUi.byId('panel')).includes("switchboard-claude isn't on your PATH"));
+    assert.ok(nodeText(edgeUi.byId('panel')).includes('<class>'));
+    assert.ok(nodeText(edgeUi.byId('panel')).includes('Add a class in Classes first.'));
     edgeUi.byId('connect-add-class').dispatch('click');
     assert.equal(edgeUi.evaluate('Boolean(connectView)'), false);
     assert.equal(edgeUi.evaluate('pane'), 'classes');
@@ -4374,4 +4386,422 @@ test('Tool sets preview shared changes, preserve direct assignments and reuse si
     const menu = find('set-actions').parent;
     findNodes(menu, node => node.tag === 'button' && nodeText(node) === 'Delete set')[0].dispatch('click');
   }
+});
+
+test('Connect apps Sign-ins lists gateway apps, splits whole vs single-app Used by, and keeps full Sign out reach', async t => {
+  const gwUrl = 'https://gw.example/mcp';
+  const cfg = {
+    accounts: [],
+    toolServers: [{ name: 'gw', type: 'http', url: gwUrl }],
+    toolSets: [{ name: 'research', servers: ['gw/gamma'] }],
+    classes: [
+      { name: 'marketing', routes: [], tools: [{ server: 'gw' }] },
+      { name: 'coding', routes: [], tools: [{ server: 'gw/alpha' }, { server: 'gw/beta' }, { set: 'research' }] },
+    ],
+  };
+  let gwMode = 'ok';
+  let cfgRev = 1;
+  let currentCfg = structuredClone(cfg);
+  const gwPayload = () => {
+    if (gwMode === 'error') return { status: 500, body: { error: 'Gateway error' } };
+    if (gwMode === 'server-error') {
+      return {
+        status: 200,
+        body: {
+          servers: [{ name: 'gw', resource: gwUrl, state: 'error', error: 'The gateway timed out.' }],
+        },
+      };
+    }
+    if (gwMode === 'sign-in-required') {
+      return {
+        status: 200,
+        body: {
+          servers: [{ name: 'gw', resource: gwUrl, state: 'sign-in required' }],
+        },
+      };
+    }
+    if (gwMode === 'many') {
+      const apps = Array.from({ length: 10 }, (_, idx) => ({
+        id: `app-${idx + 1}`,
+        ref: `gw/app-${idx + 1}`,
+        name: `App ${idx + 1}`,
+        description: `App ${idx + 1} desc`,
+        status: idx === 2 ? 'needs-setup' : 'connected',
+        tools: idx === 2 ? 0 : idx + 1,
+        ...(idx === 2 ? { connectUrl: 'https://gw.example/connect/app-3' } : {}),
+        usedBy: { classes: [], sets: [] },
+      }));
+      return {
+        status: 200,
+        body: {
+          servers: [{
+            name: 'gw', resource: gwUrl, state: 'ok', listedAt: '2026-11-30T19:58:00.000Z',
+            gateway: { prefix: 'gw', tools: 4, otherTools: 0 }, apps,
+          }],
+        },
+      };
+    }
+    if (gwMode === 'edge-rows') {
+      return {
+        status: 200,
+        body: {
+          servers: [{
+            name: 'gw', resource: gwUrl, state: 'ok', listedAt: '2026-11-30T19:58:00.000Z',
+            gateway: { prefix: 'gw', tools: 4, otherTools: 0 },
+            apps: [
+              { id: 'alpha', ref: 'gw/alpha', name: 'Alpha', description: 'Alpha records', status: 'connected', tools: 2, usedBy: { classes: ['coding', 'marketing'], sets: [] } },
+              { id: ' alpha ', ref: null, name: 'Padded Alpha', description: 'Whole server only', status: 'connected', tools: 1, usedBy: { classes: ['marketing'], sets: [] } },
+              { id: 'delta', ref: 'gw/delta', name: 'Delta', description: 'No tools yet', status: 'no-tools', tools: 0, usedBy: { classes: ['marketing'], sets: [] } },
+            ],
+          }],
+        },
+      };
+    }
+    return {
+      status: 200,
+      body: {
+        servers: [{
+          name: 'gw', resource: gwUrl, state: 'ok', listedAt: '2026-11-30T19:58:00.000Z',
+          gateway: { prefix: 'gw', tools: 4, otherTools: 0 },
+          apps: [
+            { id: 'alpha', ref: 'gw/alpha', name: 'Alpha', description: 'Search Alpha', status: 'connected', tools: 2, usedBy: { classes: ['coding', 'marketing'], sets: [] } },
+            { id: 'beta', ref: 'gw/beta', name: 'Beta Docs', description: 'Edit Beta', status: 'connected', tools: 5, usedBy: { classes: ['coding', 'marketing'], sets: [] } },
+            { id: 'gamma', ref: 'gw/gamma', name: 'Gamma', description: 'Gamma tickets', status: 'needs-setup', tools: 0, reason: 'Connect your Gamma account at the gateway.', connectUrl: 'https://gw.example/connect/gamma', usedBy: { classes: ['coding', 'marketing'], sets: ['research'] } },
+          ],
+        }],
+      },
+    };
+  };
+
+  const ui = connectUiHarness(t, {
+    classToolsFetch: async url => ({ ok: true, status: 200, json: async () => url === '/api/config' ? { revision: 'r' + cfgRev, config: currentCfg } : { oauthSupported: true, catalog: [], classes: [] } }),
+    signInsFetch: async () => ({
+      ok: true, status: 200,
+      json: async () => ({
+        supported: true, probing: false, full: false,
+        servers: [{
+          resource: gwUrl, host: 'gw.example', names: ['gw', 'seo'], hosts: ['multica', 'switchboard'],
+          status: gwMode === 'sign-in-required' ? 'needs-sign-in' : 'signed-in',
+          auth: 'oauth', issuer: 'https://gw.example', scope: 'mcp:read mcp:write',
+          signedInAt: '2026-11-30T19:00:00.000Z',
+          usedBy: {
+            classes: currentCfg.classes.map(c => c.name),
+            sets: currentCfg.toolSets.map(s => s.name),
+          },
+        }],
+      }),
+    }),
+    gatewayAppsFetch: async () => {
+      const res = gwPayload();
+      return { ok: res.status === 200, status: res.status, json: async () => res.body };
+    },
+  });
+
+  await ui.evaluate('connect()');
+  ui.byId('connect-button').dispatch('click');
+  await ui.flush();
+  ui.byId('host-select-sign-ins').dispatch('click');
+  await ui.flush();
+
+  const panel = ui.byId('panel');
+  assert.equal(findNodes(panel, node => node.id === 'host-class').length, 0);
+  // Single row per URL with secondary host name chip.
+  const rows = findNodes(panel, node => node.tag === 'li' && hasClass(node, 'srv'));
+  assert.equal(rows.length, 1);
+  assert.ok(nodeText(rows[0]).includes('gw.example'));
+  assert.ok(nodeText(rows[0]).includes('seo'));
+
+  // Apps panel header, child rows, Set up link, gateway note, and zero edit controls.
+  const appsSection = findNodes(panel, node => hasClass(node, 'gw-apps'))[0];
+  assert.ok(appsSection);
+  assert.match(nodeText(appsSection), /Apps\s+3 apps · 1 needs setup/);
+  assert.match(nodeText(appsSection), /4 gateway tools come only with the whole server\. They can reach every app\./);
+  const appRows = findNodes(appsSection, node => hasClass(node, 'gw-app'));
+  assert.equal(appRows.length, 3);
+  assert.equal(findNodes(appsSection, node => node.tag === 'input' && node.attrs.type === 'checkbox').length, 0);
+  assert.match(nodeText(appRows[0]), /Alpha.*Connected.*2 tools.*coding/);
+  assert.match(nodeText(appRows[1]), /Beta Docs\s*beta.*Connected.*5 tools.*coding/);
+  assert.match(nodeText(appRows[2]), /Gamma.*Needs setup.*0 tools.*coding.*SET research/);
+  // Whole-server class 'marketing' is NOT repeated on app rows.
+  for (const r of appRows) assert.equal(nodeText(r).includes('marketing'), false);
+  // Sign-in row Used by lists ONLY whole-server class 'marketing' (not coding or SET research).
+  const usesRow = findNodes(rows[0], node => hasClass(node, 'uses'))[0];
+  assert.match(nodeText(usesRow), /marketing/);
+  assert.equal(nodeText(usesRow).includes('coding'), false);
+  assert.equal(nodeText(usesRow).includes('research'), false);
+
+  const setupLink = findNodes(appRows[2], node => node.tag === 'a')[0];
+  assert.equal(setupLink.attrs.href, 'https://gw.example/connect/gamma');
+  assert.equal(setupLink.attrs.target, '_blank');
+  assert.equal(setupLink.attrs.rel, 'noopener noreferrer');
+  assert.equal(setupLink.getAttribute('aria-label'), 'Set up Gamma (opens in a new tab)');
+
+  // Design Lead Build Rule #1: Sign out confirmation keeps the FULL usedBy list (marketing, coding, SET research).
+  ui.byId('mcp-row-1-action').dispatch('click');
+  const reach = findNodes(panel, node => hasClass(node, 'reach'))[0];
+  assert.ok(reach);
+  assert.match(nodeText(reach), /marketing.*coding.*SET research/);
+  findNodes(reach, node => node.tag === 'button' && nodeText(node) === 'Cancel')[0].dispatch('click');
+
+  // Error after cached list keeps existing rows, marks Listed warn-t, shows Retry, and recovers on Retry.
+  gwMode = 'server-error';
+  ui.byId('refresh-sign-ins').dispatch('click');
+  await ui.flush();
+  const errApps = findNodes(panel, node => hasClass(node, 'gw-apps'))[0];
+  assert.match(nodeText(errApps), /Couldn't list gw's apps\. The gateway timed out\./);
+  assert.equal(findNodes(errApps, node => hasClass(node, 'gw-app')).length, 3);
+  assert.ok(findNodes(errApps, node => hasClass(node, 'warn-t')).length >= 1);
+  gwMode = 'ok';
+  ui.byId('mcp-row-1-gw-retry').dispatch('click');
+  await ui.flush();
+  assert.equal(nodeText(ui.byId('announcer')), 'Refreshed. gw lists 3 apps.');
+
+  // Edge rows: duplicate-id padded " alpha " next to "alpha" and ref: null -> "Whole server only".
+  gwMode = 'edge-rows';
+  ui.byId('refresh-sign-ins').dispatch('click');
+  await ui.flush();
+  const edgeRows = findNodes(panel, node => hasClass(node, 'gw-app'));
+  assert.equal(edgeRows.length, 5); // 3 listed + 2 unlisted picks (beta, gamma)
+  assert.match(nodeText(edgeRows[1]), /Padded Alpha.*Whole server only/);
+  assert.match(nodeText(edgeRows[2]), /Delta.*No tools.*Not picked/);
+  const unlistedText = edgeRows.slice(3).map(nodeText);
+  assert.ok(unlistedText.some(t => /beta.*Not listed/.test(t)));
+  assert.ok(unlistedText.some(t => /gamma.*Not listed/.test(t)));
+
+  // >8 apps shows 8 and "Show all 13" (10 listed + 3 unlisted config refs), expanding reveals all 13.
+  gwMode = 'many';
+  ui.byId('refresh-sign-ins').dispatch('click');
+  await ui.flush();
+  assert.equal(findNodes(panel, node => hasClass(node, 'gw-app')).length, 8);
+  const showAllBtn = findNodes(panel, node => hasClass(node, 'gw-more'))[0];
+  assert.equal(nodeText(showAllBtn), 'Show all 13');
+  showAllBtn.dispatch('click');
+  assert.equal(findNodes(panel, node => hasClass(node, 'gw-app')).length, 13);
+
+  // "Single apps only" when no class takes whole gw.
+  cfgRev++;
+  currentCfg = {
+    accounts: [],
+    toolServers: [{ name: 'gw', type: 'http', url: gwUrl }],
+    toolSets: [{ name: 'research', servers: ['gw/gamma'] }],
+    classes: [{ name: 'coding', routes: [], tools: [{ server: 'gw/alpha' }] }],
+  };
+  await ui.evaluate('readConfig()');
+  gwMode = 'ok';
+  ui.byId('refresh-sign-ins').dispatch('click');
+  await ui.flush();
+  assert.match(nodeText(findNodes(panel, node => hasClass(node, 'uses'))[0]), /Single apps only/);
+
+  // "Choose in Classes →" opens the Classes tab on the first class using gw and focuses #class-tools-heading.
+  const chooseLink = findNodes(panel, node => hasClass(node, 'go') && nodeText(node).includes('Choose in Classes'))[0];
+  chooseLink.dispatch('click', { preventDefault() {} });
+  await ui.flush();
+  assert.equal(ui.evaluate('Boolean(connectView)'), false);
+  assert.equal(ui.evaluate('pane'), 'classes');
+  assert.equal(ui.evaluate('selected?.name'), 'coding');
+  assert.equal(ui.document.activeElement?.id, 'class-tools-heading');
+
+  // Error with no cache still shows single-app picks from config ("Can't list").
+  await ui.evaluate('gatewayApps.reset()');
+  gwMode = 'error';
+  ui.byId('connect-button').dispatch('click');
+  await ui.flush();
+  ui.byId('host-select-sign-ins').dispatch('click');
+  await ui.flush();
+  const fallbackPanel = findNodes(panel, node => hasClass(node, 'gw-apps'))[0];
+  assert.match(nodeText(fallbackPanel), /2 picked/);
+  assert.match(nodeText(fallbackPanel), /alpha.*Can't list.*coding/);
+});
+
+test('Classes and Set editor pick per-app gateway refs, swap whole/per-app, rename/delete, handle errors, and show last run', async t => {
+  const root = isolate(t);
+  const { server, connectKey } = createUiServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const headers = await uiHeaders(origin, connectKey);
+  const api = (path, options) => fetch(origin + path, { ...options, headers: { ...options?.headers, ...headers } });
+  const gwUrl = 'https://gw.example/mcp';
+  saveConfig({
+    version: 1,
+    accounts: [{ id: 'claude-a', provider: 'claude', home: 'fixture' }],
+    toolServers: [{ name: 'gw', type: 'http', url: gwUrl }],
+    classes: [
+      { name: 'coding', routes: [{ account: 'claude-a', model: 'haiku', effort: null }] },
+      { name: 'marketing', routes: [{ account: 'claude-a', model: 'haiku', effort: null }], tools: [{ server: 'gw' }] },
+    ],
+  });
+  await recordMcpServers([{ name: 'gw', type: 'http', url: gwUrl }], 'switchboard');
+  await updateAuthEntry(gwUrl, row => { row.status = 'signed-in'; });
+
+  let gwFail = false;
+  let gwName = 'gw';
+  const gwAppsResponse = () => gwFail
+    ? { ok: false, status: 500, json: async () => ({ error: 'Gateway timed out.' }) }
+    : {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        servers: [{
+          name: gwName, resource: gwUrl, state: 'ok', listedAt: '2026-11-30T19:58:00.000Z',
+          gateway: { prefix: 'gw', tools: 4, otherTools: 0 },
+          apps: [
+            { id: 'alpha', ref: `${gwName}/alpha`, name: 'Alpha', description: 'Alpha', status: 'connected', tools: 2, usedBy: { classes: [], sets: [] } },
+            { id: 'beta', ref: `${gwName}/beta`, name: 'Beta Docs', description: 'Beta', status: 'connected', tools: 5, usedBy: { classes: [], sets: [] } },
+            { id: 'gamma', ref: `${gwName}/gamma`, name: 'Gamma', description: 'Gamma', status: 'needs-setup', tools: 0, connectUrl: 'https://gw.example/connect/gamma', usedBy: { classes: [], sets: [] } },
+          ],
+        }],
+      }),
+    };
+
+  const ui = connectUiHarness(t, {
+    mockClock: false,
+    classToolsFetch: async (url, options) => {
+      const response = await api(url, options);
+      if (url === '/api/class-tools' && response.ok) {
+        const body = await response.json();
+        for (const srv of body.catalog ?? []) if (srv.url === gwUrl) srv.status = 'signed-in';
+        const coding = body.classes.find(c => c.class === 'coding');
+        if (coding) {
+          coding.lastRun = {
+            run: 'run-1', started: new Date(Date.now() - 4 * 60_000).toISOString(),
+            platform: 'multica', providers: ['claude'], host: ['seo', 'files'],
+            replaced: [], apps: [{ name: gwName, apps: ['alpha', 'beta'] }], narrowed: ['seo'], unavailable: [],
+          };
+        }
+        return { ok: true, status: 200, json: async () => body };
+      }
+      return response;
+    },
+    gatewayAppsFetch: gwAppsResponse,
+  });
+  const h = classToolsHarness(ui);
+  const { click, fill, waitFor, text, find } = h;
+  const config = () => JSON.parse(readFileSync(join(root, 'config', 'switchboard', 'config.json'), 'utf8'));
+
+  await ui.evaluate('connect()');
+  await ui.flush();
+  click('class-select-0');
+  await waitFor(() => /No tools yet/.test(text()));
+  await ui.evaluate('gatewayApps.load()');
+  await ui.flush();
+
+  // Last-run strip shows gw alpha · beta and narrowed seo -> this class.
+  assert.match(text(), /gw\s+alpha · beta.*seo\s+this class.*files/);
+  const repNode = findNodes(find('class-tools'), node => hasClass(node, 'hl-rep'))[0];
+  assert.equal(repNode.getAttribute('title'), 'Dropped because coding picks single apps of gw.');
+
+  // Pick alpha and beta of gw (not gamma) via picker and save.
+  click('add-class-tool');
+  const opts = findNodes(find('tool-picker-list'), node => node.getAttribute('role') === 'option');
+  assert.match(nodeText(opts[0]), /gw · whole server.*3 apps \+ 4 gateway tools/);
+  assert.match(nodeText(opts[1]), /alpha.*Connected · 2 tools/);
+  assert.match(nodeText(opts[2]), /beta Beta Docs.*Connected · 5 tools/);
+  assert.match(nodeText(opts[3]), /gamma.*Needs setup · 0 tools/);
+  opts[1].dispatch('click');
+  click('add-class-tool');
+  findNodes(find('tool-picker-list'), node => node.getAttribute('role') === 'option')[2].dispatch('click');
+  await ui.evaluate('persist()');
+  await waitFor(() => !ui.byId('panel').inert && config().classes[0].tools?.length === 2);
+  assert.deepEqual(config().classes[0].tools, [{ server: 'gw/alpha' }, { server: 'gw/beta' }]);
+
+  // Reload config & confirm rows render gw · alpha and gw · beta.
+  await ui.evaluate('connect()');
+  await waitFor(() => find('class-tool-gw-alpha') && find('class-tool-gw-beta') && !/Checking…/.test(nodeText(find('class-tool-gw-alpha'))));
+  assert.match(nodeText(find('class-tool-gw-alpha')), /gw · (?:app )?alpha.*Connected.*2 tools/);
+
+  // Swap: picking whole gw parent swaps alpha + beta -> whole gw, keeps picker open, shows swap message.
+  click('add-class-tool');
+  const parentOpt = findNodes(find('tool-picker-list'), node => node.getAttribute('role') === 'option')[0];
+  assert.match(nodeText(parentOpt), /⇄\s*Replaces alpha, beta/);
+  parentOpt.dispatch('click');
+  assert.ok(find('tool-picker-list'));
+  assert.match(nodeText(find('tool-picker-message')), /⇄ coding now gets all of gw: 3 apps and 4 gateway tools\. Not saved yet\./);
+  assert.deepEqual(structuredClone(ui.evaluate('draft.classes[0].tools')), [{ server: 'gw' }]);
+  assert.ok(hasClass(find('class-tool-gw'), 'lit'));
+
+  // Swap back: picking child alpha while whole gw is set swaps gw -> gw/alpha and keeps picker open.
+  const alphaSwapOpt = findNodes(find('tool-picker-list'), node => node.getAttribute('role') === 'option')[1];
+  assert.match(nodeText(alphaSwapOpt), /⇄\s*Replaces whole gw/);
+  alphaSwapOpt.dispatch('click');
+  assert.ok(find('tool-picker-list'));
+  assert.match(nodeText(find('tool-picker-message')), /⇄ coding now gets only alpha from gw, without the other apps or the 4 gateway tools\. Not saved yet\./);
+  assert.deepEqual(structuredClone(ui.evaluate('draft.classes[0].tools')), [{ server: 'gw/alpha' }]);
+  await ui.evaluate('persist()');
+  await waitFor(() => !ui.byId('panel').inert && config().classes[0].tools?.[0]?.server === 'gw/alpha');
+
+  // Set editor saves gw/alpha and gw/gamma, and class using set shows "2 tools · 1 needs setup".
+  click('new-tool-set');
+  fill('set-name', 'research');
+  click('add-set-tool');
+  findNodes(find('tool-picker-list'), node => node.getAttribute('role') === 'option')[1].dispatch('click');
+  click('add-set-tool');
+  findNodes(find('tool-picker-list'), node => node.getAttribute('role') === 'option')[3].dispatch('click');
+  assert.match(nodeText(find('set-tool-gw-gamma')), /Needs setup.*0 tools.*Set up ↗/);
+  await ui.evaluate('persist()');
+  await waitFor(() => !ui.byId('panel').inert && config().toolSets?.length === 1);
+  assert.deepEqual(config().toolSets, [{ name: 'research', servers: ['gw/alpha', 'gw/gamma'] }]);
+
+  click('class-select-0');
+  click('add-class-tool');
+  findNodes(find('tool-picker-list'), node => node.getAttribute('role') === 'option')[0].dispatch('click');
+  const persistWithReview = async () => {
+    await ui.evaluate('persist()');
+    const confirmBtn = findNodes(ui.byId('tool-save-check'), node => node.tag === 'button' && nodeText(node) === 'Save')[0];
+    if (confirmBtn) confirmBtn.dispatch('click');
+  };
+  await persistWithReview();
+  await waitFor(() => !ui.byId('panel').inert && config().classes[0].tools?.some(r => r.set === 'research'));
+  assert.match(nodeText(find('class-set-0')), /2 tools · 1 needs setup/);
+  assert.match(nodeText(find('class-tools')), /2 tools · 1 needs setup/);
+
+  // Rename gw -> gw2 rewrites gw/alpha and gw/gamma in classes and sets; saves cleanly.
+  const gwActions = find('class-tool-gw-alpha-actions');
+  gwActions.dispatch('click');
+  findNodes(gwActions.parent, node => node.tag === 'button' && nodeText(node) === 'Rename gw…')[0].dispatch('click');
+  fill('tool-form-name', 'gw2');
+  await waitFor(() => !find('tool-form-submit').disabled);
+  find('tool-form-submit').parent.parent.dispatch('submit');
+  assert.deepEqual(structuredClone(ui.evaluate('draft.classes[0].tools')), [{ server: 'gw2/alpha' }, { set: 'research' }]);
+  assert.deepEqual(structuredClone(ui.evaluate('draft.toolSets[0].servers')), ['gw2/alpha', 'gw2/gamma']);
+  gwName = 'gw2';
+  await persistWithReview();
+  await waitFor(() => !ui.byId('panel').inert && config().toolServers?.[0]?.name === 'gw2');
+  assert.deepEqual(config().classes[0].tools, [{ server: 'gw2/alpha' }, { set: 'research' }]);
+  assert.deepEqual(config().toolSets, [{ name: 'research', servers: ['gw2/alpha', 'gw2/gamma'] }]);
+  await waitFor(() => find('class-tool-gw2-alpha') && !/Checking…/.test(nodeText(find('class-tool-gw2-alpha'))));
+
+  // Listing failure in Classes (without stale cache): banner with Retry appears, picks stay visible with .mk.unk and solid route strip.
+  gwFail = true;
+  await ui.evaluate('gatewayApps.reset(), gatewayApps.load({ refresh: true })');
+  await ui.flush();
+  assert.match(text(), /Couldn't list gw2's apps\. Showing your picks\./);
+  assert.ok(find('retry-class-gateway-apps'));
+  const failedRow = find('class-tool-gw2-alpha');
+  assert.ok(failedRow);
+  assert.ok(hasClass(failedRow, 'unk'));
+  assert.match(nodeText(failedRow), /gw2\/\s*alpha.*Signed in.*Can't list apps/);
+  const strip = findNodes(failedRow, node => hasClass(node, 'rstrip'))[0];
+  assert.ok(strip && !hasClass(strip, 'held'));
+  assert.match(nodeText(find('class-set-0')), /2 tools/);
+  assert.doesNotMatch(nodeText(find('class-set-0')), /needs setup/);
+
+  // Deleting server is blocked while referenced, then succeeds once refs are removed.
+  gwFail = false;
+  await ui.evaluate('gatewayApps.load({ refresh: true })');
+  await ui.flush();
+  click('add-class-tool');
+  assert.equal(findNodes(find('tool-picker-list'), node => hasClass(node, 'pk-delete')).length, 0);
+  // Remove gw2/alpha and research from coding, gw2 from marketing, and delete research set -> gw2 becomes deletable.
+  ui.evaluate('draft.classes[0].tools = []; draft.classes[1].tools = []; draft.toolSets = [];');
+  click('class-select-1');
+  click('class-select-0');
+  click('add-class-tool');
+  const delBtn = findNodes(find('tool-picker-list'), node => hasClass(node, 'pk-delete'))[0];
+  assert.ok(delBtn);
+  delBtn.dispatch('click');
+  assert.equal(ui.evaluate('draft.toolServers.length'), 0);
+  await persistWithReview();
+  await waitFor(() => !ui.byId('panel').inert && config().toolServers?.length === 0);
 });
