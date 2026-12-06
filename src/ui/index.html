@@ -8543,11 +8543,16 @@ const classTools = (() => {
       return { status, gw, gwSummary, forceSolid: status[0] === 'ok' };
     }
     const baseStatus = rowStatus({ ...tool, name: baseName });
-    if (viewError?.load || tool.conflict || !tool.server.saved || !['signed-in', 'open'].includes(tool.server.status)) {
+    const ready = baseStatus[0] === 'ok';
+    const { current, loading: gwLoading, loadError } = gatewayApps.lookup(tool.server.inputUrl ?? tool.server.url, baseName);
+    if (current?.state === 'error' || loadError) {
+      return { status: ready ? ['unk', '?', baseStatus[2]] : baseStatus,
+        unlisted: true, unlistedReason: "Can't list apps", forceSolid: ready };
+    }
+    if (!ready) {
       return { status: baseStatus, forceSolid: false };
     }
     const gw = gatewayApps.forServer(tool.server);
-    const { loading: gwLoading, loadError: gwLoadError } = gatewayApps.lookup(tool.server.inputUrl ?? tool.server.url, baseName);
     if (gw?.state === 'ok') {
       const app = gatewayApps.findApp(tool.server, tool.app);
       if (app) {
@@ -8559,7 +8564,7 @@ const classTools = (() => {
       }
       return { status: ['unk', '?', baseStatus[2]], gw, unlisted: true, unlistedReason: 'Not listed', forceSolid: true };
     }
-    const reason = gwLoading && !gw && !gwLoadError ? 'Listing apps…' : "Can't list apps";
+    const reason = gwLoading && !gw ? 'Listing apps…' : "Can't list apps";
     return { status: ['unk', '?', baseStatus[2]], gw, unlisted: true, unlistedReason: reason, forceSolid: true };
   }
 
@@ -8681,10 +8686,10 @@ const classTools = (() => {
           el('span', { class: 'sr-only' }, ' app '),
           appId)
       : el('b', { id: id + '-title', tabindex: 0 }, name);
-    const metaTarget = !tool.conflict && (app && (app.status === 'connected' || app.status === 'needs-setup')
-      ? [dot(), el('span', { class: 'target gw-cnt' }, el('b', { class: 'num' }, app.tools), app.tools === 1 ? ' tool' : ' tools')]
-      : unlisted
-        ? [dot(), el('span', { class: 'target gw-cnt' }, unlistedReason)]
+    const metaTarget = unlisted
+      ? [dot(), el('span', { class: 'target gw-cnt' }, unlistedReason)]
+      : !tool.conflict && (app && (app.status === 'connected' || app.status === 'needs-setup')
+        ? [dot(), el('span', { class: 'target gw-cnt' }, el('b', { class: 'num' }, app.tools), app.tools === 1 ? ' tool' : ' tools')]
         : gwSummary
           ? [dot(), el('span', { class: 'target gw-cnt' },
             el('b', { class: 'num' }, gwSummary.apps), gwSummary.apps === 1 ? ' app' : ' apps',

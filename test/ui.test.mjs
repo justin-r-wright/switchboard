@@ -4741,6 +4741,9 @@ test('Classes and Set editor pick per-app gateway refs, swap whole/per-app, rena
 
   let gwFail = false;
   let gwName = 'gw';
+  const renamedCatalog = Promise.withResolvers();
+  t.after(renamedCatalog.resolve);
+  const config = () => JSON.parse(readFileSync(join(root, 'config', 'switchboard', 'config.json'), 'utf8'));
   const gwAppsResponse = () => gwFail
     ? { ok: false, status: 500, json: async () => ({ error: 'Gateway timed out.' }) }
     : {
@@ -4765,6 +4768,8 @@ test('Classes and Set editor pick per-app gateway refs, swap whole/per-app, rena
       const response = await api(url, options);
       if (url === '/api/class-tools' && response.ok) {
         const body = await response.json();
+        // Let the save review finish, then keep the renamed server's sign-in status pending.
+        if (config().toolServers?.[0]?.name === 'gw2') await renamedCatalog.promise;
         for (const srv of body.catalog ?? []) if (srv.url === gwUrl) srv.status = 'signed-in';
         const coding = body.classes.find(c => c.class === 'coding');
         if (coding) {
@@ -4782,7 +4787,6 @@ test('Classes and Set editor pick per-app gateway refs, swap whole/per-app, rena
   });
   const h = classToolsHarness(ui);
   const { click, fill, waitFor, text, find } = h;
-  const config = () => JSON.parse(readFileSync(join(root, 'config', 'switchboard', 'config.json'), 'utf8'));
 
   await ui.evaluate('connect()');
   await ui.flush();
@@ -4812,8 +4816,8 @@ test('Classes and Set editor pick per-app gateway refs, swap whole/per-app, rena
 
   // Reload config & confirm rows render gw · alpha and gw · beta.
   await ui.evaluate('connect()');
-  await waitFor(() => find('class-tool-gw-alpha') && find('class-tool-gw-beta') && !/Checking…/.test(nodeText(find('class-tool-gw-alpha'))));
-  assert.match(nodeText(find('class-tool-gw-alpha')), /gw · (?:app )?alpha.*Connected.*2 tools/);
+  await waitFor(() => find('class-tool-gw-beta') &&
+    /gw · (?:app )?alpha.*Connected.*2 tools/.test(nodeText(find('class-tool-gw-alpha'))), 'Saved gateway apps are connected');
 
   // Swap: picking whole gw parent swaps alpha + beta -> whole gw, keeps picker open, shows swap message.
   click('add-class-tool');
@@ -4874,7 +4878,6 @@ test('Classes and Set editor pick per-app gateway refs, swap whole/per-app, rena
   await waitFor(() => !ui.byId('panel').inert && config().toolServers?.[0]?.name === 'gw2');
   assert.deepEqual(config().classes[0].tools, [{ server: 'gw2/alpha' }, { set: 'research' }]);
   assert.deepEqual(config().toolSets, [{ name: 'research', servers: ['gw2/alpha', 'gw2/gamma'] }]);
-  await waitFor(() => find('class-tool-gw2-alpha') && !/Checking…/.test(nodeText(find('class-tool-gw2-alpha'))));
 
   // A failed refresh from Connect apps preserves picks, while Classes stops using cached discovery.
   ui.byId('connect-button').dispatch('click');
@@ -4889,7 +4892,12 @@ test('Classes and Set editor pick per-app gateway refs, swap whole/per-app, rena
   await ui.flush();
   assert.match(text(), /Couldn't list gw2's apps\. Showing your picks\./);
   assert.ok(find('retry-class-gateway-apps'));
-  const failedRow = find('class-tool-gw2-alpha');
+  const alphaRow = () => find('class-tool-gw2-alpha');
+  assert.match(nodeText(alphaRow()), /gw2\/\s*alpha.*(?:Checking…|Not checked).*Can't list apps/);
+
+  renamedCatalog.resolve();
+  await waitFor(() => /Signed in/.test(nodeText(alphaRow())), 'Renamed gateway sign-in is confirmed');
+  const failedRow = alphaRow();
   assert.ok(failedRow);
   assert.ok(hasClass(failedRow, 'unk'));
   assert.match(nodeText(failedRow), /gw2\/\s*alpha.*Signed in.*Can't list apps/);
