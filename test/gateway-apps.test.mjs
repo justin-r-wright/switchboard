@@ -1190,6 +1190,11 @@ test('gateway discovery enforces 10-page and 1,000-tool caps and handles missing
   const malformed = await startGatewayMcpFixture();
   t.after(malformed.close);
 
+  // Server returning a valid page 1 with gw_list_apps + gw_search_tools, then page 2 without a tools array -> not-gateway.
+  const malformedPage2 = await startGatewayMcpFixture({ pageSize: 2 });
+  t.after(malformedPage2.close);
+  let malformedPage2SawCursor2 = false;
+
   const ui = await startSettings(t, store, {
     fetch: async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -1200,11 +1205,18 @@ test('gateway discovery enforces 10-page and 1,000-tool caps and handles missing
           headers: { 'content-type': 'application/json' },
         });
       }
+      if (url === malformedPage2.resource && body?.method === 'tools/list' && body?.params?.cursor === '2') {
+        malformedPage2SawCursor2 = true;
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: {} }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
       return fetch(input, init);
     },
   });
 
-  for (const [name, srv] of [['paged', paged], ['crowded', crowded], ['malformed', malformed]]) {
+  for (const [name, srv] of [['paged', paged], ['crowded', crowded], ['malformed', malformed], ['malformed-page2', malformedPage2]]) {
     await recordMcpServers([{ type: 'http', name, url: srv.resource, headers: {} }], 'switchboard');
     await updateAuthEntry(srv.resource, row => { row.status = 'open'; });
   }
@@ -1215,6 +1227,7 @@ test('gateway discovery enforces 10-page and 1,000-tool caps and handles missing
       { name: 'paged', type: 'http', url: paged.resource },
       { name: 'crowded', type: 'http', url: crowded.resource },
       { name: 'malformed', type: 'http', url: malformed.resource },
+      { name: 'malformed-page2', type: 'http', url: malformedPage2.resource },
     ],
     classes: [{ name: 'coding', routes: [{ account: 'fixture', model: 'haiku', effort: null }] }],
   });
@@ -1224,11 +1237,16 @@ test('gateway discovery enforces 10-page and 1,000-tool caps and handles missing
     ['paged', 'not-gateway'],
     ['crowded', 'not-gateway'],
     ['malformed', 'not-gateway'],
+    ['malformed-page2', 'not-gateway'],
   ]);
+  assert.deepEqual(Object.keys(body.servers.find(s => s.name === 'malformed-page2')).sort(), ['listedAt', 'name', 'resource', 'state']);
+  assert.equal(malformedPage2SawCursor2, true);
   assert.equal(paged.requests.filter(req => req.body?.method === 'tools/list').length, 10);
   assert.equal(paged.requests.some(req => req.body?.method === 'tools/call'), false);
   assert.equal(crowded.requests.some(req => req.body?.method === 'tools/call'), false);
   assert.equal(malformed.requests.some(req => req.body?.method === 'tools/call'), false);
+  assert.equal(malformedPage2.requests.filter(req => req.body?.method === 'tools/list').length, 1);
+  assert.equal(malformedPage2.requests.some(req => req.body?.method === 'tools/call'), false);
 });
 
 test('gateway discovery runs at most 4 listings at once', async t => {

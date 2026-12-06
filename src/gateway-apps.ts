@@ -255,7 +255,7 @@ async function discoverGateway(
       send({ method: 'tools/list', id, params: cursor ? { cursor } : {} });
       const listed = await reply(id);
       if (listed.error) return { state: 'error', listedAt, error: displayText(redact(listed.error), 200) };
-      if (!Array.isArray(listed.result?.tools)) break;
+      if (!Array.isArray(listed.result?.tools)) return { state: 'not-gateway', listedAt };
       for (const tool of listed.result.tools) {
         if (!record(tool) || typeof tool.name !== 'string' || seenTools.has(tool.name)) continue;
         seenTools.add(tool.name);
