@@ -11,7 +11,7 @@ import { staleHostWarnings } from './host-builds.js';
 import { hostToolHealth } from './host-tools.js';
 import { canonicalUrl, readMcpAuthIndex } from './mcp-auth.js';
 import { blockedReason, recordProviderBlock, routeRestriction } from './router.js';
-import { activeCaps, liftRecoveredCaps, readRuns, type Cap } from './state.js';
+import { activeCaps, liftRecoveredCaps, readRuns, startCapRecheck } from './state.js';
 import type { Class, Account, Failure, Group, Preflight, Provider, Route, UsageFailure, Window } from './types.js';
 import { matchesUsageScope } from './usage.js';
 
@@ -49,12 +49,16 @@ function probe(account: Account, route: Route, probeOptIn: boolean): Promise<Pre
   return adapters[account.provider].preflight(account, route);
 }
 
-async function check(account: Account, caps?: Cap[], { probeOptIn = false } = {}) {
+async function check(account: Account, { caps = activeCaps(), probeOptIn = false, trackCapCheck = false } = {}) {
   const blocked = blockedReason(account, caps);
   const pendingOptIn = blocked ? undefined : optIn(account);
   const restriction = blocked?.reason ?? pendingOptIn;
   const route: Route = { account: account.id, model: '', effort: null };
-  const result = blocked || (pendingOptIn && !probeOptIn) ? undefined : await probe(account, route, probeOptIn);
+  const shouldProbe = !blocked && (!pendingOptIn || probeOptIn);
+  const recheck = shouldProbe && trackCapCheck && account.provider !== 'agy' &&
+    caps.some(cap => cap.account === account.id && cap.scope !== 'blocked') ? await startCapRecheck(account) : undefined;
+  const checkedAt = recheck?.checkedAt ?? Date.now();
+  const result = shouldProbe ? await probe(account, route, probeOptIn) : undefined;
   const failedProbe = result && !result.ok ? result : undefined;
   const status: AccountStatus = {
     usable: !restriction && result?.ok === true,
@@ -70,7 +74,7 @@ async function check(account: Account, caps?: Cap[], { probeOptIn = false } = {}
     reason: blocked?.reason ?? failedProbe?.reason ?? pendingOptIn,
     windows: result?.windows ?? [],
   };
-  return { blocked: Boolean(blocked || failedProbe?.blockProvider), result, status };
+  return { blocked: Boolean(blocked || failedProbe?.blockProvider), checkedAt, result, status };
 }
 
 export async function doctor({ accountId, probeOptIn = false, includeClaudeEmail = false }: {
@@ -93,8 +97,7 @@ export async function doctor({ accountId, probeOptIn = false, includeClaudeEmail
   for (const configured of config.accounts) {
     if (accountId !== undefined && configured.id !== accountId) continue;
     const account = absoluteAccount(configured);
-    const checkedAt = Date.now();
-    const { blocked, result, status } = await check(account, undefined, { probeOptIn });
+    const { blocked, checkedAt, result, status } = await check(account, { probeOptIn, trackCapCheck: true });
     if (result?.ok) await liftRecoveredCaps(account.id, checkedAt, result.accountWindows ?? result.windows);
     if (result && !result.ok) await recordProviderBlock(config, account, result);
     const caps = activeCaps().filter(cap => cap.account === account.id);
@@ -153,7 +156,7 @@ export async function discoverAccounts(
   const caps = activeCaps({ readOnly: true });
   for (let index = 0; index < probes.length; index += 4) {
     await Promise.all(probes.slice(index, index + 4).map(async ({ account, result }) => {
-      const { blocked, status } = await check(account, caps, { probeOptIn: true });
+      const { blocked, status } = await check(account, { caps, probeOptIn: true });
       result.check = { ...status, blocked };
     }));
   }

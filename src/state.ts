@@ -8,7 +8,7 @@ import {
   closeSync, constants, fchmodSync, fstatSync, linkSync, lstatSync, openSync, readdirSync, readSync, rmSync, writeFileSync,
 } from 'node:fs';
 import type { Account, Attempt, ClaudeRefusalKind, ClaudeSettingsRefusal, Failure, Job, Origin, Provider, Route, Session, Window } from './types.js';
-import { matchesUsageScope, usageCacheMs } from './usage.js';
+import { matchesUsageScope, usageCacheMs, usageConnection } from './usage.js';
 
 export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiKeySource' | 'hostTools'> &
   Pick<Failure, 'claudeRefusalKind' | 'claudeSettingsRefusal' | 'claudeUsageDiagnostic'> &
@@ -46,7 +46,7 @@ export type RunLog = {
 };
 
 export type Cap = { account: string; scope: string; until: string | null; reason: string; resetAt?: string };
-type StoredCap = Cap & { recordedAt?: number; recheckedAt?: number };
+type StoredCap = Cap & { recordedAt?: number; recheckedAt?: number; recheckedConnection?: string };
 const unknownResetMs = 15 * 60 * 1000;
 
 export function statePath(name: string): string {
@@ -338,7 +338,7 @@ export async function recordClaudePreflight(account: Account,
 export function activeCaps({ readOnly = false } = {}): Cap[] {
   return Object.values(readObject<StoredCap>(statePath('caps.json'), { readOnly }))
     .filter(cap => cap.until === null || Date.parse(cap.until) > Date.now())
-    .map(({ recordedAt, recheckedAt, ...cap }) => cap);
+    .map(({ recordedAt, recheckedAt, recheckedConnection, ...cap }) => cap);
 }
 
 export async function recordCap(account: string, scope: string, reason: string, resetAt?: string): Promise<void> {
@@ -355,21 +355,30 @@ export async function recordCap(account: string, scope: string, reason: string, 
     }
     caps[key].recordedAt = Date.now();
     delete caps[key].recheckedAt;
+    delete caps[key].recheckedConnection;
     atomicJson(path, caps);
   });
 }
 
-/** Reserve one recheck per usage-cache interval across independent runs. */
-export async function startCapRecheck({ account, scope }: Cap): Promise<number | undefined> {
+/** Share the Settings meter's freshness across the account's existing caps and CLI processes. */
+export async function startCapRecheck(account: Account, scope?: string) {
   const path = statePath('caps.json');
+  const connection = createHash('sha256').update(usageConnection(account)).digest('hex');
   return withLock(path, () => {
     const caps = readObject<StoredCap>(path);
-    const cap = caps[`${account}:${scope}`];
-    const now = Date.now();
-    if (!cap?.until || Date.parse(cap.until) <= now || now - (cap.recheckedAt ?? 0) < usageCacheMs) return;
-    cap.recheckedAt = now;
-    atomicJson(path, caps);
-    return now;
+    const checkedAt = Date.now();
+    const active = Object.values(caps).filter(cap => cap.account === account.id && cap.scope !== 'blocked' &&
+      cap.until !== null && Date.parse(cap.until) > checkedAt);
+    if (scope !== undefined) {
+      const cap = active.find(cap => cap.scope === scope);
+      if (!cap || (cap.recheckedConnection === connection && checkedAt - (cap.recheckedAt ?? 0) < usageCacheMs)) return;
+    }
+    for (const cap of active) {
+      cap.recheckedAt = checkedAt;
+      cap.recheckedConnection = connection;
+    }
+    if (active.length) atomicJson(path, caps);
+    return { checkedAt, multipleScopes: active.length > 1 };
   });
 }
 

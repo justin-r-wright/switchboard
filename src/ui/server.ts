@@ -21,7 +21,7 @@ import { toolChat } from '../tool-chat.js';
 import { readClaudePreflights, withConfigWrite } from '../state.js';
 import { hasProviderLog, readProviderLog, readTimeline, runIdPattern } from '../timeline.js';
 import type { UsageFailure } from '../types.js';
-import { usageCacheMs } from '../usage.js';
+import { usageCacheMs, usageConnection as connection } from '../usage.js';
 import { defaultUiPort, loopback, newSecret, uiAccess, uiSecret } from './access.js';
 import { uiMcpAuth, type McpAuthOptions } from './mcp-auth.js';
 import { copySignIn, reuseOffer, signInInstructions } from './sign-in.js';
@@ -130,11 +130,6 @@ async function savedToolConfig() {
     await indexSavedTools().catch(() => {});
     return read();
   } catch { return null; }
-}
-
-function connection(account: Account) {
-  return JSON.stringify([account.id, account.provider, account.home, account.bin,
-    account.overageOffConfirmed === true, account.riskAccepted === true]);
 }
 
 function optionalStrings(value: unknown): boolean {

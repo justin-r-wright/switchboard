@@ -559,6 +559,44 @@ test('usage coalesces cached reads and retains the last capped snapshot after a 
   assert.equal(changed.updatedAt, undefined);
 });
 
+test('a capped route reuses the fresh usage check from settings across CLI processes', async t => {
+  const root = isolate(t);
+  const home = join(root, 'codex-cap-recheck');
+  mkdirSync(home);
+  writeFileSync(join(home, 'config.json'), JSON.stringify({
+    ordinaryUsageAllowed: true, rateLimits: { limitId: 'codex', primary: { usedPercent: 100 } },
+  }), { mode: 0o600 });
+  saveConfig({ version: 1, accounts: [
+    { id: 'codex', provider: 'codex', home },
+    { id: 'backup', provider: 'claude', home: join(root, 'ok') },
+  ], classes: [{ name: 'coding', routes: [
+    { account: 'codex', model: 'gpt-6.2-sol', effort: 'xhigh' },
+    { account: 'backup', model: 'haiku', effort: 'low' },
+  ] }] });
+  await recordCap('codex', '*', 'Codex ordinary usage limit reached', '2038-01-19T03:14:07.000Z');
+
+  const { line } = await launchUiCli(t, ['--port', String(await freePort())], root);
+  const url = new URL(line);
+  const headers = await uiHeaders(url.origin, url.hash.slice(1));
+  const refreshed = await fetch(`${url.origin}/api/usage?account=codex`, { method: 'POST', headers });
+  assert.equal(refreshed.status, 200);
+  const [codex] = (await refreshed.json()).accounts;
+  assert.equal(codex.capped, true);
+  assert.equal(codex.windows[0].remainingPercent, 0);
+  const reads = () => readFileSync(join(root, 'codex-usage-reads'), 'utf8');
+  assert.equal(reads(), 'read\n');
+
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+  for (let count = 0; count < 2; count++) {
+    const { stdout } = await promisify(execFile)(process.execPath, [cli, 'run', 'coding', '--', 'fixture prompt'],
+      { cwd: root, timeout: 15_000 });
+    assert.equal(stdout.trim(), 'ok');
+    assert.deepEqual(readRuns(1)[0].attempts.map(({ account, outcome }) => [account, outcome]),
+      [['codex', 'skipped'], ['backup', 'ok']]);
+  }
+  assert.equal(reads(), 'read\n');
+});
+
 test('Analytics range and buckets use Pacific midnight and stay correct across both DST transitions', t => {
   isolate(t);
   const spring = analyticsHistory('today', undefined, Date.parse('2026-03-08T18:00:00Z'));
@@ -2978,10 +3016,10 @@ async function probePortFree(port) {
   });
 }
 
-async function launchUiCli(t, args) {
+async function launchUiCli(t, args, cwd) {
   const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
   const child = spawn(process.execPath, [cli, 'ui', ...args], {
-    stdio: ['ignore', 'pipe', 'pipe'],
+    cwd, stdio: ['ignore', 'pipe', 'pipe'],
   });
   const exited = once(child, 'exit').catch(() => {});
   let stdout = '';
