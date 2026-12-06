@@ -7,6 +7,10 @@ export const toolsUsage = `switchboard tools add <name|url|command> [--class <c>
   switchboard tools pending [--json]`;
 
 export async function runToolsCli([command, ...args]: string[], deps: ToolAddDeps = {}): Promise<number> {
+  if (command === '--help' || command === '-h') {
+    console.log(toolsUsage);
+    return 0;
+  }
   if (command === 'pending' && (args.length === 0 || (args.length === 1 && args[0] === '--json'))) {
     let adds;
     try { adds = waitingToolAdds(listToolAdds(deps)); }
