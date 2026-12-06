@@ -7,23 +7,18 @@ import { keyStore } from './mcp-keys.js';
 import { guardedFetch, McpNetworkError, record } from './mcp-network.js';
 import { initializeMessage } from './mcp-oauth.js';
 import { runProxy } from './mcp-proxy.js';
+import { listAllTools, type ListedTool } from './mcp-tool-list.js';
 import { displayText, redact } from './redact.js';
 import { keychainStore } from './secret-store.js';
 import type { ToolAddDeps } from './tool-adds.js';
 import type { Config } from './types.js';
 
 const cacheTtlMs = 10 * 60_000;
-const discoveryTimeoutMs = 15_000;
-const maxPages = 10;
-const maxTools = 1000;
+const defaultDiscoveryTimeoutMs = 15_000;
 const maxApps = 100;
 const maxConcurrent = 4;
 
-type ListedTool = {
-  name: string;
-  inputSchema?: Record<string, unknown>;
-  annotations?: Record<string, unknown>;
-};
+export type GatewayAppsOptions = ToolAddDeps & { discoveryTimeoutMs?: number };
 
 // One kept catalog entry. `rawId` is the id exactly as the gateway sent it and decides every rule;
 // `id` is only its display form.
@@ -188,7 +183,7 @@ async function discoverGateway(
   name: string,
   resource: string,
   credential: 'oauth' | 'key' | 'none',
-  options: ToolAddDeps,
+  options: GatewayAppsOptions,
   now: () => number,
 ): Promise<DiscoveryResult> {
   const listedAt = new Date(now()).toISOString();
@@ -196,7 +191,10 @@ async function discoverGateway(
   const stdout = new PassThrough();
   const stderr = new PassThrough();
   stderr.resume();
-  const timeout = AbortSignal.any([AbortSignal.timeout(discoveryTimeoutMs), ...(options.signal ? [options.signal] : [])]);
+  const timeout = AbortSignal.any([
+    AbortSignal.timeout(options.discoveryTimeoutMs ?? defaultDiscoveryTimeoutMs),
+    ...(options.signal ? [options.signal] : []),
+  ]);
   const output = createInterface({ input: stdout });
   const lines = output[Symbol.asyncIterator]();
   const stop = () => { output.close(); stdin.destroy(); };
@@ -225,18 +223,22 @@ async function discoverGateway(
     timeout.throwIfAborted();
     stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
   };
-  async function reply(id: number): Promise<{ result?: Record<string, unknown>; error?: string }> {
+  // The JSON-RPC reply to request `id`, as the server sent it.
+  async function received(id: number | string): Promise<Record<string, unknown>> {
     for (;;) {
       const line = await lines.next();
-      if (line.done) return { error: 'connection closed' };
+      if (line.done) return { error: { message: 'connection closed' } };
       const message: unknown = JSON.parse(line.value);
-      if (!record(message) || message.id !== id || Object.hasOwn(message, 'method')) continue;
-      if (record(message.error)) {
-        const msg = typeof message.error.message === 'string' ? message.error.message : 'request failed';
-        return { error: msg };
-      }
-      return { result: record(message.result) ? message.result : undefined };
+      if (record(message) && message.id === id && !Object.hasOwn(message, 'method')) return message;
     }
+  }
+  async function reply(id: number): Promise<{ result?: Record<string, unknown>; error?: string }> {
+    const message = await received(id);
+    if (record(message.error)) {
+      const msg = typeof message.error.message === 'string' ? message.error.message : 'request failed';
+      return { error: msg };
+    }
+    return { result: record(message.result) ? message.result : undefined };
   }
 
   try {
@@ -246,31 +248,22 @@ async function discoverGateway(
     if (!init.result) return { state: 'error', listedAt, error: displayText(redact(init.error ?? 'failed to initialize'), 200) };
     send({ method: 'notifications/initialized' });
 
-    const tools: ListedTool[] = [];
-    const seenTools = new Set<string>();
-    let cursor: string | undefined;
-    const cursors = new Set<string>();
-    for (let page = 0; page < maxPages && tools.length < maxTools; page++) {
-      const id = nextId++;
+    const listing = await listAllTools(cursor => {
+      // A string id, as in the run proxy's own listing, so the server gets the same request from both.
+      const id = `switchboard-list-${nextId++}`;
       send({ method: 'tools/list', id, params: cursor ? { cursor } : {} });
-      const listed = await reply(id);
-      if (listed.error) return { state: 'error', listedAt, error: displayText(redact(listed.error), 200) };
-      if (!Array.isArray(listed.result?.tools)) return { state: 'not-gateway', listedAt };
-      for (const tool of listed.result.tools) {
-        if (!record(tool) || typeof tool.name !== 'string' || seenTools.has(tool.name)) continue;
-        seenTools.add(tool.name);
-        tools.push({
-          name: tool.name,
-          inputSchema: record(tool.inputSchema) ? tool.inputSchema : undefined,
-          annotations: record(tool.annotations) ? tool.annotations : undefined,
-        });
-        if (tools.length === maxTools) break;
-      }
-      const nextCursor = listed.result.nextCursor;
-      if (typeof nextCursor !== 'string' || !nextCursor || nextCursor.length > 4096 || cursors.has(nextCursor)) break;
-      cursor = nextCursor;
-      cursors.add(cursor);
+      return received(id);
+    });
+    // A request that failed may work next time: `error`, which isn't cached. Any other failed listing is how
+    // this server answers, and the run proxy refuses a per-app pick on it, so no pick is offered.
+    if (!listing.ok && listing.reason === 'request') {
+      return { state: 'error', listedAt, error: displayText(redact(listing.message), 200) };
     }
+    if (!listing.ok) return { state: 'not-gateway', listedAt };
+    // Each name once: the first entry with a name is the one that's read.
+    const firstByName = new Map<string, ListedTool>();
+    for (const tool of listing.tools) if (!firstByName.has(tool.name)) firstByName.set(tool.name, tool);
+    const tools = [...firstByName.values()];
 
     const prefix = detectGatewayPrefix(tools);
     if (!prefix) return { state: 'not-gateway', listedAt };
@@ -298,7 +291,7 @@ async function discoverGateway(
   }
 }
 
-export function uiGatewayApps(options: ToolAddDeps = {}) {
+export function uiGatewayApps(options: GatewayAppsOptions = {}) {
   const now = options.now ?? Date.now;
   type InFlight = {
     generation: number;

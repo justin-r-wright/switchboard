@@ -9,12 +9,20 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 
 import { saveConfig } from '../dist/config.js';
-import { recordMcpServers, updateAuthEntry } from '../dist/mcp-auth.js';
+import { authEntry, recordMcpServers, updateAuthEntry } from '../dist/mcp-auth.js';
 import { storeKeyCredential } from '../dist/mcp-keys.js';
 import { runProxy } from '../dist/mcp-proxy.js';
 import { createUiServer } from '../dist/ui/server.js';
 import { startGatewayMcpFixture } from './fixtures/gateway-mcp-server.mjs';
 import { startOAuthMcpFixture } from './fixtures/oauth-mcp-server.mjs';
+import {
+  catalogReplyScenarios,
+  detectionScenarios,
+  healthyPages,
+  listingScenarios,
+  SCRIPTED_RESOURCE,
+  scriptedServer,
+} from './fixtures/scripted-mcp-server.mjs';
 import { uiHeaders } from './ui-access.mjs';
 
 const mcp = (method, id, params = {}) => ({
@@ -90,6 +98,7 @@ async function startSettings(t, store, options = {}) {
       fetch: opts.fetch ?? fetch,
       lookup: opts.lookup,
       now: opts.now ?? (() => Date.now()),
+      ...(opts.discoveryTimeoutMs === undefined ? {} : { discoveryTimeoutMs: opts.discoveryTimeoutMs }),
     },
   });
   server.listen(0, '127.0.0.1');
@@ -1380,4 +1389,263 @@ test('gateway discovery reports exact state shapes and errors when signed-in cre
   assert.equal(okCalls.length, 1);
   assert.equal(okCalls[0].body.params.name, 'gw_list_apps');
   assert.deepEqual(okCalls[0].body.params.arguments, {});
+});
+
+test('discovery and the run proxy agree on every listing', async t => {
+  const { store } = isolatedState(t);
+  let current = scriptedServer({ pages: healthyPages() });
+  const ui = await startSettings(t, store, {
+    lookup: async () => [{ address: '127.0.0.1' }],
+    fetch: (input, init) => current.fetch(input, init),
+  });
+  await recordMcpServers([{ type: 'http', name: 'gw', url: SCRIPTED_RESOURCE, headers: {} }], 'switchboard');
+  await updateAuthEntry(SCRIPTED_RESOURCE, row => { row.status = 'open'; });
+  await ui.save({
+    version: 1,
+    accounts: [{ id: 'fixture', home: 'ok', provider: 'claude' }],
+    toolServers: [{ name: 'gw', type: 'http', url: SCRIPTED_RESOURCE }],
+    classes: [{ name: 'coding', routes: [{ account: 'fixture', model: 'haiku', effort: null }] }],
+  });
+
+  const within = (promise, ms, what) => Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(what + ' timed out')), ms).unref()),
+  ]);
+
+  async function runDiscovery(scenario) {
+    current = scriptedServer(scenario);
+    await updateAuthEntry(SCRIPTED_RESOURCE, row => { row.status = 'open'; });
+    const response = await ui.api('gateway-apps?refresh=1');
+    assert.equal(response.status, 200);
+    const view = (await response.json()).servers?.[0] ?? {};
+    const alpha = view.apps?.find(app => app.id === 'alpha');
+    return {
+      state: view.state,
+      ...(view.error ? { error: view.error } : {}),
+      alpha: alpha && { ref: alpha.ref, tools: alpha.tools, status: alpha.status },
+      lists: current.log.filter(entry => entry.kind === 'list').length,
+      listIds: [...new Set(current.log.filter(entry => entry.kind === 'list').map(entry => entry.idType))].join(','),
+      calls: current.log.filter(entry => entry.kind === 'call').map(entry => entry.name),
+      authRow: authEntry(SCRIPTED_RESOURCE)?.status,
+    };
+  }
+
+  async function runFilteredProxy(scenario) {
+    const server = scriptedServer(scenario);
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    stderr.resume();
+    const done = runProxy({
+      stdin, stdout, stderr, url: SCRIPTED_RESOURCE, name: 'gw', apps: ['alpha'], store, keys: store, credential: 'none',
+      fetch: server.fetch, env: {},
+    });
+    const rl = createInterface({ input: stdout });
+    const lines = rl[Symbol.asyncIterator]();
+    const received = [];
+    let serial = 0;
+    const request = async (method, params) => {
+      const id = ++serial;
+      stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+      for (;;) {
+        const line = await within(lines.next(), 20_000, method);
+        if (line.done) throw new Error('proxy closed');
+        const message = JSON.parse(line.value);
+        received.push(message);
+        if (message.id === id && !Object.hasOwn(message, 'method')) return message;
+      }
+    };
+    try {
+      await request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+      stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+      const names = [];
+      const seen = new Set();
+      let cursor;
+      let listError;
+      for (let page = 0; page < 40; page++) {
+        const reply = await request('tools/list', cursor === undefined ? {} : { cursor });
+        for (const tool of Array.isArray(reply.result?.tools) ? reply.result.tools : []) names.push(tool?.name);
+        if (reply.error && typeof reply.error === 'object') { listError = reply.error; break; }
+        const next = reply.result?.nextCursor;
+        if (typeof next !== 'string' || !next || seen.has(next)) break;
+        seen.add(next);
+        cursor = next;
+      }
+      const call = await request('tools/call', { name: 'alpha_one', arguments: {} });
+      const gatewayCall = await request('tools/call', { name: 'gw_call_read', arguments: {} });
+      return {
+        listed: !listError,
+        ...(listError ? { listError: `${listError.code} ${listError.message}` } : {}),
+        names,
+        call: call.error ? call.error.code : 'ok',
+        gatewayCall: gatewayCall.error ? gatewayCall.error.code : 'ok',
+        longestOwnListing: server.log.filter(entry => entry.kind === 'list' && entry.own)
+          .reduce((runs, entry) => { if (entry.first) runs.push(0); runs[runs.length - 1]++; return runs; }, [0])
+          .reduce((most, run) => Math.max(most, run), 0),
+        upstreamCalls: server.log.filter(entry => entry.kind === 'call').map(entry => entry.name),
+        ownListIds: [...new Set(server.log.filter(entry => entry.kind === 'list' && entry.own).map(entry => entry.idType))].join(','),
+        privateReplies: received.filter(message => typeof message.id === 'string').length,
+      };
+    } finally {
+      stdin.end();
+      await within(done, 10_000, 'proxy shutdown').catch(() => {});
+      rl.close();
+    }
+  }
+
+  const scenarios = listingScenarios();
+  assert.equal(scenarios.length, 255);
+  for (const scenario of scenarios) {
+    const label = `[${scenario.family}] ${scenario.id}`;
+    const d = await runDiscovery(scenario);
+    const p = await runFilteredProxy(scenario);
+    const offered = d.state === 'ok' && Boolean(d.alpha?.ref);
+    const passed = [...new Set(p.names)];
+
+    // I3: nothing leaks.
+    assert.ok(p.names.every(name => typeof name === 'string' && name.startsWith('alpha_')), `${label}: leaked tool name`);
+    assert.notEqual(p.gatewayCall, 'ok', `${label}: gateway tool call succeeded`);
+    assert.ok(p.upstreamCalls.every(name => String(name).startsWith('alpha_')), `${label}: upstream call leaked`);
+    assert.equal(p.privateReplies, 0, `${label}: switchboard-list reply reached client`);
+
+    // I1 & I2: no dead pick, same count.
+    if (offered) {
+      assert.equal(p.listed, true, `${label}: I1 dead pick`);
+      assert.equal(d.alpha.tools, passed.length, `${label}: I2 count mismatch`);
+      if (passed.includes('alpha_one')) assert.equal(p.call, 'ok', `${label}: alpha_one call failed`);
+    }
+
+    assert.ok(d.lists <= 10 && p.longestOwnListing <= 10, `${label}: exceeded 10 pages`);
+    if (d.state !== 'ok' && d.state !== 'error') assert.equal(d.calls.length, 0, `${label}: called tool without gateway`);
+    assert.ok(d.calls.every(name => name === 'gw_list_apps') && d.calls.length <= 1, `${label}: unexpected tools/call`);
+    if (d.lists > 0) assert.equal(d.listIds, 'string', `${label}: discovery sent non-string list id`);
+    if (p.ownListIds) assert.equal(p.ownListIds, 'string', `${label}: proxy sent non-string list id`);
+    assert.equal(d.authRow, 'open', `${label}: auth row mutated`);
+
+    // L10 & L11 outcomes.
+    assert.equal(d.state, scenario.want.discovery, `${label}: discovery state`);
+    assert.equal(p.listed ? 'ok' : 'fail', scenario.want.proxy, `${label}: proxy listed`);
+    if (scenario.want.discovery === 'ok' && scenario.want.alpha !== undefined) {
+      assert.equal(d.alpha?.tools, scenario.want.alpha, `${label}: alpha tool count`);
+    }
+    if (scenario.want.lists !== undefined) assert.equal(d.lists, scenario.want.lists, `${label}: discovery list requests`);
+    if (!p.listed && scenario.want.proxy === 'fail') {
+      assert.match(p.listError, /^-32000 gw: couldn't list tools for this class's app filter$/, `${label}: proxy error`);
+    }
+    if (!p.listed) assert.equal(p.call, -32000, `${label}: tools/call after failed listing`);
+  }
+});
+
+test('gateway detection follows the decision table', async t => {
+  const { store } = isolatedState(t);
+  let current = scriptedServer({ pages: healthyPages() });
+  const ui = await startSettings(t, store, {
+    lookup: async () => [{ address: '127.0.0.1' }],
+    fetch: (input, init) => current.fetch(input, init),
+  });
+  await recordMcpServers([{ type: 'http', name: 'gw', url: SCRIPTED_RESOURCE, headers: {} }], 'switchboard');
+  await updateAuthEntry(SCRIPTED_RESOURCE, row => { row.status = 'open'; });
+  await ui.save({
+    version: 1,
+    accounts: [{ id: 'fixture', home: 'ok', provider: 'claude' }],
+    toolServers: [{ name: 'gw', type: 'http', url: SCRIPTED_RESOURCE }],
+    classes: [{ name: 'coding', routes: [{ account: 'fixture', model: 'haiku', effort: null }] }],
+  });
+
+  const scenarios = detectionScenarios();
+  assert.equal(scenarios.length, 32);
+  for (const scenario of scenarios) {
+    current = scriptedServer(scenario);
+    const res = await ui.api('gateway-apps?refresh=1');
+    assert.equal(res.status, 200);
+    const view = (await res.json()).servers[0];
+    const calls = current.log.filter(entry => entry.kind === 'call').map(entry => entry.name);
+    assert.equal(view.state, scenario.want.discovery, scenario.id);
+    if (scenario.want.discovery === 'ok') {
+      const alpha = view.apps?.find(app => app.id === 'alpha');
+      assert.equal(alpha?.tools, scenario.want.alpha, scenario.id);
+      assert.deepEqual(calls, ['gw_list_apps'], scenario.id);
+    } else {
+      assert.deepEqual(calls, [], scenario.id);
+    }
+  }
+});
+
+test('gateway catalog reply follows the decision table', async t => {
+  const { store } = isolatedState(t);
+  let current = scriptedServer({ pages: healthyPages() });
+  const ui = await startSettings(t, store, {
+    lookup: async () => [{ address: '127.0.0.1' }],
+    fetch: (input, init) => current.fetch(input, init),
+  });
+  await recordMcpServers([{ type: 'http', name: 'gw', url: SCRIPTED_RESOURCE, headers: {} }], 'switchboard');
+  await updateAuthEntry(SCRIPTED_RESOURCE, row => { row.status = 'open'; });
+  await ui.save({
+    version: 1,
+    accounts: [{ id: 'fixture', home: 'ok', provider: 'claude' }],
+    toolServers: [{ name: 'gw', type: 'http', url: SCRIPTED_RESOURCE }],
+    classes: [{ name: 'coding', routes: [{ account: 'fixture', model: 'haiku', effort: null }] }],
+  });
+
+  const scenarios = catalogReplyScenarios();
+  assert.equal(scenarios.length, 25);
+  for (const scenario of scenarios) {
+    current = scriptedServer(scenario);
+    const res = await ui.api('gateway-apps?refresh=1');
+    assert.equal(res.status, 200);
+    const view = (await res.json()).servers[0];
+    assert.equal(view.state, scenario.want.discovery, scenario.id);
+    if (scenario.want.discovery === 'ok') {
+      assert.equal(view.apps?.length, scenario.want.rows, scenario.id);
+      if (scenario.want.alpha !== undefined) {
+        assert.equal(view.apps.find(app => app.id === 'alpha')?.tools, scenario.want.alpha, scenario.id);
+      }
+    } else {
+      assert.equal(typeof view.error, 'string', scenario.id);
+      assert.ok(view.error.length > 0, scenario.id);
+      if (scenario.want.error) assert.equal(view.error, scenario.want.error, scenario.id);
+    }
+  }
+});
+
+test('gateway discovery gives up after its time budget', async t => {
+  const { store } = isolatedState(t);
+  let current = scriptedServer({ pages: healthyPages() });
+  const ui = await startSettings(t, store, {
+    discoveryTimeoutMs: 150,
+    lookup: async () => [{ address: '127.0.0.1' }],
+    fetch: (input, init) => current.fetch(input, init),
+  });
+  await recordMcpServers([{ type: 'http', name: 'gw', url: SCRIPTED_RESOURCE, headers: {} }], 'switchboard');
+  await updateAuthEntry(SCRIPTED_RESOURCE, row => { row.status = 'open'; });
+  await ui.save({
+    version: 1,
+    accounts: [{ id: 'fixture', home: 'ok', provider: 'claude' }],
+    toolServers: [{ name: 'gw', type: 'http', url: SCRIPTED_RESOURCE }],
+    classes: [{ name: 'coding', routes: [{ account: 'fixture', model: 'haiku', effort: null }] }],
+  });
+
+  const hungCases = [
+    { name: 'initialize never answers', scenario: { pages: healthyPages(), initHang: true }, lists: 0, calls: 0 },
+    { name: 'tools/list page 1 never answers', scenario: { pages: [{ hang: true }] }, lists: 1, calls: 0 },
+    { name: 'tools/list page 2 never answers', scenario: { pages: [{ ...healthyPages()[0], next: 'c1' }, { hang: true }] }, lists: 2, calls: 0 },
+    { name: 'gw_list_apps never answers', scenario: { pages: healthyPages(), catalogHang: true }, lists: 1, calls: 1 },
+  ];
+
+  for (const hc of hungCases) {
+    current = scriptedServer(hc.scenario);
+    const first = (await (await ui.api('gateway-apps?refresh=1')).json()).servers[0];
+    assert.equal(first.state, 'error', hc.name);
+    assert.equal(typeof first.error, 'string', hc.name);
+    assert.ok(first.error.length > 0, hc.name);
+    assert.equal(typeof first.listedAt, 'string', hc.name);
+    assert.equal(current.log.filter(entry => entry.kind === 'list').length, hc.lists, hc.name);
+    assert.equal(current.log.filter(entry => entry.kind === 'call').length, hc.calls, hc.name);
+
+    // Timeout errors are not cached: the next call without ?refresh=1 lists again.
+    current = scriptedServer({ pages: healthyPages() });
+    const again = (await (await ui.api('gateway-apps')).json()).servers[0];
+    assert.equal(again.state, 'ok', hc.name);
+    assert.equal(current.log.filter(entry => entry.kind === 'list').length, 1, hc.name);
+  }
 });

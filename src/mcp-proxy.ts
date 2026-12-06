@@ -10,6 +10,7 @@ import {
 import { keyHeader, keyStore, loadKeyCredential, rejectKey } from './mcp-keys.js';
 import { bearerChallenge, boundedJson, record, unsafeNetworkEnv } from './mcp-network.js';
 import { nearingExpiry, refreshTokens, rejectAccess } from './mcp-oauth.js';
+import { listAllTools } from './mcp-tool-list.js';
 import { displayText } from './redact.js';
 import { keychainStore, SecretStoreError, type SecretStore } from './secret-store.js';
 
@@ -32,8 +33,6 @@ type ProxyOptions = {
 };
 const maxLine = 16 * 1024 ** 2;
 const maxResponse = 32 * 1024 ** 2;
-const maxFilterPages = 10;
-const maxFilterTools = 1000;
 const signedOut = 'signed out — sign in again in Switchboard → Connect apps';
 
 class ProxyError extends Error {
@@ -325,11 +324,7 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, apps
   async function refreshFilterCatalog() {
     const listError = new ProxyError(-32000, "couldn't list tools for this class's app filter", 'app_filter_list_failed');
     try {
-      const names = new Set<string>();
-      let totalTools = 0;
-      let cursor: string | undefined;
-      const cursors = new Set<string>();
-      for (let page = 0; page < maxFilterPages; page++) {
+      const listing = await listAllTools(async cursor => {
         const id = `switchboard-list-${++listSerial}`;
         const request: Message = { jsonrpc: '2.0', id, method: 'tools/list', params: cursor ? { cursor } : {} };
         let responseMsg: Message | undefined;
@@ -338,22 +333,10 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, apps
             responseMsg = reply;
           }
         });
-        if (!responseMsg || record(responseMsg.error) || !record(responseMsg.result) || !Array.isArray(responseMsg.result.tools)) {
-          throw listError;
-        }
-        for (const tool of responseMsg.result.tools) {
-          if (!record(tool) || typeof tool.name !== 'string') continue;
-          totalTools++;
-          if (totalTools > maxFilterTools) throw listError;
-          names.add(tool.name);
-        }
-        const nextCursor = responseMsg.result.nextCursor;
-        if (nextCursor === undefined || nextCursor === null || nextCursor === '') break;
-        if (typeof nextCursor !== 'string' || nextCursor.length > 4096 || cursors.has(nextCursor)) throw listError;
-        if (page === maxFilterPages - 1) throw listError;
-        cursor = nextCursor;
-        cursors.add(cursor);
-      }
+        return responseMsg;
+      });
+      if (!listing.ok) throw listError;
+      const names = new Set(listing.tools.map(tool => tool.name));
       filterCatalog = { names, gatewayPrefixes: computeGatewayPrefixes(names) };
     } catch (error) {
       if (error instanceof SecretStoreError && resource) {
