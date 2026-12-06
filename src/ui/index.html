@@ -1738,8 +1738,16 @@ code.arg{display:inline-block;max-width:100%;overflow-wrap:anywhere;padding:0 5p
   .tc-added>.lnk{grid-column:2}
 }
 
-/* Very narrow phones: the top bar already runs ~2px wide at 320 on main; this keeps it inside. */
-@media (max-width:360px){.top{padding:0 var(--s3);gap:var(--s1)}}
+/* Keep the top bar within the viewport when the usage dial shows an account count. */
+@media (max-width:360px){
+  .top{padding:0 var(--s2);gap:var(--s1)}
+  .top .sp{display:none}
+  .logo{margin-right:auto;min-width:0;gap:var(--s1);font-size:var(--fs-3)}
+  .logo i{flex:none}
+  .logo span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #connect-button{padding:0 var(--s1)}
+  .dial .more{padding-right:2px}
+}
 /* ≤640: status chip drops under the name so the name and pen stay on one line */
 @media (max-width:640px){
   .tc-side{display:contents}
@@ -1982,7 +1990,7 @@ code.arg{display:inline-block;max-width:100%;overflow-wrap:anywhere;padding:0 5p
 </head>
 <body>
 <header class="top">
-  <div class="logo"><i aria-hidden="true"></i>Switchboard</div>
+  <div class="logo"><i aria-hidden="true"></i><span>Switchboard</span></div>
   <span class="sp"></span>
   <button type="button" class="btn connect addtool" id="add-tool-button" aria-pressed="false" aria-label="Add a tool">
     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
@@ -7835,6 +7843,9 @@ const signIns = (() => {
     const retryId = rowId(server, '-gw-retry');
     const appsHeadingId = rowId(server, '-gw-apps-heading');
     const isError = current?.state === 'error' || Boolean(loadError);
+    const needsSignIn = current?.state === 'sign-in required' ||
+      (!current && (server.status === 'needs-sign-in' || server.status === 'sign-in-again'));
+    const signInPrompt = () => el('span', { class: 'muted' }, `Sign in to ${gwName} first to list its apps.`);
 
     if (loading && !current && !lastGood) {
       if (server.status !== 'signed-in' && !usage.hasAppPicks) return null;
@@ -7849,22 +7860,22 @@ const signIns = (() => {
         el('span', { class: 'sr-only', role: 'status' }, `Listing ${gwName}'s apps…`));
     }
 
-    if ((current?.state === 'sign-in required' || (!current && !lastGood && server.status !== 'signed-in' && !isError)) && !usage.hasAppPicks) {
-      if (current?.state !== 'sign-in required') return null;
+    if (current?.state === 'sign-in required' && !usage.hasAppPicks) {
       return el('section', { class: 'gw-apps line', 'aria-label': `${gwName}'s apps` },
         el('div', { class: 'gw-h' }, el('h4', { id: appsHeadingId, class: 'k', tabindex: -1 }, 'Apps'),
-          el('span', { class: 'muted' }, `Sign in to ${gwName} first to list its apps.`)));
+          signInPrompt()));
     }
 
     if (current?.state === 'not-gateway' && !usage.hasAppPicks) return null;
 
+    const pickedRows = [...usage.appPicks.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, usedBy]) => ({ missing: { id, usedBy } }));
     if (current?.state === 'ok' || (isError && lastGood)) {
       const data = current?.state === 'ok' ? current : lastGood;
       const listedApps = data.apps ?? [];
       const listedIds = new Set(listedApps.filter(app => app.ref !== null).map(app => splitToolRef(app.ref).app));
-      const missingRows = [...usage.appPicks.entries()]
-        .filter(([appId]) => !listedIds.has(appId))
-        .map(([appId, usedBy]) => ({ missing: { id: appId, usedBy } }));
+      const missingRows = pickedRows.filter(({ missing }) => !listedIds.has(missing.id));
       if (!listedApps.length && !missingRows.length && !isError) {
         return el('section', { class: 'gw-apps line', 'aria-label': `${gwName}'s apps` },
           el('div', { class: 'gw-h' }, el('h4', { id: appsHeadingId, class: 'k', tabindex: -1 }, 'Apps'),
@@ -7922,14 +7933,16 @@ const signIns = (() => {
     if (usage.hasAppPicks || isError) {
       const noListYet = isError || current?.state === 'sign-in required' || !current;
       const errText = current?.error || loadError;
-      const missingRows = [...usage.appPicks.entries()].map(([appId, usedBy]) => ({ missing: { id: appId, usedBy } }));
-      if (!isError && !missingRows.length) return null;
       return el('section', { class: 'gw-apps', 'aria-label': `${gwName}'s apps` },
         el('div', { class: 'gw-h' },
           el('h4', { id: appsHeadingId, class: 'k', tabindex: -1 }, 'Apps'),
-          missingRows.length > 0 && [
-            appDots(missingRows.map(() => 'unk')),
-            el('span', { class: 'cnt' }, el('b', { class: 'num' }, missingRows.length), ' picked'),
+          pickedRows.length > 0 && [
+            appDots(pickedRows.map(() => 'unk')),
+            el('span', { class: 'cnt' }, el('b', { class: 'num' }, pickedRows.length), ' picked'),
+          ],
+          needsSignIn && !isError && [
+            el('span', { class: 'mcp-dot', 'aria-hidden': 'true' }, '·'),
+            signInPrompt(),
           ],
           goClasses()),
         isError && el('div', { class: 'banner warn gw-ban', role: 'alert' },
@@ -7937,10 +7950,10 @@ const signIns = (() => {
           button('Retry', () => void gatewayApps.load({ refresh: true, announceServer: gwName, focusAfter: [retryId, appsHeadingId, rowId(server, '-action')] }), {
             id: retryId, class: 'btn sm',
           })),
-        missingRows.length > 0 && [
+        pickedRows.length > 0 && [
           el('div', { class: 'gw-cols', 'aria-hidden': 'true' },
             el('span', {}, 'App'), el('span', {}, 'Status'), el('span', {}, 'Used by'), el('span')),
-          el('ul', { class: 'gw-list', role: 'list' }, missingRows.map(entry => gatewayAppRow(entry, gwName, usage, noListYet))),
+          el('ul', { class: 'gw-list', role: 'list' }, pickedRows.map(entry => gatewayAppRow(entry, gwName, usage, noListYet))),
         ]);
     }
 
@@ -9595,11 +9608,11 @@ const classTools = (() => {
     else search.removeAttribute('aria-activedescendant');
   }
 
-  function safeToDelete(server) {
-    return server?.inDraft &&
-      !draft.classes.some(cls => cls.tools?.some(ref => ref?.server && splitToolRef(ref.server).server === server.name)) &&
-      !sets().some(set => set.servers.some(name => splitToolRef(name).server === server.name) ||
-        ghosts.get(set)?.some(ghost => splitToolRef(ghost.name).server === server.name));
+  function serverUsageRefs(name) {
+    const classes = draft.classes.filter(cls => cls.tools?.some(ref => ref?.server && splitToolRef(ref.server).server === name));
+    const toolSets = sets().filter(set => set.servers.some(ref => splitToolRef(ref).server === name) ||
+      ghosts.get(set)?.some(ghost => splitToolRef(ghost.name).server === name));
+    return { classes, toolSets };
   }
 
   function pickerOption(state, option, index) {
@@ -9673,6 +9686,8 @@ const classTools = (() => {
     const parentSide = disabled ? (inSet ? 'In this set' : 'In this class') :
       swap ? [el('span', { class: 'swap-i', 'aria-hidden': 'true' }, '⇄'), 'Replaces ' + swap.replaces.join(', ')] :
       seen ? '' : detail;
+    const refs = server?.inDraft && serverUsageRefs(server.name);
+    const used = refs && (refs.classes.length || refs.toolSets.length);
     return el('div', { class: 'pk-option-wrap', role: 'presentation' },
       el('div', { ...attrs, class: 'pk-opt' + (isGatewayParent ? ' gwp' : '') + (active ? ' active' : '') },
       marker(tone, glyph),
@@ -9681,7 +9696,8 @@ const classTools = (() => {
         seen && el('span', { class: 'seen' }, ' · ' + detail)),
       server && el('span', { class: 'u' }, parentSub),
       server && el('span', { class: 'side' + (swap ? ' swap' : '') }, parentSide)),
-      safeToDelete(server) && icon('×', 'Delete unused server ' + server.name, () => deleteUnused(server), { class: 'ib pk-delete' }));
+      server?.inDraft && icon('×', (used ? 'Delete server ' : 'Delete unused server ') + server.name,
+        event => requestDeleteServer(server, event.currentTarget), { id: `tool-picker-delete-${server.name}`, class: 'ib pk-delete' }));
   }
 
   function pickerKey(event, state) {
@@ -9703,9 +9719,9 @@ const classTools = (() => {
       closePicker();
     } else if (event.key === 'Backspace' && (event.metaKey || event.ctrlKey)) {
       const opt = options[state.active];
-      if (!opt?.app && safeToDelete(opt?.server)) {
+      if (!opt?.app && opt?.server?.inDraft) {
         event.preventDefault();
-        deleteUnused(opt.server);
+        requestDeleteServer(opt.server, event.currentTarget);
       }
     }
   }
@@ -9786,21 +9802,92 @@ const classTools = (() => {
     updatePicker(state, byId('tool-search'));
   }
 
-  function deleteUnused(server) {
-    if (!safeToDelete(server) || !picker) return;
+  function requestDeleteServer(server, trigger) {
+    if (!server?.inDraft || !picker) return;
+    const { classes, toolSets } = serverUsageRefs(server.name);
+    if (!classes.length && !toolSets.length) {
+      deleteServer(server);
+      return;
+    }
+    const names = [
+      ...classes.map(cls => cls.name),
+      ...toolSets.map(set => `set ${set.name}`),
+    ];
+    const message = `${capabilityList(names)} ${names.length === 1 ? 'uses' : 'use'} ${server.name}. Deleting it removes ${names.length === 1 ? 'that reference' : 'those references'}. Not saved yet.`;
+    confirmDelete(`Delete server ${server.name}?`, message, trigger, () => deleteServer(server));
+  }
+
+  function deleteServer(server) {
+    if (!server?.inDraft || !picker) return;
     const index = draft.toolServers.findIndex(entry => entry.name === server.name);
     if (index < 0) return;
     const [removed] = draft.toolServers.splice(index, 1);
+    const removedClassRefs = [];
     for (const cls of draft.classes) {
-      if (cls.tools) cls.tools = cls.tools.filter(ref => !(ref?.server && splitToolRef(ref.server).server === server.name));
+      if (!cls.tools?.length) continue;
+      const entries = [];
+      cls.tools = cls.tools.filter((ref, idx) => {
+        if (ref?.server && splitToolRef(ref.server).server === server.name) {
+          entries.push({ ref, idx });
+          return false;
+        }
+        return true;
+      });
+      if (entries.length) removedClassRefs.push({ cls, entries });
     }
+    const removedSetMembers = [];
     for (const set of sets()) {
-      set.servers = set.servers.filter(name => splitToolRef(name).server !== server.name);
+      const members = [];
+      set.servers = set.servers.filter((name, idx) => {
+        if (splitToolRef(name).server === server.name) {
+          members.push({ name, idx });
+          return false;
+        }
+        return true;
+      });
+      const setGhosts = ghosts.get(set);
+      const removedGhosts = [];
+      if (setGhosts?.length) {
+        const keptGhosts = setGhosts.filter((ghost, idx) => {
+          if (splitToolRef(ghost.name).server === server.name) {
+            removedGhosts.push({ ghost, idx });
+            return false;
+          }
+          return true;
+        });
+        if (keptGhosts.length) ghosts.set(set, keptGhosts);
+        else ghosts.delete(set);
+      }
+      if (members.length || removedGhosts.length) removedSetMembers.push({ set, members, removedGhosts });
     }
     editDraft('tool-search');
     toast(`Deleted ${server.name}.`, () => {
       if ([...(draft.toolServers ?? []), ...(draft.toolSets ?? [])].some(entry => entry.name === removed.name)) return;
-      draft.toolServers.splice(index, 0, removed);
+      (draft.toolServers ??= []).splice(Math.min(index, draft.toolServers.length), 0, removed);
+      for (const { cls, entries } of removedClassRefs) {
+        if (!draft.classes.includes(cls)) continue;
+        const list = (cls.tools ??= []);
+        for (const { ref, idx } of entries) {
+          if (list.length >= memberLimit || list.some(item => item?.server === ref.server)) continue;
+          list.splice(Math.min(idx, list.length), 0, ref);
+        }
+      }
+      for (const { set, members, removedGhosts } of removedSetMembers) {
+        if (!sets().includes(set)) continue;
+        for (const { name, idx } of members) {
+          if (set.servers.length >= memberLimit || set.servers.includes(name)) continue;
+          set.servers.splice(Math.min(idx, set.servers.length), 0, name);
+        }
+        if (removedGhosts.length) {
+          const current = ghosts.get(set) ?? [];
+          for (const { ghost, idx } of removedGhosts) {
+            if (!current.some(entry => entry.name === ghost.name)) {
+              current.splice(Math.min(idx, current.length), 0, ghost);
+            }
+          }
+          if (current.length) ghosts.set(set, current);
+        }
+      }
       editDraft('tool-search');
     });
     announce(`Deleted ${server.name}.`);

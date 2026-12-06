@@ -4636,6 +4636,35 @@ test('Connect apps Sign-ins lists gateway apps, splits whole vs single-app Used 
   await ui.flush();
   assert.equal(ui.document.activeElement?.id, 'mcp-row-1-gw-apps-heading');
   assert.ok(panel.contains(ui.document.activeElement));
+
+  // Losing sign-in replaces the cached listing with the prompt and saved picks.
+  gwMode = 'sign-in-required';
+  ui.byId('refresh-sign-ins').dispatch('click');
+  await ui.flush();
+  const signInPicksPanel = findNodes(panel, node => hasClass(node, 'gw-apps'))[0];
+  assert.ok(signInPicksPanel);
+  assert.match(nodeText(signInPicksPanel), /2 picked.*Sign in to gw first to list its apps\./);
+  assert.equal(findNodes(signInPicksPanel, node => hasClass(node, 'banner')).length, 0);
+  const signInPickRows = findNodes(signInPicksPanel, node => hasClass(node, 'gw-app'));
+  assert.equal(signInPickRows.length, 2);
+  assert.match(nodeText(signInPickRows[0]), /alpha.*Can't list/);
+  assert.match(nodeText(signInPickRows[1]), /gamma.*Can't list/);
+  assert.match(nodeText(ui.byId('mcp-row-1-action')), /Sign in/);
+
+  // Sign-in required without saved single-app picks shows the single-line prompt.
+  cfgRev++;
+  currentCfg = {
+    accounts: [],
+    toolServers: [{ name: 'gw', type: 'http', url: gwUrl }],
+    toolSets: [],
+    classes: [{ name: 'coding', routes: [], tools: [{ server: 'gw' }] }],
+  };
+  await ui.evaluate('readConfig()');
+  ui.byId('refresh-sign-ins').dispatch('click');
+  await ui.flush();
+  const signInLinePanel = findNodes(panel, node => hasClass(node, 'gw-apps'))[0];
+  assert.match(nodeText(signInLinePanel), /Sign in to gw first to list its apps\./);
+  assert.equal(findNodes(signInLinePanel, node => hasClass(node, 'gw-app')).length, 0);
 });
 
 test('Classes and Set editor pick per-app gateway refs, swap whole/per-app, rename/delete, handle errors, and show last run', async t => {
@@ -4844,18 +4873,52 @@ test('Classes and Set editor pick per-app gateway refs, swap whole/per-app, rena
   click('class-select-0');
   await ui.flush();
 
-  // Deleting server is blocked while referenced, then succeeds once refs are removed.
-  click('add-class-tool');
-  assert.equal(findNodes(find('tool-picker-list'), node => hasClass(node, 'pk-delete')).length, 0);
-  // Remove gw2/alpha and research from coding, gw2 from marketing, and delete research set -> gw2 becomes deletable.
-  ui.evaluate('draft.classes[0].tools = []; draft.classes[1].tools = []; draft.toolSets = [];');
-  click('class-select-1');
-  click('class-select-0');
+  // Deleting a referenced server prompts for confirmation, removes class & set refs (with Undo), and saves cleanly.
   click('add-class-tool');
   const delBtn = findNodes(find('tool-picker-list'), node => hasClass(node, 'pk-delete'))[0];
   assert.ok(delBtn);
+  assert.equal(delBtn.getAttribute('aria-label'), 'Delete server gw2');
   delBtn.dispatch('click');
+  assert.equal(ui.byId('dialog').open, true);
+  assert.match(nodeText(ui.byId('dialog')), /Delete server gw2\?.*coding.*marketing.*set research.*Not saved yet\./);
+  findNodes(ui.byId('dialog'), node => node.tag === 'button' && nodeText(node) === 'Cancel')[0].dispatch('click');
+  assert.equal(ui.byId('dialog').open, false);
+  assert.equal(ui.evaluate('draft.toolServers.length'), 1);
+
+  findNodes(find('tool-picker-list'), node => hasClass(node, 'pk-delete'))[0].dispatch('click');
+  assert.equal(ui.byId('dialog').open, true);
+  findNodes(ui.byId('dialog'), node => node.tag === 'button' && nodeText(node) === 'Delete')[0].dispatch('click');
+  assert.equal(ui.byId('dialog').open, false);
   assert.equal(ui.evaluate('draft.toolServers.length'), 0);
+  assert.deepEqual(structuredClone(ui.evaluate('draft.classes[0].tools')), [{ set: 'research' }]);
+  assert.deepEqual(structuredClone(ui.evaluate('draft.classes[1].tools')), []);
+  assert.deepEqual(structuredClone(ui.evaluate('draft.toolSets[0].servers')), []);
+
+  // Toast Undo restores the server and all removed class & set refs.
+  findNodes(ui.byId('toast'), node => node.tag === 'button' && nodeText(node) === 'Undo')[0].dispatch('click');
+  assert.equal(ui.evaluate('draft.toolServers.length'), 1);
+  assert.deepEqual(structuredClone(ui.evaluate('draft.classes[0].tools')), [{ server: 'gw2/alpha' }, { set: 'research' }]);
+  assert.deepEqual(structuredClone(ui.evaluate('draft.classes[1].tools')), [{ server: 'gw2' }]);
+  assert.deepEqual(structuredClone(ui.evaluate('draft.toolSets[0].servers')), ['gw2/alpha', 'gw2/gamma']);
+
+  // Confirm delete again and save cleanly.
+  findNodes(find('tool-picker-list'), node => hasClass(node, 'pk-delete'))[0].dispatch('click');
+  findNodes(ui.byId('dialog'), node => node.tag === 'button' && nodeText(node) === 'Delete')[0].dispatch('click');
   await persistWithReview();
   await waitFor(() => !ui.byId('panel').inert && config().toolServers?.length === 0);
+  assert.deepEqual(config().classes[0].tools, [{ set: 'research' }]);
+  assert.deepEqual(config().classes[1].tools ?? [], []);
+  assert.deepEqual(config().toolSets, [{ name: 'research', servers: [] }]);
+
+  // Deleting an unused saved server still deletes immediately without opening #dialog.
+  ui.evaluate('draft.toolServers.push({ name: "unused-srv", type: "http", url: "https://unused.example/mcp" });');
+  click('class-select-1');
+  click('class-select-0');
+  click('add-class-tool');
+  const unusedDelBtn = findNodes(find('tool-picker-list'), node => hasClass(node, 'pk-delete'))[0];
+  assert.ok(unusedDelBtn);
+  assert.equal(unusedDelBtn.getAttribute('aria-label'), 'Delete unused server unused-srv');
+  unusedDelBtn.dispatch('click');
+  assert.equal(ui.byId('dialog').open, false);
+  assert.equal(ui.evaluate('draft.toolServers.length'), 0);
 });
