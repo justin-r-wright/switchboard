@@ -506,6 +506,28 @@ export function proxyHeaders(value: unknown, dropDenied = false): Record<string,
 
 const proxyPath = fileURLToPath(new URL('./mcp-proxy.js', import.meta.url));
 
+export function proxyServer({ name, resource, auth, apps, headers }: {
+  name: string;
+  resource: string;
+  auth: 'oauth' | 'key' | 'none';
+  apps?: readonly string[];
+  headers?: Record<string, string> | null;
+}): McpServer {
+  const env: Record<string, string> = {
+    SWITCHBOARD_MCP_URL: resource,
+    SWITCHBOARD_MCP_NAME: name,
+    ...(auth === 'oauth' ? {} : { SWITCHBOARD_MCP_AUTH: auth }),
+    ...(apps?.length ? { SWITCHBOARD_MCP_APPS: apps.join(',') } : {}),
+    ...(headers === undefined || (headers !== null && !Object.keys(headers).length)
+      ? {} : { SWITCHBOARD_MCP_HEADERS: JSON.stringify(headers) }),
+    HOME: userInfo().homedir,
+    // Pin the state root before the provider applies its account environment and working directory.
+    XDG_STATE_HOME: dirname(resolve(statePath(''))),
+    ...lockedNetworkEnv,
+  };
+  return { type: 'stdio', name, command: process.execPath, args: [proxyPath], env };
+}
+
 export function applyMcpSignIns(servers: McpServer[], index: McpAuthIndex, requiredHostTools?: readonly string[]) {
   const withheld: { name: string; required: boolean; auth?: 'key' }[] = [];
   const substituted = servers.flatMap((server): McpServer[] => {
@@ -527,17 +549,7 @@ export function applyMcpSignIns(servers: McpServer[], index: McpAuthIndex, requi
       if (entry.keyHeader) delete headers[entry.keyHeader];
       else for (const header of Object.keys(headers)) delete headers[header];
     }
-    const env = {
-      SWITCHBOARD_MCP_URL: resource,
-      SWITCHBOARD_MCP_NAME: server.name,
-      ...(key ? { SWITCHBOARD_MCP_AUTH: 'key' } : {}),
-      ...(headers && !Object.keys(headers).length ? {} : { SWITCHBOARD_MCP_HEADERS: JSON.stringify(headers ?? null) }),
-      HOME: userInfo().homedir,
-      // Pin the state root before the provider applies its account environment and working directory.
-      XDG_STATE_HOME: dirname(resolve(statePath(''))),
-      ...lockedNetworkEnv,
-    };
-    return [{ type: 'stdio', name: server.name, command: process.execPath, args: [proxyPath], env }];
+    return [proxyServer({ name: server.name, resource, auth: key ? 'key' : 'oauth', headers: headers ?? null })];
   });
   return { servers: substituted, withheld };
 }

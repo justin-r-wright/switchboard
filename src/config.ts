@@ -8,6 +8,12 @@ import type { Account, Class, Config, Provider, Route, Window } from './types.js
 const providers = new Set<Provider>(['claude', 'codex', 'opencode-go', 'agy']);
 const slug = /^[a-z0-9][a-z0-9_-]*$/;
 export const goModel = /^opencode-go\/[a-zA-Z0-9_.-]+$/;
+export const appIdPattern = /^[a-z\d][a-z\d-]{0,63}$/;
+
+export function splitToolRef(value: string): { server: string; app?: string } {
+  const slash = value.indexOf('/');
+  return slash < 0 ? { server: value } : { server: value.slice(0, slash), app: value.slice(slash + 1) };
+}
 
 export function configPath(): string {
   return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'switchboard', 'config.json');
@@ -76,8 +82,24 @@ function toolReference(value: unknown, path: string, kind: 'server' | 'set', nam
   return name;
 }
 
+function serverReference(value: unknown, path: string, servers: Map<string, 'http' | 'stdio'>) {
+  const raw = string(value, path);
+  const { server, app } = splitToolRef(raw);
+  if (app !== undefined && app.includes('/')) {
+    throw new ConfigError(path, 'expected at most one /');
+  }
+  const name = toolName(server, path);
+  const type = servers.get(name);
+  if (!type) throw new ConfigError(path, `unknown server ${name}`);
+  if (app !== undefined) {
+    if (type !== 'http') throw new ConfigError(path, 'per-app tools need an HTTP tool server');
+    if (!appIdPattern.test(app)) throw new ConfigError(path, 'app ids use lowercase letters, digits and dashes');
+  }
+  return raw;
+}
+
 function validateToolCatalog(config: Record<string, unknown>) {
-  const servers = new Set<string>();
+  const servers = new Map<string, 'http' | 'stdio'>();
   const sets = new Set<string>();
   const names = new Set<string>();
   for (const [index, value] of (config.toolServers === undefined ? [] : limitedArray(config.toolServers, 'toolServers', 30)).entries()) {
@@ -85,8 +107,8 @@ function validateToolCatalog(config: Record<string, unknown>) {
     const server = requiredObject(value, path);
     const name = toolName(server.name, `${path}.name`);
     unique(name, names, `${path}.name`);
-    servers.add(name);
     if (server.type !== 'http' && server.type !== 'stdio') throw new ConfigError(`${path}.type`, 'expected http or stdio');
+    servers.set(name, server.type);
     const fields = server.type === 'http' ? ['url'] : ['command', 'args', 'cwd'];
     for (const key of Object.keys(server)) {
       if (!['name', 'type', ...fields].includes(key)) {
@@ -126,7 +148,7 @@ function validateToolCatalog(config: Record<string, unknown>) {
     const seen = new Set<string>();
     for (const [refIndex, value] of limitedArray(set.servers, `${path}.servers`, 30).entries()) {
       const field = `${path}.servers[${refIndex}]`;
-      unique(toolReference(value, field, 'server', servers), seen, field);
+      unique(serverReference(value, field, servers), seen, field);
     }
   }
   return { servers, sets };
@@ -214,8 +236,10 @@ function parseConfig(value: unknown, settingsDraft = false, toolsPreview = false
         if (hasServer === Object.hasOwn(ref, 'set') || Object.keys(ref).length !== 1) {
           throw new ConfigError(field, 'expected exactly one of server or set');
         }
-        const kind = hasServer ? 'server' : 'set';
-        unique(toolReference(ref[kind], `${field}.${kind}`, kind, hasServer ? catalog.servers : catalog.sets), seen, field);
+        const refValue = hasServer
+          ? serverReference(ref.server, `${field}.server`, catalog.servers)
+          : toolReference(ref.set, `${field}.set`, 'set', catalog.sets);
+        unique(refValue, seen, field);
       }
     }
     if (Array.isArray(routeClass.requiredHostTools)) {

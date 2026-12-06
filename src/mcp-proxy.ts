@@ -2,6 +2,7 @@ import { lstatSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { appIdPattern } from './config.js';
 import {
   authEntry, canonicalUrl, keySignInAgain, loadSignedIn, mcpName, proxyHeaders, tokenPath, updateAuthEntry, withServerLock,
   type Tokens,
@@ -9,6 +10,8 @@ import {
 import { keyHeader, keyStore, loadKeyCredential, rejectKey } from './mcp-keys.js';
 import { bearerChallenge, boundedJson, record, unsafeNetworkEnv } from './mcp-network.js';
 import { nearingExpiry, refreshTokens, rejectAccess } from './mcp-oauth.js';
+import { listAllTools, toolListRequestId } from './mcp-tool-list.js';
+import { displayText } from './redact.js';
 import { keychainStore, SecretStoreError, type SecretStore } from './secret-store.js';
 
 type Message = Record<string, unknown>;
@@ -19,6 +22,7 @@ type ProxyOptions = {
   url?: string;
   headers?: string | Record<string, string>;
   name?: string;
+  apps?: readonly string[];
   store: SecretStore;
   credential?: 'oauth' | 'key' | 'none';
   keys?: SecretStore;
@@ -105,14 +109,37 @@ function fingerprint(path: string) {
 const visibleAscii = (value: unknown, limit: number): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= limit && !/[^\x21-\x7e]/.test(value);
 
-export async function runProxy({ stdin, stdout, stderr, url, headers, name, store, credential = 'oauth', keys = keyStore(), responseLimit = maxResponse, fetch, env, signal }: ProxyOptions) {
+export async function runProxy({ stdin, stdout, stderr, url, headers, name, apps, store, credential = 'oauth', keys = keyStore(), responseLimit = maxResponse, fetch, env, signal }: ProxyOptions) {
   const label = name && mcpName.test(name) && !/\s/.test(name) ? name : 'server';
   const variable = unsafeNetworkEnv(env);
   const forwarded = proxyHeaders(typeof headers === 'string' ? json(headers) : headers ?? {});
   const resource = url && canonicalUrl(url) === url ? url : undefined;
+  const validApps = apps === undefined ||
+    (apps.length > 0 && apps.length <= 30 && apps.every(id => typeof id === 'string' && appIdPattern.test(id)));
   const startError = variable ? new ProxyError(-32000, `Switchboard won't connect: ${variable} is set`, `unsafe_environment ${variable}`)
     : !resource ? new ProxyError(-32000, "Switchboard won't connect: invalid server URL", 'invalid_url')
-      : !forwarded ? new ProxyError(-32000, "Switchboard won't connect: invalid headers", 'invalid_headers') : undefined;
+      : !forwarded ? new ProxyError(-32000, "Switchboard won't connect: invalid headers", 'invalid_headers')
+        : !validApps ? new ProxyError(-32000, "Switchboard won't connect: invalid app filter", 'invalid_apps') : undefined;
+  const appPrefixes = validApps && apps ? [...new Set(apps)].map(id => `${id}_`) : undefined;
+  type FilterCatalog = { names: Set<string>; gatewayPrefixes: string[] };
+  let filterCatalog: FilterCatalog | undefined;
+  let listingFilter: Promise<void> | undefined;
+  const computeGatewayPrefixes = (names: ReadonlySet<string>): string[] => {
+    const prefixes: string[] = [];
+    for (const toolName of names) {
+      if (!toolName.endsWith('_list_apps')) continue;
+      const prefix = toolName.slice(0, -'_list_apps'.length);
+      if (prefix && names.has(`${prefix}_search_tools`)) prefixes.push(`${prefix}_`);
+    }
+    return prefixes;
+  };
+  const allowedTool = (catalog: FilterCatalog, toolName: unknown) =>
+    typeof toolName === 'string' &&
+    catalog.names.has(toolName) &&
+    appPrefixes!.some(prefix => toolName.startsWith(prefix)) &&
+    !catalog.gatewayPrefixes.some(prefix => toolName.startsWith(prefix));
+  const blockedSurface = (method: unknown) => typeof method === 'string' &&
+    (method.startsWith('resources/') || method.startsWith('prompts/') || method === 'completion/complete');
   const keyMessage = keySignInAgain(label);
   const diagnose = (code: string) => { stderr.write(`switchboard-mcp-proxy: ${label} ${code}\n`); };
   if (startError) diagnose(startError.diagnostic);
@@ -284,6 +311,64 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, stor
     return recovering;
   }
 
+  async function relayWithRecovery(message: Message, deliver?: (message: Message, secrets: (string | undefined)[]) => Promise<void>) {
+    await recovering;
+    const using = session;
+    if (await relay(message, using, deliver) === 'expired') {
+      await recover(using);
+      if (await relay(message, session, deliver) === 'expired') throw new ProxyError(-32000, 'HTTP 404', '404');
+    }
+  }
+
+  async function refreshFilterCatalog() {
+    const listError = new ProxyError(-32000, "couldn't list tools for this class's app filter", 'app_filter_list_failed');
+    try {
+      const listing = await listAllTools(async (cursor, n) => {
+        const id = toolListRequestId(n);
+        const request: Message = { jsonrpc: '2.0', id, method: 'tools/list', params: cursor ? { cursor } : {} };
+        let responseMsg: Message | undefined;
+        await relayWithRecovery(request, async reply => {
+          if (!Object.hasOwn(reply, 'method') && reply.id === id && responseMsg === undefined) {
+            responseMsg = reply;
+          }
+        });
+        return responseMsg;
+      });
+      if (!listing.ok) throw listError;
+      const names = new Set(listing.tools.map(tool => tool.name));
+      filterCatalog = { names, gatewayPrefixes: computeGatewayPrefixes(names) };
+    } catch (error) {
+      if (error instanceof SecretStoreError && resource) {
+        await updateAuthEntry(resource, row => { if (row.status === 'signed-in') row.lastError = error.code; }).catch(() => {});
+      }
+      throw listError;
+    }
+  }
+
+  async function ensureFilterCatalog(force: boolean): Promise<FilterCatalog> {
+    if (listingFilter) {
+      try {
+        await listingFilter;
+        if (filterCatalog) return filterCatalog;
+      } catch (error) {
+        if (force || !filterCatalog) throw error;
+        return filterCatalog;
+      }
+    }
+    if (!force && filterCatalog) return filterCatalog;
+    const run = refreshFilterCatalog();
+    listingFilter = run;
+    try {
+      await run;
+      return filterCatalog!;
+    } catch (error) {
+      if (!force && filterCatalog) return filterCatalog;
+      throw error;
+    } finally {
+      if (listingFilter === run) listingFilter = undefined;
+    }
+  }
+
   async function handle(message: Message) {
     const hasId = Object.hasOwn(message, 'id') && typeof message.method === 'string';
     let responded = false;
@@ -293,18 +378,48 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, stor
       if (!lastInitialize && resource && (credential !== 'oauth' || await currentTokens(resource))) {
         throw new ProxyError(-32000, 'initialize is required', 'not_initialized');
       }
-      await recovering;
-      const using = session;
+      let filterCatalogForRequest: FilterCatalog | undefined;
+      if (appPrefixes) {
+        if (message.method === 'tools/call') {
+          const catalog = await ensureFilterCatalog(false);
+          const toolName = record(message.params) ? message.params.name : undefined;
+          if (!allowedTool(catalog, toolName)) {
+            const shown = typeof toolName === 'string' ? displayText(toolName, 128) : '';
+            throw new ProxyError(-32602, `tool ${shown || 'unknown'} is not enabled for this class`, 'tool_not_enabled');
+          }
+        } else if (message.method === 'tools/list') {
+          const hasCursor = record(message.params) &&
+            message.params.cursor !== undefined && message.params.cursor !== null && message.params.cursor !== '';
+          filterCatalogForRequest = await ensureFilterCatalog(!hasCursor);
+        } else if (blockedSurface(message.method)) {
+          throw new ProxyError(-32601, `method ${displayText(message.method as string, 128)} is not enabled for this class`, 'method_not_enabled');
+        }
+      }
       const deliver = async (reply: Message, secrets: (string | undefined)[]) => {
         const replyToRequest = !Object.hasOwn(reply, 'method') && Object.hasOwn(reply, 'id');
         if (replyToRequest && (!hasId || responded || reply.id !== message.id)) return;
         if (replyToRequest) responded = true;
+        if (appPrefixes && replyToRequest && record(reply.result)) {
+          if (message.method === 'initialize' && record(reply.result.capabilities)) {
+            const capabilities = { ...reply.result.capabilities };
+            delete capabilities.resources;
+            delete capabilities.prompts;
+            delete capabilities.completions;
+            reply = { ...reply, result: { ...reply.result, capabilities } };
+          } else if (message.method === 'tools/list' && Array.isArray(reply.result.tools)) {
+            const catalog = filterCatalogForRequest!;
+            reply = {
+              ...reply,
+              result: {
+                ...reply.result,
+                tools: reply.result.tools.filter(tool => record(tool) && allowedTool(catalog, tool.name)),
+              },
+            };
+          }
+        }
         await emit(reply, secrets);
       };
-      if (await relay(message, using, deliver) === 'expired') {
-        await recover(using);
-        if (await relay(message, session, deliver) === 'expired') throw new ProxyError(-32000, 'HTTP 404', '404');
-      }
+      await relayWithRecovery(message, deliver);
       if (message.method === 'notifications/initialized') lastInitialized = message;
       if (hasId && !responded) throw new ProxyError(-32000, 'request failed', 'missing_response');
     } catch (error) {
@@ -367,11 +482,22 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, stor
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { SWITCHBOARD_MCP_URL: url, SWITCHBOARD_MCP_NAME: name, SWITCHBOARD_MCP_HEADERS: headers, SWITCHBOARD_MCP_AUTH: auth } = process.env;
+  const {
+    SWITCHBOARD_MCP_URL: url,
+    SWITCHBOARD_MCP_NAME: name,
+    SWITCHBOARD_MCP_HEADERS: headers,
+    SWITCHBOARD_MCP_AUTH: auth,
+    SWITCHBOARD_MCP_APPS: rawApps,
+  } = process.env;
   const stop = new AbortController();
   const shutdown = () => stop.abort();
   process.once('SIGTERM', shutdown);
-  await runProxy({ stdin: process.stdin, stdout: process.stdout, stderr: process.stderr, url, name, headers,
-    store: keychainStore(), credential: auth === 'key' ? 'key' : 'oauth', fetch: globalThis.fetch, env: process.env, signal: stop.signal });
+  await runProxy({
+    stdin: process.stdin, stdout: process.stdout, stderr: process.stderr, url, name, headers,
+    apps: rawApps === undefined ? undefined : rawApps.split(','),
+    store: keychainStore(),
+    credential: auth === 'key' ? 'key' : auth === 'none' ? 'none' : 'oauth',
+    fetch: globalThis.fetch, env: process.env, signal: stop.signal,
+  });
   process.off('SIGTERM', shutdown);
 }
