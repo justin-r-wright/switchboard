@@ -4,7 +4,7 @@ import { appReferences } from './class-tools.js';
 import { appIdPattern } from './config.js';
 import { canonicalUrl, readMcpAuthIndex } from './mcp-auth.js';
 import { keyStore } from './mcp-keys.js';
-import { endpointUrl, guardedFetch, loopbackHostname, McpNetworkError, record } from './mcp-network.js';
+import { endpointUrl, guardedFetch, McpNetworkError, record } from './mcp-network.js';
 import { initializeMessage } from './mcp-oauth.js';
 import { runProxy } from './mcp-proxy.js';
 import { displayText, redact } from './redact.js';
@@ -27,6 +27,7 @@ type ListedTool = {
 
 type CachedApp = {
   id: string;
+  pickable: boolean;
   name: string;
   description: string;
   available: boolean;
@@ -69,15 +70,13 @@ export type GatewayServerView = {
 
 function extractConnectUrl(text: string, resource: string): string | undefined {
   const serverUrl = new URL(resource);
-  const loopback = loopbackHostname(serverUrl.hostname);
-  const pattern = serverUrl.protocol === 'http:' && loopback
-    ? /https?:\/\/[^\s<>"'`)\]]+/i
-    : /https:\/\/[^\s<>"'`)\]]+/i;
-  const match = pattern.exec(text);
+  if (serverUrl.protocol !== 'https:') return;
+  const match = /https:\/\/[^\s<>"'`)\]]+/i.exec(text);
   if (!match) return;
   const candidate = match[0].replace(/[.,;:!?]+$/, '');
-  const parsed = endpointUrl(candidate, loopback);
-  if (!parsed || parsed.origin !== serverUrl.origin || parsed.href.length > 2048 || parsed.href.includes('[redacted]')) return;
+  const parsed = endpointUrl(candidate, false);
+  if (!parsed || parsed.protocol !== 'https:' || parsed.origin !== serverUrl.origin ||
+      parsed.href.length > 2048 || parsed.href.includes('[redacted]')) return;
   return parsed.href;
 }
 
@@ -121,25 +120,27 @@ function normalizeApps(rawApps: unknown[], tools: ListedTool[], prefix: string, 
   for (const entry of rawApps) {
     if (apps.length >= maxApps) break;
     if (!record(entry) || typeof entry.id !== 'string') continue;
-    const id = displayText(redact(entry.id), 128);
-    if (!id || seen.has(id)) continue;
+    const rawId = entry.id;
+    const id = displayText(redact(rawId), 128);
+    if (!id || seen.has(rawId)) continue;
     if (entry.name !== undefined && typeof entry.name !== 'string') continue;
     if (entry.description !== undefined && typeof entry.description !== 'string') continue;
     if (entry.tools !== undefined && (typeof entry.tools !== 'number' || !Number.isFinite(entry.tools))) continue;
     if (entry.available !== undefined && typeof entry.available !== 'boolean') continue;
     if (entry.reason !== undefined && typeof entry.reason !== 'string') continue;
-    seen.add(id);
+    seen.add(rawId);
     const name = displayText(redact(entry.name ?? id), 80) || id;
     const description = entry.description !== undefined ? displayText(redact(entry.description), 300) : '';
     const available = entry.available !== false;
     const redactedReason = entry.reason !== undefined ? redact(entry.reason) : undefined;
     const reason = redactedReason !== undefined ? displayText(redactedReason, 300) : undefined;
     const connectUrl = redactedReason !== undefined ? extractConnectUrl(redactedReason, resource) : undefined;
-    const validAppId = appIdPattern.test(id) && id !== prefix;
-    if (validAppId) appPrefixes.add(`${id}_`);
-    const count = validAppId ? tools.filter(tool => tool.name.startsWith(`${id}_`)).length : 0;
+    const pickable = appIdPattern.test(rawId) && rawId === id && rawId !== prefix;
+    if (pickable) appPrefixes.add(`${rawId}_`);
+    const count = pickable ? tools.filter(tool => tool.name.startsWith(`${rawId}_`)).length : 0;
     apps.push({
       id,
+      pickable,
       name,
       description,
       available,
@@ -274,8 +275,13 @@ async function discoverGateway(
 
 export function uiGatewayApps(options: ToolAddDeps = {}) {
   const now = options.now ?? Date.now;
+  type InFlight = {
+    generation: number;
+    credential: 'oauth' | 'key' | 'none';
+    promise: Promise<DiscoveryResult>;
+  };
   const cache = new Map<string, { at: number; result: Exclude<DiscoveryResult, { state: 'error' }> }>();
-  const inFlight = new Map<string, Promise<DiscoveryResult>>();
+  const inFlight = new Map<string, InFlight>();
   const generations = new Map<string, number>();
   let active = 0;
   const waiters: (() => void)[] = [];
@@ -294,7 +300,6 @@ export function uiGatewayApps(options: ToolAddDeps = {}) {
     const canonical = canonicalUrl(resource) ?? resource;
     generations.set(canonical, (generations.get(canonical) ?? 0) + 1);
     cache.delete(canonical);
-    inFlight.delete(canonical);
   }
 
   function project(
@@ -316,20 +321,19 @@ export function uiGatewayApps(options: ToolAddDeps = {}) {
       listedAt: result.listedAt,
       gateway: result.gateway,
       apps: result.apps.map(app => {
-        const canPick = appIdPattern.test(app.id) && app.id !== result.gateway.prefix;
         const status: GatewayAppView['status'] = !app.available
           ? 'needs-setup'
           : app.tools > 0 ? 'connected' : 'no-tools';
         return {
           id: app.id,
-          ref: canPick ? `${serverName}/${app.id}` : null,
+          ref: app.pickable ? `${serverName}/${app.id}` : null,
           name: app.name,
           description: app.description,
           status,
           tools: app.tools,
           ...(app.reason ? { reason: app.reason } : {}),
           ...(app.connectUrl ? { connectUrl: app.connectUrl } : {}),
-          usedBy: appReferences(saved, serverName, app.id),
+          usedBy: app.pickable ? appReferences(saved, serverName, app.id) : appReferences(saved, serverName, ''),
         };
       }),
     };
@@ -341,22 +345,34 @@ export function uiGatewayApps(options: ToolAddDeps = {}) {
     credential: 'oauth' | 'key' | 'none',
     refresh: boolean,
   ): Promise<DiscoveryResult> {
-    const cached = !refresh ? cache.get(resource) : undefined;
-    if (cached && now() - cached.at < cacheTtlMs) return cached.result;
-    if (refresh) cache.delete(resource);
-    const existing = inFlight.get(resource);
-    if (existing) return existing;
-    const generation = generations.get(resource) ?? 0;
-    const task = withSlot(() => discoverGateway(serverName, resource, credential, options, now)).then(result => {
-      if ((generations.get(resource) ?? 0) === generation && result.state !== 'error') {
-        cache.set(resource, { at: now(), result });
+    for (;;) {
+      const generation = generations.get(resource) ?? 0;
+      const existing = inFlight.get(resource);
+      if (existing) {
+        if (existing.generation === generation && existing.credential === credential) {
+          return existing.promise;
+        }
+        await existing.promise.catch(() => {});
+        continue;
       }
-      return result;
-    }).finally(() => {
-      if (inFlight.get(resource) === task) inFlight.delete(resource);
-    });
-    inFlight.set(resource, task);
-    return task;
+      const cached = !refresh ? cache.get(resource) : undefined;
+      if (cached && now() - cached.at < cacheTtlMs) return cached.result;
+      if (refresh) cache.delete(resource);
+      const entry: InFlight = { generation, credential, promise: null! };
+      entry.promise = (async () => {
+        try {
+          const result = await withSlot(() => discoverGateway(serverName, resource, credential, options, now));
+          if ((generations.get(resource) ?? 0) === generation && result.state !== 'error') {
+            cache.set(resource, { at: now(), result });
+          }
+          return result;
+        } finally {
+          if (inFlight.get(resource) === entry) inFlight.delete(resource);
+        }
+      })();
+      inFlight.set(resource, entry);
+      return entry.promise;
+    }
   }
 
   async function list(saved: Config | null, { refresh = false } = {}): Promise<{ servers: GatewayServerView[] }> {

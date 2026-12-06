@@ -79,8 +79,17 @@ function launchProxy(t, resource, store, options = {}) {
   return { send, notify, diagnostics: () => diagnostics };
 }
 
-async function startSettings(t, store, now = () => Date.now()) {
-  const { server, connectKey } = createUiServer({ mcpAuth: { store, keys: store, fetch, now } });
+async function startSettings(t, store, options = {}) {
+  const opts = typeof options === 'function' ? { now: options } : options;
+  const { server, connectKey } = createUiServer({
+    mcpAuth: {
+      store,
+      keys: store,
+      fetch: opts.fetch ?? fetch,
+      lookup: opts.lookup,
+      now: opts.now ?? (() => Date.now()),
+    },
+  });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => { server.close(); server.closeAllConnections(); });
@@ -188,12 +197,14 @@ test('proxy filter strips disallowed tools and surfaces when apps is set, and re
 test('GET /api/gateway-apps discovers apps, enforces auth/caching/same-origin links, and projects usedBy', async t => {
   const { store } = isolatedState(t);
   let clock = 1_000_000;
-  const ui = await startSettings(t, store, () => clock);
+  const gwOrigin = 'https://gw.example';
+  const gwResource = `${gwOrigin}/mcp`;
 
   const gw = await startGatewayMcpFixture({
     keyHeader: 'x-api-key',
     keyValue: 'synthetic-gateway-key',
-    apps: origin => [
+    apps: () => [
+      { id: ' alpha ', name: 'Padded Alpha', description: 'Fixture app', available: true },
       { id: 'alpha', name: 'Alpha', description: 'Alpha workspace', available: true },
       { id: 'beta', name: 'Beta', description: 'Beta analytics', available: true },
       {
@@ -201,14 +212,21 @@ test('GET /api/gateway-apps discovers apps, enforces auth/caching/same-origin li
         name: 'Gamma',
         description: 'Gamma integration',
         available: false,
-        reason: `Setup at ${origin}/connect/gamma?from=switchboard`,
+        reason: `Setup at ${gwOrigin}/connect/gamma?from=switchboard`,
       },
       {
         id: 'delta',
         name: 'Delta',
         description: 'Delta',
         available: false,
-        reason: `Cross origin https://other.example.test/connect/${'x'} and same ${origin}/ignored`,
+        reason: `Cross origin https://other.example.test/connect/${'x'} and same ${gwOrigin}/ignored`,
+      },
+      {
+        id: 'http-link',
+        name: 'HttpLink',
+        description: 'HTTP setup link',
+        available: false,
+        reason: 'Setup at http://gw.example/connect/http-link',
       },
       { id: 'gw', name: 'Self', description: 'Matches prefix', available: true },
       { id: 'Bad_Id', name: 'Bad', description: 'Invalid app id', available: true },
@@ -216,6 +234,19 @@ test('GET /api/gateway-apps discovers apps, enforces auth/caching/same-origin li
     ],
   });
   t.after(gw.close);
+
+  const ui = await startSettings(t, store, {
+    now: () => clock,
+    lookup: async () => [{ address: '127.0.0.1' }],
+    fetch: (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.startsWith(gwOrigin)) {
+        const rewritten = gw.origin + url.slice(gwOrigin.length);
+        return fetch(input instanceof Request ? new Request(rewritten, input) : rewritten, init);
+      }
+      return fetch(input, init);
+    },
+  });
 
   const plain = await startOAuthMcpFixture({ open: true });
   t.after(plain.close);
@@ -231,7 +262,7 @@ test('GET /api/gateway-apps discovers apps, enforces auth/caching/same-origin li
     version: 1,
     accounts: [{ id: 'fixture', home: 'ok', provider: 'claude' }],
     toolServers: [
-      { name: 'gw', type: 'http', url: gw.resource },
+      { name: 'gw', type: 'http', url: gwResource },
       { name: 'plain', type: 'http', url: plain.resource },
       { name: 'locked', type: 'http', url: signedOut.resource },
       { name: 'local', type: 'stdio', command: 'fixture-tool' },
@@ -244,10 +275,10 @@ test('GET /api/gateway-apps discovers apps, enforces auth/caching/same-origin li
   };
   await ui.save(baseConfig);
 
-  await recordMcpServers([{ type: 'http', name: 'gw', url: gw.resource, headers: {} }], 'switchboard');
-  await updateAuthEntry(gw.resource, row => { row.auth = 'key'; row.status = 'needs-sign-in'; });
+  await recordMcpServers([{ type: 'http', name: 'gw', url: gwResource, headers: {} }], 'switchboard');
+  await updateAuthEntry(gwResource, row => { row.auth = 'key'; row.status = 'needs-sign-in'; });
   await storeKeyCredential(
-    { v: 1, kind: 'key', resource: gw.resource, header: 'x-api-key', scheme: null, value: 'synthetic-gateway-key', savedAt: clock },
+    { v: 1, kind: 'key', resource: gwResource, header: 'x-api-key', scheme: null, value: 'synthetic-gateway-key', savedAt: clock },
     store,
     async () => {},
   );
@@ -269,23 +300,31 @@ test('GET /api/gateway-apps discovers apps, enforces auth/caching/same-origin li
 
   const gwRow = first.servers[0];
   assert.deepEqual(gwRow.gateway, { prefix: 'gw', tools: 3, otherTools: 0 });
-  const byId = Object.fromEntries(gwRow.apps.map(app => [app.id, app]));
-  assert.equal(byId.alpha.status, 'connected');
-  assert.equal(byId.alpha.tools, 2);
-  assert.equal(byId.alpha.ref, 'gw/alpha');
-  assert.deepEqual(byId.alpha.usedBy, { classes: ['coding'], sets: ['marketing'] });
+  const paddedAlpha = gwRow.apps.find(app => app.name === 'Padded Alpha');
+  assert.equal(paddedAlpha.id, 'alpha');
+  assert.equal(paddedAlpha.ref, null);
+  assert.equal(paddedAlpha.tools, 0);
+  assert.equal(paddedAlpha.status, 'no-tools');
+  assert.deepEqual(paddedAlpha.usedBy, { classes: [], sets: [] });
 
-  assert.equal(byId.beta.status, 'connected');
-  assert.equal(byId.beta.tools, 1);
-  assert.deepEqual(byId.beta.usedBy, { classes: ['review'], sets: [] });
+  const byName = Object.fromEntries(gwRow.apps.map(app => [app.name, app]));
+  assert.equal(byName.Alpha.status, 'connected');
+  assert.equal(byName.Alpha.tools, 2);
+  assert.equal(byName.Alpha.ref, 'gw/alpha');
+  assert.deepEqual(byName.Alpha.usedBy, { classes: ['coding'], sets: ['marketing'] });
 
-  assert.equal(byId.gamma.status, 'needs-setup');
-  assert.equal(byId.gamma.connectUrl, `${gw.origin}/connect/gamma?from=switchboard`);
-  assert.equal(byId.delta.connectUrl, undefined);
-  assert.equal(byId.gw.ref, null);
-  assert.equal(byId.Bad_Id.ref, null);
-  assert.equal(byId.empty.status, 'no-tools');
-  assert.equal(byId.empty.tools, 0);
+  assert.equal(byName.Beta.status, 'connected');
+  assert.equal(byName.Beta.tools, 1);
+  assert.deepEqual(byName.Beta.usedBy, { classes: ['review'], sets: [] });
+
+  assert.equal(byName.Gamma.status, 'needs-setup');
+  assert.equal(byName.Gamma.connectUrl, `${gwOrigin}/connect/gamma?from=switchboard`);
+  assert.equal(byName.Delta.connectUrl, undefined);
+  assert.equal(byName.HttpLink.connectUrl, undefined);
+  assert.equal(byName.Self.ref, null);
+  assert.equal(byName.Bad.ref, null);
+  assert.equal(byName.Empty.status, 'no-tools');
+  assert.equal(byName.Empty.tools, 0);
 
   // Cached within 10 minutes: no new fixture requests.
   const countAfterFirst = gw.requests.length;
@@ -306,13 +345,13 @@ test('GET /api/gateway-apps discovers apps, enforces auth/caching/same-origin li
   assert.ok(gw.requests.length > countAfterRefresh);
 
   // Sign-out invalidates the cache immediately.
-  await ui.api('mcp-auth/sign-out', { resource: gw.resource });
+  await ui.api('mcp-auth/sign-out', { resource: gwResource });
   const afterSignOut = await (await ui.api('gateway-apps')).json();
   assert.equal(afterSignOut.servers[0].state, 'sign-in required');
 
-  // Re-entering key via API invalidates and restores ok state; text-only catalog & otherTools work too.
+  // Re-entering key via API invalidates and restores ok state.
   const countBeforeKey = gw.requests.length;
-  const keyRes = await ui.api('mcp-auth/key', { resource: gw.resource, header: 'x-api-key', value: 'synthetic-gateway-key' });
+  const keyRes = await ui.api('mcp-auth/key', { resource: gwResource, header: 'x-api-key', value: 'synthetic-gateway-key' });
   assert.equal(keyRes.status, 200);
   const afterKey = await (await ui.api('gateway-apps')).json();
   assert.equal(afterKey.servers[0].state, 'ok');
@@ -407,4 +446,89 @@ test('gateway detection rejects ambiguous prefixes, required inputs, non-readonl
     assert.equal(body.servers[index].state, 'not-gateway');
     assert.equal(fixture.requests.some(req => req.body?.method === 'tools/call'), false);
   }
+});
+
+test('gateway discovery omits http connectUrl even on loopback servers', async t => {
+  const { store } = isolatedState(t);
+  const ui = await startSettings(t, store);
+  const gw = await startGatewayMcpFixture();
+  t.after(gw.close);
+
+  await recordMcpServers([{ type: 'http', name: 'gw', url: gw.resource, headers: {} }], 'switchboard');
+  await updateAuthEntry(gw.resource, row => { row.status = 'open'; });
+  await ui.save({
+    version: 1,
+    accounts: [{ id: 'fixture', home: 'ok', provider: 'claude' }],
+    toolServers: [{ name: 'gw', type: 'http', url: gw.resource }],
+    classes: [{ name: 'coding', routes: [{ account: 'fixture', model: 'haiku', effort: null }] }],
+  });
+
+  const body = await (await ui.api('gateway-apps')).json();
+  assert.equal(body.servers[0].state, 'ok');
+  const gamma = body.servers[0].apps.find(app => app.id === 'gamma');
+  assert.equal(gamma.status, 'needs-setup');
+  assert.equal(gamma.connectUrl, undefined);
+});
+
+test('gateway discovery keeps at most one in-flight listing per resource across URL changes', async t => {
+  const { store } = isolatedState(t);
+  const gw1 = await startGatewayMcpFixture();
+  t.after(gw1.close);
+  const gw2 = await startGatewayMcpFixture();
+  t.after(gw2.close);
+
+  let initCalls = 0;
+  let releaseFirst;
+  const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+  let notifyFirstStarted;
+  const firstStarted = new Promise(resolve => { notifyFirstStarted = resolve; });
+
+  const ui = await startSettings(t, store, {
+    fetch: async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      if (url === gw1.resource && body?.method === 'initialize') {
+        initCalls++;
+        if (initCalls === 1) {
+          notifyFirstStarted();
+          await firstGate;
+        }
+      }
+      return fetch(input, init);
+    },
+  });
+
+  await recordMcpServers([
+    { type: 'http', name: 'gw', url: gw1.resource, headers: {} },
+    { type: 'http', name: 'gw2', url: gw2.resource, headers: {} },
+  ], 'switchboard');
+  await updateAuthEntry(gw1.resource, row => { row.status = 'open'; });
+  await updateAuthEntry(gw2.resource, row => { row.status = 'open'; });
+
+  const configWith = url => ({
+    version: 1,
+    accounts: [{ id: 'fixture', home: 'ok', provider: 'claude' }],
+    toolServers: [{ name: 'gw', type: 'http', url }],
+    classes: [{ name: 'coding', routes: [{ account: 'fixture', model: 'haiku', effort: null }] }],
+  });
+
+  await ui.save(configWith(gw1.resource));
+  const firstReq = ui.api('gateway-apps');
+  await firstStarted;
+  assert.equal(initCalls, 1);
+
+  await ui.save(configWith(gw2.resource));
+  await ui.save(configWith(gw1.resource));
+
+  const secondReq = ui.api('gateway-apps?refresh=1');
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(initCalls, 1);
+
+  releaseFirst();
+  const [res1, res2] = await Promise.all([firstReq, secondReq]);
+  assert.equal(res1.status, 200);
+  assert.equal(res2.status, 200);
+  assert.equal((await res1.json()).servers[0].state, 'ok');
+  assert.equal((await res2.json()).servers[0].state, 'ok');
+  assert.equal(initCalls, 2);
 });
