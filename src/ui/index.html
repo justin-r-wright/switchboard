@@ -10578,7 +10578,7 @@ const toolAdds = (() => {
         }
       }
       updateButtons();
-    }) : el('h3', { tabindex: -1 }, state.name);
+    }) : el('h3', { id: idFor(state, 'heading'), tabindex: -1 }, state.name);
     const rename = icon(state.nameEdit ? '✓' : '✎', state.nameEdit ? 'Done renaming' : 'Rename tool', () => {
       if (state.nameEdit) return endRename();
       editName(state);

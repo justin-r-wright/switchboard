@@ -266,14 +266,16 @@ test('Add tools by chat in the settings browser', async t => {
     await page.locator('#add-tool-mode-chat').evaluate(n => n.closest('label').click());
     await box.fill('');
 
-    // Add openseo -> auto-opens posthog (h3 focused) -> jump to linear -> Dismiss linear -> auto-opens posthog (h3 focused) -> Add posthog -> folds!
-    await role(chx1.locator('.chx-cards .tc.open'), 'Add').click();
+    // Confirm OpenSEO by keyboard. Enter on the next card's heading must not confirm it.
+    await role(chx1.locator('.chx-cards .tc.open'), 'Add').press('Enter');
     await chx1.locator('.chx-cards .tc.open h3', { hasText: 'posthog' }).waitFor();
     assert.equal(await focused(chx1.locator('.chx-cards .tc.open h3')), true);
-    assert.equal(await focused(role(chx1.locator('.chx-cards .tc.open'), 'Add')), false);
+    await page.keyboard.press('Enter');
     assert.equal(await chx1.locator('.jt-n').textContent(), '1 of 3 added');
     assert.equal(await chx1.locator('.jt li.done .jb').evaluate(n => n.tagName), 'SPAN');
     await displayed(chx1.locator('.chx-cards .tc.open'), 'fixture-market');
+
+    // Dismissing Linear returns to the unresolved PostHog card.
     await chx1.locator('.jt button.jb', { hasText: 'linear' }).click();
     await chx1.locator('.chx-cards .tc.open h3', { hasText: 'linear' }).waitFor();
     await displayed(chx1.locator('.chx-cards .tc.open'), 'Sign in (OAuth)');
@@ -318,6 +320,13 @@ test('Add tools by chat in the settings browser', async t => {
     const xssCard = chx2.locator('.chx-cards .tc.open');
     await xssCard.getByText(markup, { exact: false }).first().waitFor();
     assert.equal(await page.locator('img').count(), 0);
+
+    // The settings refresh that runs when the window regains focus must preserve the heading.
+    const config = settingsSnapshot().config;
+    saveConfig({ ...config, classes: [...config.classes, { ...config.classes[0], name: 'refreshed' }] });
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await classSelect.locator('option[value="refreshed"]').waitFor({ state: 'attached' });
+    assert.equal(await focused(xssCard.locator('h3')), true);
 
     // AC #4: Keys in message -> Message removed + key warning + secret absent from DOM & input.
     const secretMsg = 'Add Linear with ghp_' + 'a'.repeat(36);
