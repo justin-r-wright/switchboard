@@ -766,3 +766,31 @@ test('per-app tools fail closed when unsigned, drop host copies across providers
   assert.deepEqual(view.classes[0].lastRun.apps, [{ name: 'gw', apps: ['alpha'] }]);
   assert.deepEqual(view.classes[0].lastRun.narrowed, ['seo']);
 });
+
+test('Claude drops SSE host copies for per-app gateway tools', async t => {
+  const f = isolated(t);
+  const gw = http('gw');
+  f.draft.toolServers = [gw];
+  f.draft.classes[0].tools = [{ server: 'gw/alpha' }];
+  saveConfig(f.draft);
+  await recordMcpServers([{ ...gw, headers: {} }], 'switchboard');
+  await updateAuthEntry(gw.url, entry => { entry.status = 'open'; });
+
+  const unrelated = { type: 'sse', url: new URL('/other', gw.url).href };
+  const hostTools = { seo: { type: 'sse', url: gw.url + '/' }, unrelated };
+  const snapshot = () => jsonFile(join(f.cwd, 'claude-mcp-snapshot.json')).mcpServers;
+
+  const run = await f.shim({ hostTools });
+  assert.equal(run.code, 0, run.stderr);
+  const servers = snapshot();
+  assert.equal(servers.seo, undefined);
+  assert.deepEqual(servers.unrelated, unrelated);
+  assert.equal(servers.gw?.type, 'stdio');
+  assert.equal(servers.gw.env.SWITCHBOARD_MCP_APPS, 'alpha');
+  assert.equal(servers.gw.env.SWITCHBOARD_MCP_AUTH, 'none');
+
+  await updateAuthEntry(gw.url, entry => { entry.status = 'needs-sign-in'; });
+  const withheld = await f.shim({ hostTools });
+  assert.equal(withheld.code, 0, withheld.stderr);
+  assert.deepEqual(snapshot(), { unrelated });
+});

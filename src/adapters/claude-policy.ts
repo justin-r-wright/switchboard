@@ -618,14 +618,12 @@ export function claudeLaunchPolicy(account: Account, job?: Job) {
       }
     }
     if (appResources.size) {
+      // Claude also accepts SSE entries that the shim's host snapshot skips.
       for (const [name, raw] of Object.entries(mcpConfig.mcpServers)) {
-        if (added.has(name)) continue;
-        const parsed = original.get(name);
-        const url = parsed?.type === 'http' ? parsed.url
-          : raw && typeof raw === 'object' && !Array.isArray(raw) &&
-              (raw as Record<string, unknown>).type === 'http' && typeof (raw as Record<string, unknown>).url === 'string'
-            ? (raw as Record<string, unknown>).url as string : undefined;
-        const canonical = url ? canonicalUrl(url) : undefined;
+        if (added.has(name) || !dictionary(raw)) continue;
+        const { type, url } = raw;
+        if ((type !== 'http' && type !== 'sse') || typeof url !== 'string') continue;
+        const canonical = canonicalUrl(url);
         if (canonical && appResources.has(canonical)) delete mcpConfig.mcpServers[name];
       }
     }
