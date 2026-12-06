@@ -4667,6 +4667,56 @@ test('Connect apps Sign-ins lists gateway apps, splits whole vs single-app Used 
   assert.equal(findNodes(signInLinePanel, node => hasClass(node, 'gw-app')).length, 0);
 });
 
+test('Swapping a direct gateway pick to an app explains when a set still grants the whole gateway', async t => {
+  isolate(t);
+  const api = await startUiApi(t);
+  const gwUrl = 'https://gw.example/mcp';
+  const config = {
+    version: 1,
+    accounts: [{ id: 'claude-a', provider: 'claude', home: 'fixture' }],
+    toolServers: [{ name: 'gw', type: 'http', url: gwUrl }],
+    toolSets: [{ name: 'whole-gateway', servers: ['gw'] }],
+    classes: [{ name: 'marketing', routes: [{ account: 'claude-a', model: 'haiku', effort: null }],
+      tools: [{ server: 'gw' }, { set: 'whole-gateway' }] }],
+  };
+  saveConfig(config);
+
+  const ui = connectUiHarness(t, {
+    mockClock: false,
+    classToolsFetch: (url, options) => api(url.slice('/api/'.length), options.method, true,
+      options.body ? JSON.parse(options.body) : undefined),
+    gatewayAppsFetch: async () => ({
+      ok: true, status: 200, json: async () => ({ servers: [{ name: 'gw', resource: gwUrl, state: 'ok',
+        gateway: { prefix: 'gw', tools: 4, otherTools: 0 },
+        apps: [{ id: 'alpha', name: 'Alpha', ref: 'gw/alpha', status: 'connected', tools: 2 }],
+      }] }),
+    }),
+  });
+  const { click, find, waitFor } = classToolsHarness(ui);
+  await ui.evaluate('connect()');
+  click('class-select-0');
+  click('add-class-tool');
+  const alpha = () => findNodes(find('tool-picker-list'), node =>
+    node.getAttribute('aria-label')?.startsWith('alpha, app of gw'))[0];
+  await waitFor(alpha);
+  const preview = alpha().getAttribute('aria-label');
+  alpha().dispatch('click');
+  assert.match(nodeText(find('tool-picker-message')), /marketing still gets all of gw through set whole-gateway\. Not saved yet\./);
+  assert.match(preview, /Whole gw stays through set whole-gateway/);
+
+  await ui.evaluate('persist()');
+  const confirm = findNodes(ui.byId('tool-save-check'), node => node.tag === 'button' && nodeText(node) === 'Save')[0];
+  if (confirm) confirm.dispatch('click');
+  await waitFor(() => !ui.byId('panel').inert);
+  const { config: stored } = await (await api('config')).json();
+  assert.deepEqual(stored.classes[0].tools, [{ server: 'gw/alpha' }, { set: 'whole-gateway' }]);
+  assert.deepEqual(stored.toolSets, config.toolSets);
+  const { classes } = await (await api('class-tools', 'POST', true, { config: stored })).json();
+  const [tool] = classes[0].tools;
+  assert.equal(tool.name, 'gw');
+  assert.equal(tool.apps, undefined);
+});
+
 test('Classes and Set editor pick per-app gateway refs, swap whole/per-app, rename/delete, handle errors, and show last run', async t => {
   const root = isolate(t);
   const { server, connectKey } = createUiServer();
@@ -4826,9 +4876,16 @@ test('Classes and Set editor pick per-app gateway refs, swap whole/per-app, rena
   assert.deepEqual(config().toolSets, [{ name: 'research', servers: ['gw2/alpha', 'gw2/gamma'] }]);
   await waitFor(() => find('class-tool-gw2-alpha') && !/Checking…/.test(nodeText(find('class-tool-gw2-alpha'))));
 
-  // Listing failure in Classes (without stale cache): banner with Retry appears, picks stay visible with .mk.unk and solid route strip.
+  // A failed refresh from Connect apps preserves picks, while Classes stops using cached discovery.
+  ui.byId('connect-button').dispatch('click');
+  await ui.flush();
+  ui.byId('host-select-sign-ins').dispatch('click');
+  await ui.flush();
   gwFail = true;
-  await ui.evaluate('gatewayApps.reset(), gatewayApps.load({ refresh: true })');
+  ui.byId('refresh-sign-ins').dispatch('click');
+  await ui.flush();
+  ui.byId('connect-button').dispatch('click');
+  click('class-select-0');
   await ui.flush();
   assert.match(text(), /Couldn't list gw2's apps\. Showing your picks\./);
   assert.ok(find('retry-class-gateway-apps'));
@@ -4840,6 +4897,11 @@ test('Classes and Set editor pick per-app gateway refs, swap whole/per-app, rena
   assert.ok(strip && !hasClass(strip, 'held'));
   assert.match(nodeText(find('class-set-0')), /2 tools/);
   assert.doesNotMatch(nodeText(find('class-set-0')), /needs setup/);
+  click('add-class-tool');
+  const pickerText = nodeText(find('tool-picker-list'));
+  assert.match(pickerText, /gw2.*Can't list apps/);
+  assert.doesNotMatch(pickerText, /Connected|Needs setup|Set up ↗/);
+  find('tool-search').dispatch('keydown', { key: 'Escape', preventDefault() {} });
 
   // Classes Retry keeps focus on Retry when failing, and moves focus to #class-tools-heading on success.
   find('retry-class-gateway-apps').focus();
@@ -4855,11 +4917,13 @@ test('Classes and Set editor pick per-app gateway refs, swap whole/per-app, rena
 
   // Set editor Retry keeps focus on Retry when failing, and moves focus to #set-members-heading on success.
   gwFail = true;
-  await ui.evaluate('gatewayApps.reset(), gatewayApps.load({ refresh: true })');
+  await ui.evaluate('gatewayApps.load({ refresh: true })');
   await ui.flush();
   click('set-select-0');
   await ui.flush();
   assert.ok(find('retry-set-gateway-apps'));
+  assert.match(nodeText(find('set-tool-gw2-gamma')), /gw2\/\s*gamma.*Can't list apps/);
+  assert.doesNotMatch(nodeText(find('set-tool-gw2-gamma')), /Needs setup|Set up ↗/);
   find('retry-set-gateway-apps').focus();
   click('retry-set-gateway-apps');
   await ui.flush();

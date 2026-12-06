@@ -7139,7 +7139,6 @@ const gatewayApps = (() => {
     if (inFlight && !refresh) return inFlight;
     const currentGen = ++generation;
     loading = true;
-    loadError = undefined;
     refreshActiveViews();
     const run = (async () => {
       try {
@@ -7185,12 +7184,11 @@ const gatewayApps = (() => {
 
   function forServer(server) {
     if (!server || server.type !== 'http') return undefined;
-    const { current, lastGood } = lookup(server.inputUrl ?? server.url, server.name);
-    if (!current && !lastGood) return undefined;
-    if (current?.state === 'ok') return current;
+    const { current, lastGood, loadError } = lookup(server.inputUrl ?? server.url, server.name);
     if (current?.state === 'error' && lastGood) return { ...lastGood, state: 'error', error: current.error };
-    if (loadError && lastGood) return { ...lastGood, state: 'error', error: loadError };
-    return current ?? lastGood;
+    const listing = current ?? lastGood;
+    if (loadError && listing?.state === 'ok') return { ...listing, state: 'error', error: loadError };
+    return listing;
   }
 
   function findApp(server, appId) {
@@ -8459,6 +8457,11 @@ const classTools = (() => {
     return sources;
   }
 
+  function wholeGatewaySets(sources, name) {
+    const names = sources?.get(name)?.filter(source => source.kind === 'set').map(source => source.set) ?? [];
+    return names.length ? `${names.length === 1 ? 'set' : 'sets'} ${names.join(', ')}` : undefined;
+  }
+
   function differences(before, after) {
     const previous = new Set(before);
     const next = new Set(after);
@@ -9547,7 +9550,7 @@ const classTools = (() => {
       const swap = !hasWhole && pickedApps.length > 0 ? { kind: 'to-whole', replaces: pickedApps } : undefined;
       result.push({
         server,
-        gw: pickableApps.length ? gw : undefined,
+        gw,
         isGatewayParent: pickableApps.length > 0,
         disabled: server.inDraft && hasWhole,
         swap,
@@ -9641,11 +9644,14 @@ const classTools = (() => {
       const statusText = app.status === 'connected' ? 'Connected' :
         app.status === 'needs-setup' ? 'Needs setup' : 'No tools';
       const statusTone = app.status === 'connected' ? 'ok' : app.status === 'needs-setup' ? 'warn' : 'muted';
-      const inClassSet = !inSet && sourcesFor(draft, state.cls).get(ref)?.[0]?.set;
+      const sources = inSet ? undefined : sourcesFor(draft, state.cls);
+      const inClassSet = sources?.get(ref)?.[0]?.set;
+      const wholeSets = swap && wholeGatewaySets(sources, server.name);
+      const swapText = wholeSets ? `Whole ${server.name} stays through ${wholeSets}` : `Replaces whole ${server.name}`;
       const otherClasses = draft.classes.filter(c => c !== state.cls && c.tools?.some(r => r?.server === ref)).map(c => c.name);
       const otherSets = sets().filter(s => s !== state.cls && s.servers.includes(ref)).map(s => s.name);
       const plainSide = disabled ? (inSet ? 'In this set' : 'In this class') :
-        swap ? `Replaces whole ${server.name}` :
+        swap ? swapText :
         inClassSet ? `In set ${inClassSet}` :
         otherClasses.length ? 'Used by ' + otherClasses.join(', ') :
         otherSets.length ? 'In set ' + otherSets.join(', ') : 'Not used';
@@ -9682,7 +9688,9 @@ const classTools = (() => {
       ? [el('b', { class: 'num' }, gwAppsCount), gwAppsCount === 1 ? ' app' : ' apps',
           gwToolsCount > 0 && [' + ', el('b', { class: 'num' }, gwToolsCount),
             gwToolsCount === 1 ? ' gateway tool' : ' gateway tools']]
-      : server && serverTarget(server);
+      : server && [serverTarget(server), gw?.state === 'error' && [
+        ' · ', el('span', { class: 'mcp-status muted' }, "Can't list apps"),
+      ]];
     const parentSide = disabled ? (inSet ? 'In this set' : 'In this class') :
       swap ? [el('span', { class: 'swap-i', 'aria-hidden': 'true' }, '⇄'), 'Replaces ' + swap.replaces.join(', ')] :
       seen ? '' : detail;
@@ -9728,7 +9736,7 @@ const classTools = (() => {
 
   function choose(state, option) {
     if (state !== picker) return;
-    const { server, typed, set, app, appId, ref, gw, swap } = option;
+    const { server, typed, set, app, ref, gw, swap } = option;
     const { cls } = state;
     state.error = undefined;
     state.swapMessage = undefined;
@@ -9745,7 +9753,9 @@ const classTools = (() => {
         cls.tools = list.filter(item => !(item?.server && splitToolRef(item.server).server === server.name));
         cls.tools.splice(firstIdx < 0 ? cls.tools.length : firstIdx, 0, { server: server.name });
       }
-      state.swapMessage = `${cls.name} now gets all of ${server.name}: ${count(gwAppsCount, 'app')}${gwToolsCount > 0 ? ` and ${count(gwToolsCount, 'gateway tool')}` : ''}.`;
+      const counts = gw?.state === 'ok'
+        ? `: ${count(gwAppsCount, 'app')}${gwToolsCount > 0 ? ` and ${count(gwToolsCount, 'gateway tool')}` : ''}` : '';
+      state.swapMessage = `${cls.name} now gets all of ${server.name}${counts}.`;
       lightRow(server.name);
       editDraft('tool-search');
       announce(`⇄ ${state.swapMessage} Not saved yet.`);
@@ -9760,7 +9770,15 @@ const classTools = (() => {
         const idx = (cls.tools ??= []).findIndex(item => item?.server === server.name);
         if (idx >= 0) cls.tools.splice(idx, 1, { server: ref });
       }
-      state.swapMessage = `${cls.name} now gets only ${appId} from ${server.name}, without the other apps${gwToolsCount > 0 ? ` or the ${count(gwToolsCount, 'gateway tool')}` : ''}.`;
+      const sources = cls === selectedSet ? undefined : sourcesFor(draft, cls);
+      const wholeSets = wholeGatewaySets(sources, server.name);
+      if (wholeSets) {
+        state.swapMessage = `${cls.name} still gets all of ${server.name} through ${wholeSets}.`;
+      } else {
+        const refs = sources ? sources.keys() : cls.servers;
+        const apps = [...refs].map(splitToolRef).filter(pick => pick.server === server.name && pick.app);
+        state.swapMessage = `${cls.name} now gets only ${apps.map(pick => pick.app).join(', ')} from ${server.name}, without the other apps${gwToolsCount > 0 ? ` or the ${count(gwToolsCount, 'gateway tool')}` : ''}.`;
+      }
       lightRow(ref);
       editDraft('tool-search');
       announce(`⇄ ${state.swapMessage} Not saved yet.`);
