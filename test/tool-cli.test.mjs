@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { toolsUsage } from '../dist/tool-cli.js';
 import { discoveryFixture } from './fixtures/tool-discovery.mjs';
 
 const add = (fixture, ...args) => fixture.run(['tools', 'add', ...args]);
@@ -101,4 +102,21 @@ test('a host name cannot be taken explicitly and derived names get a suffix', t 
   const derived = asJson(add(f, 'https://mcp.linear.example/mcp', '--json'));
   assert.equal(derived.name, 'linear-2');
   assert.equal(derived.renamedFrom, 'linear');
+});
+
+test('tools --help and -h print usage to stdout and exit 0, while unknown or missing subcommands exit 5 on stderr', t => {
+  const f = discoveryFixture(t, { hosts: false });
+  for (const flag of ['--help', '-h']) {
+    const result = f.run(['tools', flag]);
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, `${toolsUsage}\n`);
+    assert.equal(result.stderr, '');
+  }
+  for (const args of [['tools', 'unknown'], ['tools']]) {
+    const result = f.run(args);
+    assert.equal(result.status, 5);
+    assert.equal(result.stdout, '');
+    assert.equal(result.stderr, `${toolsUsage}\n`);
+  }
+  assert.equal(existsSync(join(f.env.XDG_STATE_HOME, 'switchboard', 'tool-adds.json')), false);
 });
