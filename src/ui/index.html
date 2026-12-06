@@ -2703,6 +2703,18 @@ for (const tab of tabs) {
   });
 }
 
+function resolveFocus(target) {
+  if (!target) return null;
+  if (Array.isArray(target)) {
+    for (const id of target) {
+      const node = resolveFocus(id);
+      if (node) return node;
+    }
+    return null;
+  }
+  return byId(target) ?? (target.startsWith('account-reason-') ? byId(target.replace('account-reason-', 'account-card-')) : null);
+}
+
 function render(focusId) {
   updateTabs();
   if (expired) return;
@@ -2737,8 +2749,7 @@ function render(focusId) {
   toolAdds.rendered();
   renderSaveBar();
   for (const [id, top] of lists) if (byId(id)) byId(id).scrollTop = top;
-  const field = restore && (byId(restore) ??
-    (restore.startsWith('account-reason-') && byId(restore.replace('account-reason-', 'account-card-'))));
+  const field = resolveFocus(restore);
   if (field) {
     field.focus({ preventScroll: !focusId });
     if (!focusId && selection && field.matches('input:is([type=text],[type=search])')) field.setSelectionRange(...selection);
@@ -7822,12 +7833,13 @@ const signIns = (() => {
       onclick: event => { event.preventDefault(); openClassesForGateway(gwName, usage.serverNames); },
     }, 'Choose in Classes →');
     const retryId = rowId(server, '-gw-retry');
+    const appsHeadingId = rowId(server, '-gw-apps-heading');
     const isError = current?.state === 'error' || Boolean(loadError);
 
     if (loading && !current && !lastGood) {
       if (server.status !== 'signed-in' && !usage.hasAppPicks) return null;
       return el('section', { class: 'gw-apps', 'aria-label': `${gwName}'s apps`, 'aria-busy': 'true' },
-        el('div', { class: 'gw-h' }, el('h4', { class: 'k' }, 'Apps'), el('span', { class: 'muted' }, 'Listing…')),
+        el('div', { class: 'gw-h' }, el('h4', { id: appsHeadingId, class: 'k', tabindex: -1 }, 'Apps'), el('span', { class: 'muted' }, 'Listing…')),
         el('ul', { class: 'gw-list', role: 'list' }, [60, 40, 70].map(width =>
           el('li', { class: 'gw-app sk' },
             el('span', { class: `skeleton skel-${width}` }),
@@ -7840,7 +7852,7 @@ const signIns = (() => {
     if ((current?.state === 'sign-in required' || (!current && !lastGood && server.status !== 'signed-in' && !isError)) && !usage.hasAppPicks) {
       if (current?.state !== 'sign-in required') return null;
       return el('section', { class: 'gw-apps line', 'aria-label': `${gwName}'s apps` },
-        el('div', { class: 'gw-h' }, el('h4', { class: 'k' }, 'Apps'),
+        el('div', { class: 'gw-h' }, el('h4', { id: appsHeadingId, class: 'k', tabindex: -1 }, 'Apps'),
           el('span', { class: 'muted' }, `Sign in to ${gwName} first to list its apps.`)));
     }
 
@@ -7855,7 +7867,7 @@ const signIns = (() => {
         .map(([appId, usedBy]) => ({ missing: { id: appId, usedBy } }));
       if (!listedApps.length && !missingRows.length && !isError) {
         return el('section', { class: 'gw-apps line', 'aria-label': `${gwName}'s apps` },
-          el('div', { class: 'gw-h' }, el('h4', { class: 'k' }, 'Apps'),
+          el('div', { class: 'gw-h' }, el('h4', { id: appsHeadingId, class: 'k', tabindex: -1 }, 'Apps'),
             el('span', { class: 'muted' }, `${gwName} lists no apps yet.`)));
       }
       const allRows = [...listedApps.map(app => ({ app })), ...missingRows];
@@ -7871,7 +7883,7 @@ const signIns = (() => {
       const gwTotal = gwTools + gwOther;
       return el('section', { class: 'gw-apps', 'aria-label': `${gwName}'s apps` },
         el('div', { class: 'gw-h' },
-          el('h4', { class: 'k' }, 'Apps'),
+          el('h4', { id: appsHeadingId, class: 'k', tabindex: -1 }, 'Apps'),
           appDots(dots),
           el('span', { class: 'cnt' },
             el('b', { class: 'num' }, listedApps.length), listedApps.length === 1 ? ' app' : ' apps',
@@ -7884,7 +7896,7 @@ const signIns = (() => {
           goClasses()),
         isError && el('div', { class: 'banner warn gw-ban', role: 'alert' },
           el('span', {}, `Couldn't list ${gwName}'s apps.${errText ? ' ' + errText : ''}`),
-          button('Retry', () => void gatewayApps.load({ refresh: true, announceServer: gwName, focusAfter: retryId }), {
+          button('Retry', () => void gatewayApps.load({ refresh: true, announceServer: gwName, focusAfter: [retryId, appsHeadingId, rowId(server, '-action')] }), {
             id: retryId, class: 'btn sm',
           })),
         el('div', { class: 'gw-cols', 'aria-hidden': 'true' },
@@ -7914,7 +7926,7 @@ const signIns = (() => {
       if (!isError && !missingRows.length) return null;
       return el('section', { class: 'gw-apps', 'aria-label': `${gwName}'s apps` },
         el('div', { class: 'gw-h' },
-          el('h4', { class: 'k' }, 'Apps'),
+          el('h4', { id: appsHeadingId, class: 'k', tabindex: -1 }, 'Apps'),
           missingRows.length > 0 && [
             appDots(missingRows.map(() => 'unk')),
             el('span', { class: 'cnt' }, el('b', { class: 'num' }, missingRows.length), ' picked'),
@@ -7922,7 +7934,7 @@ const signIns = (() => {
           goClasses()),
         isError && el('div', { class: 'banner warn gw-ban', role: 'alert' },
           el('span', {}, `Couldn't list ${gwName}'s apps.${errText ? ' ' + errText : ''}`),
-          button('Retry', () => void gatewayApps.load({ refresh: true, announceServer: gwName, focusAfter: retryId }), {
+          button('Retry', () => void gatewayApps.load({ refresh: true, announceServer: gwName, focusAfter: [retryId, appsHeadingId, rowId(server, '-action')] }), {
             id: retryId, class: 'btn sm',
           })),
         missingRows.length > 0 && [
@@ -8353,7 +8365,7 @@ const classTools = (() => {
     if (picker?.mode === 'staged-add') toolAdds.rendered();
     const field = focusId || restore;
     if (!field) return;
-    const node = byId(field);
+    const node = resolveFocus(field);
     node?.focus({ preventScroll: !focusId });
     if (!focusId && selection) node?.setSelectionRange?.(...selection);
   }
@@ -9023,7 +9035,7 @@ const classTools = (() => {
       el('div', { class: 'act' }, button('Remove', () => removeMember(set, index, setRowId(name)))));
   }
 
-  function failedGatewayBanners(list, retryId) {
+  function failedGatewayBanners(list, retryId, fallbackFocusId) {
     const seen = new Set();
     const banners = [];
     for (const { baseName, app, server } of list) {
@@ -9031,9 +9043,10 @@ const classTools = (() => {
       const { current, loadError } = gatewayApps.lookup(server.inputUrl ?? server.url, baseName);
       if ((current?.state === 'error' || loadError) && (app || current?.state === 'error')) {
         seen.add(baseName);
+        const btnId = banners.length ? `${retryId}-${banners.length}` : retryId;
         banners.push(banner(`Couldn't list ${baseName}'s apps. Showing your picks.`, 'warn',
-          button('Retry', () => void gatewayApps.load({ refresh: true, announceServer: baseName, focusAfter: retryId }), {
-            id: banners.length ? `${retryId}-${banners.length}` : retryId,
+          button('Retry', () => void gatewayApps.load({ refresh: true, announceServer: baseName, focusAfter: [btnId, fallbackFocusId] }), {
+            id: btnId,
           })));
       }
     }
@@ -9065,7 +9078,7 @@ const classTools = (() => {
           'set-actions', 'ib')),
       deletingSet === set && deletePanel(set), setFeeds(set),
       viewError?.load && banner("Couldn't check sign-ins.", 'risk', button('Try again', reload, { id: 'retry-set-tools' })),
-      failedGatewayBanners(setMembers, 'retry-set-gateway-apps'),
+      failedGatewayBanners(setMembers, 'retry-set-gateway-apps', 'set-members-heading'),
       el('section', { 'aria-labelledby': 'set-members-heading' },
         el('div', { class: 'tools-head' }, el('div', { class: 'row' },
           el('h2', { id: 'set-members-heading', tabindex: -1 }, 'Tools'), el('span', { class: 'small muted' }, 'in this order')),
@@ -9310,7 +9323,7 @@ const classTools = (() => {
       agy && el('p', { class: 'tools-legend' }, el('span', { class: 'rstrip legend', 'aria-hidden': 'true' },
         el('span', { class: 'rs off' }, tile('agy', true, true))), 'agy routes run without these tools')),
     viewError?.load && banner("Couldn't load tools.", 'risk', button('Try again', reload, { id: 'retry-class-tools' })),
-    failedGatewayBanners(allTools, 'retry-class-gateway-apps'),
+    failedGatewayBanners(allTools, 'retry-class-gateway-apps', 'class-tools-heading'),
     view?.oauthSupported === false && banner('Sign-ins work on macOS only for now. Open and command tools still work.', 'note'),
     unmatched && !Number.isInteger(issue.setIndex) && el('p', { role: 'alert', class: 'tool-error ferr' }, issue.message),
     (cls.tools?.length ?? 0) > memberLimit && el('p', { role: 'alert', class: 'ferr' }, refLimitError),

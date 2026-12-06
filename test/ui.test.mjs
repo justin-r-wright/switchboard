@@ -821,7 +821,9 @@ function loadUi({ fetch, timers, globals } = {}) {
       const hit = findInTree(root, id);
       if (hit) return hit;
     }
-    if (id.startsWith('cli-') && id !== 'cli-updates') return null;
+    if ((id.startsWith('cli-') && id !== 'cli-updates') ||
+        id.endsWith('-gw-retry') || id.endsWith('-gw-apps-heading') ||
+        id === 'retry-class-gateway-apps' || id === 'retry-set-gateway-apps') return null;
     if (!nodes.has(id)) {
       const node = stubNode('div');
       node.setAttribute('id', id);
@@ -4551,10 +4553,22 @@ test('Connect apps Sign-ins lists gateway apps, splits whole vs single-app Used 
   assert.match(nodeText(errApps), /Couldn't list gw's apps\. The gateway timed out\./);
   assert.equal(findNodes(errApps, node => hasClass(node, 'gw-app')).length, 3);
   assert.ok(findNodes(errApps, node => hasClass(node, 'warn-t')).length >= 1);
+  // Failed Retry keeps focus on Retry.
+  ui.byId('mcp-row-1-gw-retry').focus();
+  ui.byId('mcp-row-1-gw-retry').dispatch('click');
+  await ui.flush();
+  assert.equal(ui.document.activeElement?.id, 'mcp-row-1-gw-retry');
+  assert.ok(panel.contains(ui.document.activeElement));
+  // Successful Retry removes the banner and moves focus to the server's Apps heading.
   gwMode = 'ok';
+  ui.byId('mcp-row-1-gw-retry').focus();
   ui.byId('mcp-row-1-gw-retry').dispatch('click');
   await ui.flush();
   assert.equal(nodeText(ui.byId('announcer')), 'Refreshed. gw lists 3 apps.');
+  assert.equal(ui.document.activeElement?.id, 'mcp-row-1-gw-apps-heading');
+  assert.equal(ui.document.activeElement?.tag, 'h4');
+  assert.equal(ui.document.activeElement?.attrs.tabindex, '-1');
+  assert.ok(panel.contains(ui.document.activeElement));
 
   // Edge rows: duplicate-id padded " alpha " next to "alpha" and ref: null -> "Whole server only".
   gwMode = 'edge-rows';
@@ -4611,6 +4625,17 @@ test('Connect apps Sign-ins lists gateway apps, splits whole vs single-app Used 
   const fallbackPanel = findNodes(panel, node => hasClass(node, 'gw-apps'))[0];
   assert.match(nodeText(fallbackPanel), /2 picked/);
   assert.match(nodeText(fallbackPanel), /alpha.*Can't list.*coding/);
+  // Uncached error Retry keeps focus when failing and moves focus to Apps heading when recovering.
+  ui.byId('mcp-row-1-gw-retry').focus();
+  ui.byId('mcp-row-1-gw-retry').dispatch('click');
+  await ui.flush();
+  assert.equal(ui.document.activeElement?.id, 'mcp-row-1-gw-retry');
+  gwMode = 'ok';
+  ui.byId('mcp-row-1-gw-retry').focus();
+  ui.byId('mcp-row-1-gw-retry').dispatch('click');
+  await ui.flush();
+  assert.equal(ui.document.activeElement?.id, 'mcp-row-1-gw-apps-heading');
+  assert.ok(panel.contains(ui.document.activeElement));
 });
 
 test('Classes and Set editor pick per-app gateway refs, swap whole/per-app, rename/delete, handle errors, and show last run', async t => {
@@ -4787,10 +4812,39 @@ test('Classes and Set editor pick per-app gateway refs, swap whole/per-app, rena
   assert.match(nodeText(find('class-set-0')), /2 tools/);
   assert.doesNotMatch(nodeText(find('class-set-0')), /needs setup/);
 
-  // Deleting server is blocked while referenced, then succeeds once refs are removed.
-  gwFail = false;
-  await ui.evaluate('gatewayApps.load({ refresh: true })');
+  // Classes Retry keeps focus on Retry when failing, and moves focus to #class-tools-heading on success.
+  find('retry-class-gateway-apps').focus();
+  click('retry-class-gateway-apps');
   await ui.flush();
+  assert.equal(ui.document.activeElement?.id, 'retry-class-gateway-apps');
+  assert.ok(ui.byId('panel').contains(ui.document.activeElement));
+  gwFail = false;
+  click('retry-class-gateway-apps');
+  await ui.flush();
+  assert.equal(ui.document.activeElement?.id, 'class-tools-heading');
+  assert.ok(ui.byId('panel').contains(ui.document.activeElement));
+
+  // Set editor Retry keeps focus on Retry when failing, and moves focus to #set-members-heading on success.
+  gwFail = true;
+  await ui.evaluate('gatewayApps.reset(), gatewayApps.load({ refresh: true })');
+  await ui.flush();
+  click('set-select-0');
+  await ui.flush();
+  assert.ok(find('retry-set-gateway-apps'));
+  find('retry-set-gateway-apps').focus();
+  click('retry-set-gateway-apps');
+  await ui.flush();
+  assert.equal(ui.document.activeElement?.id, 'retry-set-gateway-apps');
+  assert.ok(ui.byId('panel').contains(ui.document.activeElement));
+  gwFail = false;
+  click('retry-set-gateway-apps');
+  await ui.flush();
+  assert.equal(ui.document.activeElement?.id, 'set-members-heading');
+  assert.ok(ui.byId('panel').contains(ui.document.activeElement));
+  click('class-select-0');
+  await ui.flush();
+
+  // Deleting server is blocked while referenced, then succeeds once refs are removed.
   click('add-class-tool');
   assert.equal(findNodes(find('tool-picker-list'), node => hasClass(node, 'pk-delete')).length, 0);
   // Remove gw2/alpha and research from coding, gw2 from marketing, and delete research set -> gw2 becomes deletable.
