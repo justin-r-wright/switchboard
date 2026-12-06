@@ -4,7 +4,7 @@ import { appReferences } from './class-tools.js';
 import { appIdPattern } from './config.js';
 import { canonicalUrl, readMcpAuthIndex } from './mcp-auth.js';
 import { keyStore } from './mcp-keys.js';
-import { endpointUrl, guardedFetch, McpNetworkError, record } from './mcp-network.js';
+import { guardedFetch, McpNetworkError, record } from './mcp-network.js';
 import { initializeMessage } from './mcp-oauth.js';
 import { runProxy } from './mcp-proxy.js';
 import { displayText, redact } from './redact.js';
@@ -25,16 +25,19 @@ type ListedTool = {
   annotations?: Record<string, unknown>;
 };
 
-type CachedApp = {
+// One kept catalog entry. `rawId` is the id exactly as the gateway sent it and decides every rule;
+// `id` is only its display form.
+type CatalogEntry = {
+  rawId: string;
   id: string;
-  pickable: boolean;
   name: string;
   description: string;
   available: boolean;
-  tools: number;
   reason?: string;
   connectUrl?: string;
 };
+
+type CachedApp = CatalogEntry & { pickable: boolean; tools: number };
 
 type DiscoveryResult =
   | {
@@ -74,9 +77,13 @@ function extractConnectUrl(text: string, resource: string): string | undefined {
   const match = /https:\/\/[^\s<>"'`)\]]+/i.exec(text);
   if (!match) return;
   const candidate = match[0].replace(/[.,;:!?]+$/, '');
-  const parsed = endpointUrl(candidate, false);
-  if (!parsed || parsed.protocol !== 'https:' || parsed.origin !== serverUrl.origin ||
-      parsed.href.length > 2048 || parsed.href.includes('[redacted]')) return;
+  // Only the first https link counts. Drop it when redaction touched it (the match stops before "]",
+  // so look for the opening of the mark) or when it holds userinfo, a backslash or a control character.
+  if (candidate.includes('[redacted') || /[\x00-\x1f\x7f\\]/.test(candidate) || /^https:\/\/[^/?#]*@/i.test(candidate)) return;
+  let parsed: URL;
+  try { parsed = new URL(candidate); } catch { return; }
+  if (parsed.protocol !== 'https:' || parsed.origin !== serverUrl.origin || parsed.username || parsed.password ||
+      parsed.href.length > 2048) return;
   return parsed.href;
 }
 
@@ -113,48 +120,66 @@ function extractAppsPayload(result: Record<string, unknown>): unknown[] | undefi
   }
 }
 
+// Shape and text only: this step knows nothing about tools, the gateway prefix or picking.
+// An optional field that is absent or null is "not given"; any other wrong type makes the entry malformed.
+function parseEntry(entry: unknown, resource: string): CatalogEntry | undefined {
+  if (!record(entry) || typeof entry.id !== 'string') return;
+  const optional = (value: unknown, type: 'string' | 'number' | 'boolean') => value === undefined || value === null || typeof value === type;
+  if (!optional(entry.name, 'string') || !optional(entry.description, 'string') || !optional(entry.reason, 'string') ||
+      !optional(entry.available, 'boolean') || !optional(entry.tools, 'number')) return;
+  if (typeof entry.tools === 'number' && !Number.isFinite(entry.tools)) return;
+  const id = displayText(redact(entry.id), 128);
+  if (!id) return;
+  const text = (value: unknown) => typeof value === 'string' ? redact(value) : '';
+  // The link is looked for in the whole reason; only the shown text is capped.
+  const fullReason = text(entry.reason);
+  const reason = displayText(fullReason, 300);
+  const connectUrl = extractConnectUrl(fullReason, resource);
+  return {
+    rawId: entry.id,
+    id,
+    name: displayText(text(entry.name), 80) || id.slice(0, 80),
+    description: displayText(text(entry.description), 300),
+    available: entry.available !== false,
+    ...(reason ? { reason } : {}),
+    ...(connectUrl ? { connectUrl } : {}),
+  };
+}
+
+// The same test the proxy filter applies to a picked app.
+const ownsTool = (rawId: string, tool: ListedTool) => tool.name.startsWith(`${rawId}_`);
+
+// Decides `ref` and nothing else. An app can be picked only when its id is a valid app id that is shown
+// unchanged, and the filter prefix "<id>_" can't also match the gateway's own tools or another listed app's.
+function canPick(entry: CatalogEntry, entries: CatalogEntry[], prefix: string): boolean {
+  const filter = `${entry.rawId}_`;
+  return appIdPattern.test(entry.rawId) && entry.rawId === entry.id && entry.rawId !== prefix &&
+    !prefix.startsWith(filter) && !entries.some(other => other.rawId.startsWith(filter));
+}
+
 function normalizeApps(rawApps: unknown[], tools: ListedTool[], prefix: string, resource: string) {
-  const apps: CachedApp[] = [];
+  const entries: CatalogEntry[] = [];
   const seen = new Set<string>();
-  const appPrefixes = new Set<string>();
-  for (const entry of rawApps) {
-    if (apps.length >= maxApps) break;
-    if (!record(entry) || typeof entry.id !== 'string') continue;
-    const rawId = entry.id;
-    const id = displayText(redact(rawId), 128);
-    if (!id || seen.has(rawId)) continue;
-    if (entry.name !== undefined && typeof entry.name !== 'string') continue;
-    if (entry.description !== undefined && typeof entry.description !== 'string') continue;
-    if (entry.tools !== undefined && (typeof entry.tools !== 'number' || !Number.isFinite(entry.tools))) continue;
-    if (entry.available !== undefined && typeof entry.available !== 'boolean') continue;
-    if (entry.reason !== undefined && typeof entry.reason !== 'string') continue;
-    seen.add(rawId);
-    const name = displayText(redact(entry.name ?? id), 80) || id;
-    const description = entry.description !== undefined ? displayText(redact(entry.description), 300) : '';
-    const available = entry.available !== false;
-    const redactedReason = entry.reason !== undefined ? redact(entry.reason) : undefined;
-    const reason = redactedReason !== undefined ? displayText(redactedReason, 300) : undefined;
-    const connectUrl = redactedReason !== undefined ? extractConnectUrl(redactedReason, resource) : undefined;
-    const pickable = appIdPattern.test(rawId) && rawId === id && rawId !== prefix;
-    if (pickable) appPrefixes.add(`${rawId}_`);
-    const count = pickable ? tools.filter(tool => tool.name.startsWith(`${rawId}_`)).length : 0;
-    apps.push({
-      id,
-      pickable,
-      name,
-      description,
-      available,
-      tools: count,
-      ...(reason ? { reason } : {}),
-      ...(connectUrl ? { connectUrl } : {}),
-    });
+  for (const raw of rawApps) {
+    if (entries.length >= maxApps) break;
+    const entry = parseEntry(raw, resource);
+    if (!entry || seen.has(entry.rawId)) continue;
+    seen.add(entry.rawId);
+    entries.push(entry);
   }
   const gatewayPrefix = `${prefix}_`;
-  const gatewayTools = tools.filter(tool => tool.name.startsWith(gatewayPrefix)).length;
-  const otherTools = tools.filter(tool =>
-    !tool.name.startsWith(gatewayPrefix) && ![...appPrefixes].some(appPrefix => tool.name.startsWith(appPrefix))).length;
+  const apps: CachedApp[] = entries.map(entry => ({
+    ...entry,
+    pickable: canPick(entry, entries, prefix),
+    tools: tools.filter(tool => ownsTool(entry.rawId, tool)).length,
+  }));
   return {
-    gateway: { prefix, tools: gatewayTools, otherTools },
+    gateway: {
+      prefix: displayText(redact(prefix), 64),
+      tools: tools.filter(tool => tool.name.startsWith(gatewayPrefix)).length,
+      otherTools: tools.filter(tool =>
+        !tool.name.startsWith(gatewayPrefix) && !entries.some(entry => ownsTool(entry.rawId, tool))).length,
+    },
     apps,
   };
 }
@@ -326,14 +351,14 @@ export function uiGatewayApps(options: ToolAddDeps = {}) {
           : app.tools > 0 ? 'connected' : 'no-tools';
         return {
           id: app.id,
-          ref: app.pickable ? `${serverName}/${app.id}` : null,
+          ref: app.pickable ? `${serverName}/${app.rawId}` : null,
           name: app.name,
           description: app.description,
           status,
           tools: app.tools,
           ...(app.reason ? { reason: app.reason } : {}),
           ...(app.connectUrl ? { connectUrl: app.connectUrl } : {}),
-          usedBy: app.pickable ? appReferences(saved, serverName, app.id) : appReferences(saved, serverName, ''),
+          usedBy: appReferences(saved, serverName, app.rawId),
         };
       }),
     };

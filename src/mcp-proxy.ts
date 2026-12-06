@@ -32,6 +32,8 @@ type ProxyOptions = {
 };
 const maxLine = 16 * 1024 ** 2;
 const maxResponse = 32 * 1024 ** 2;
+const maxFilterPages = 10;
+const maxFilterTools = 1000;
 const signedOut = 'signed out — sign in again in Switchboard → Connect apps';
 
 class ProxyError extends Error {
@@ -120,7 +122,24 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, apps
       : !forwarded ? new ProxyError(-32000, "Switchboard won't connect: invalid headers", 'invalid_headers')
         : !validApps ? new ProxyError(-32000, "Switchboard won't connect: invalid app filter", 'invalid_apps') : undefined;
   const appPrefixes = validApps && apps ? [...new Set(apps)].map(id => `${id}_`) : undefined;
-  const allowedTool = (toolName: unknown) => typeof toolName === 'string' && appPrefixes!.some(prefix => toolName.startsWith(prefix));
+  type FilterCatalog = { names: Set<string>; gatewayPrefixes: string[] };
+  let filterCatalog: FilterCatalog | undefined;
+  let listingFilter: Promise<void> | undefined;
+  let listSerial = 0;
+  const computeGatewayPrefixes = (names: ReadonlySet<string>): string[] => {
+    const prefixes: string[] = [];
+    for (const toolName of names) {
+      if (!toolName.endsWith('_list_apps')) continue;
+      const prefix = toolName.slice(0, -'_list_apps'.length);
+      if (prefix && names.has(`${prefix}_search_tools`)) prefixes.push(`${prefix}_`);
+    }
+    return prefixes;
+  };
+  const allowedTool = (catalog: FilterCatalog, toolName: unknown) =>
+    typeof toolName === 'string' &&
+    catalog.names.has(toolName) &&
+    appPrefixes!.some(prefix => toolName.startsWith(prefix)) &&
+    !catalog.gatewayPrefixes.some(prefix => toolName.startsWith(prefix));
   const blockedSurface = (method: unknown) => typeof method === 'string' &&
     (method.startsWith('resources/') || method.startsWith('prompts/') || method === 'completion/complete');
   const keyMessage = keySignInAgain(label);
@@ -294,6 +313,80 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, apps
     return recovering;
   }
 
+  async function relayWithRecovery(message: Message, deliver?: (message: Message, secrets: (string | undefined)[]) => Promise<void>) {
+    await recovering;
+    const using = session;
+    if (await relay(message, using, deliver) === 'expired') {
+      await recover(using);
+      if (await relay(message, session, deliver) === 'expired') throw new ProxyError(-32000, 'HTTP 404', '404');
+    }
+  }
+
+  async function refreshFilterCatalog() {
+    const listError = new ProxyError(-32000, "couldn't list tools for this class's app filter", 'app_filter_list_failed');
+    try {
+      const names = new Set<string>();
+      let totalTools = 0;
+      let cursor: string | undefined;
+      const cursors = new Set<string>();
+      for (let page = 0; page < maxFilterPages; page++) {
+        const id = `switchboard-list-${++listSerial}`;
+        const request: Message = { jsonrpc: '2.0', id, method: 'tools/list', params: cursor ? { cursor } : {} };
+        let responseMsg: Message | undefined;
+        await relayWithRecovery(request, async reply => {
+          if (!Object.hasOwn(reply, 'method') && reply.id === id && responseMsg === undefined) {
+            responseMsg = reply;
+          }
+        });
+        if (!responseMsg || record(responseMsg.error) || !record(responseMsg.result) || !Array.isArray(responseMsg.result.tools)) {
+          throw listError;
+        }
+        for (const tool of responseMsg.result.tools) {
+          if (!record(tool) || typeof tool.name !== 'string') continue;
+          totalTools++;
+          if (totalTools > maxFilterTools) throw listError;
+          names.add(tool.name);
+        }
+        const nextCursor = responseMsg.result.nextCursor;
+        if (nextCursor === undefined || nextCursor === null || nextCursor === '') break;
+        if (typeof nextCursor !== 'string' || nextCursor.length > 4096 || cursors.has(nextCursor)) throw listError;
+        if (page === maxFilterPages - 1) throw listError;
+        cursor = nextCursor;
+        cursors.add(cursor);
+      }
+      filterCatalog = { names, gatewayPrefixes: computeGatewayPrefixes(names) };
+    } catch (error) {
+      if (error instanceof SecretStoreError && resource) {
+        await updateAuthEntry(resource, row => { if (row.status === 'signed-in') row.lastError = error.code; }).catch(() => {});
+      }
+      throw listError;
+    }
+  }
+
+  async function ensureFilterCatalog(force: boolean): Promise<FilterCatalog> {
+    if (listingFilter) {
+      try {
+        await listingFilter;
+        if (filterCatalog) return filterCatalog;
+      } catch (error) {
+        if (force || !filterCatalog) throw error;
+        return filterCatalog;
+      }
+    }
+    if (!force && filterCatalog) return filterCatalog;
+    const run = refreshFilterCatalog();
+    listingFilter = run;
+    try {
+      await run;
+      return filterCatalog!;
+    } catch (error) {
+      if (!force && filterCatalog) return filterCatalog;
+      throw error;
+    } finally {
+      if (listingFilter === run) listingFilter = undefined;
+    }
+  }
+
   async function handle(message: Message) {
     const hasId = Object.hasOwn(message, 'id') && typeof message.method === 'string';
     let responded = false;
@@ -303,19 +396,23 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, apps
       if (!lastInitialize && resource && (credential !== 'oauth' || await currentTokens(resource))) {
         throw new ProxyError(-32000, 'initialize is required', 'not_initialized');
       }
+      let filterCatalogForRequest: FilterCatalog | undefined;
       if (appPrefixes) {
         if (message.method === 'tools/call') {
+          const catalog = await ensureFilterCatalog(false);
           const toolName = record(message.params) ? message.params.name : undefined;
-          if (!allowedTool(toolName)) {
+          if (!allowedTool(catalog, toolName)) {
             const shown = typeof toolName === 'string' ? displayText(toolName, 128) : '';
             throw new ProxyError(-32602, `tool ${shown || 'unknown'} is not enabled for this class`, 'tool_not_enabled');
           }
+        } else if (message.method === 'tools/list') {
+          const hasCursor = record(message.params) &&
+            message.params.cursor !== undefined && message.params.cursor !== null && message.params.cursor !== '';
+          filterCatalogForRequest = await ensureFilterCatalog(!hasCursor);
         } else if (blockedSurface(message.method)) {
           throw new ProxyError(-32601, `method ${displayText(message.method as string, 128)} is not enabled for this class`, 'method_not_enabled');
         }
       }
-      await recovering;
-      const using = session;
       const deliver = async (reply: Message, secrets: (string | undefined)[]) => {
         const replyToRequest = !Object.hasOwn(reply, 'method') && Object.hasOwn(reply, 'id');
         if (replyToRequest && (!hasId || responded || reply.id !== message.id)) return;
@@ -328,21 +425,19 @@ export async function runProxy({ stdin, stdout, stderr, url, headers, name, apps
             delete capabilities.completions;
             reply = { ...reply, result: { ...reply.result, capabilities } };
           } else if (message.method === 'tools/list' && Array.isArray(reply.result.tools)) {
+            const catalog = filterCatalogForRequest!;
             reply = {
               ...reply,
               result: {
                 ...reply.result,
-                tools: reply.result.tools.filter(tool => record(tool) && allowedTool(tool.name)),
+                tools: reply.result.tools.filter(tool => record(tool) && allowedTool(catalog, tool.name)),
               },
             };
           }
         }
         await emit(reply, secrets);
       };
-      if (await relay(message, using, deliver) === 'expired') {
-        await recover(using);
-        if (await relay(message, session, deliver) === 'expired') throw new ProxyError(-32000, 'HTTP 404', '404');
-      }
+      await relayWithRecovery(message, deliver);
       if (message.method === 'notifications/initialized') lastInitialized = message;
       if (hasId && !responded) throw new ProxyError(-32000, 'request failed', 'missing_response');
     } catch (error) {

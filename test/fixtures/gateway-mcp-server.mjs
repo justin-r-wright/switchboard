@@ -106,6 +106,9 @@ export async function startGatewayMcpFixture(options = {}) {
           const next = offset + options.pageSize < allTools.length ? String(offset + options.pageSize) : undefined;
           return reply(response, body, { tools: slice, ...(next !== undefined ? { nextCursor: next } : {}) });
         }
+        if (options.nextCursor !== undefined && body.params?.cursor === options.nextCursor) {
+          return reply(response, body, { tools: [] });
+        }
         return reply(response, body, {
           tools: allTools,
           ...(options.nextCursor !== undefined ? { nextCursor: options.nextCursor } : {}),

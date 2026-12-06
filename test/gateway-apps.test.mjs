@@ -55,9 +55,11 @@ function launchProxy(t, resource, store, options = {}) {
   let diagnostics = '';
   stderr.setEncoding('utf8').on('data', chunk => { diagnostics += chunk; });
   const waiting = new Map();
+  const received = [];
   const reader = createInterface({ input: stdout });
   reader.on('line', line => {
     const message = JSON.parse(line);
+    received.push(message);
     const resolve = waiting.get(message.id);
     if (resolve) { waiting.delete(message.id); resolve(message); }
   });
@@ -76,7 +78,7 @@ function launchProxy(t, resource, store, options = {}) {
     });
   };
   const notify = method => { stdin.write(JSON.stringify(mcp(method)) + '\n'); };
-  return { send, notify, diagnostics: () => diagnostics };
+  return { send, notify, received, diagnostics: () => diagnostics };
 }
 
 async function startSettings(t, store, options = {}) {
@@ -423,6 +425,10 @@ test('gateway detection rejects ambiguous prefixes, required inputs, non-readonl
       { name: 'gw_list_apps', inputSchema: { type: 'object', properties: {} }, annotations: { destructiveHint: true } },
       { name: 'gw_search_tools', inputSchema: { type: 'object', properties: {} } },
     ],
+    [
+      { name: '_list_apps', inputSchema: { type: 'object', properties: {} } },
+      { name: '_search_tools', inputSchema: { type: 'object', properties: {} } },
+    ],
   ];
 
   const fixtures = [];
@@ -531,4 +537,829 @@ test('gateway discovery keeps at most one in-flight listing per resource across 
   assert.equal((await res1.json()).servers[0].state, 'ok');
   assert.equal((await res2.json()).servers[0].state, 'ok');
   assert.equal(initCalls, 2);
+});
+
+test('proxy filter never passes gateway tools or unlisted names', async t => {
+  const { store } = isolatedState(t);
+  const initParams = { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } };
+  const assertClientOnlyReplies = (received, expectedIds) => {
+    const allowedIds = new Set(expectedIds);
+    for (const msg of received) {
+      if (Object.hasOwn(msg, 'id')) {
+        assert.equal(typeof msg.id, 'number');
+        assert.ok(allowedIds.has(msg.id), `unexpected reply id ${String(msg.id)}`);
+      } else {
+        assert.equal(typeof msg.method, 'string');
+      }
+    }
+  };
+
+  // 1. Hand-written gw/gw on the default fixture: zero tools, gw_call_read blocked.
+  {
+    const gw = await startGatewayMcpFixture();
+    t.after(gw.close);
+    const proxy = launchProxy(t, gw.resource, store, { apps: ['gw'] });
+    await proxy.send('initialize', initParams);
+    proxy.notify('notifications/initialized');
+    const listed = await proxy.send('tools/list', {});
+    assert.deepEqual(listed.result.tools, []);
+    const blocked = await proxy.send('tools/call', { name: 'gw_call_read', arguments: {} });
+    assert.equal(blocked.error.code, -32602);
+    assert.equal(blocked.error.message, 'gw: tool gw_call_read is not enabled for this class');
+    assert.equal(gw.requests.some(req => req.body?.method === 'tools/call'), false);
+    assert.ok(gw.requests.some(req => typeof req.body?.id === 'string' && req.body.id.startsWith('switchboard-list-')));
+    assertClientOnlyReplies(proxy.received, [1, 2, 3]);
+  }
+
+  // 2. Prefix my_gw with app my: only my_one passes, my_gw_call_read blocked.
+  {
+    const tools = [
+      { name: 'my_gw_list_apps', inputSchema: { type: 'object', properties: {} } },
+      { name: 'my_gw_search_tools', inputSchema: { type: 'object', properties: {} } },
+      { name: 'my_gw_call_read', inputSchema: { type: 'object', properties: {} } },
+      { name: 'my_one', inputSchema: { type: 'object', properties: {} } },
+    ];
+    const gw = await startGatewayMcpFixture({ prefix: 'my_gw', tools });
+    t.after(gw.close);
+    const proxy = launchProxy(t, gw.resource, store, { apps: ['my'] });
+    await proxy.send('initialize', initParams);
+    proxy.notify('notifications/initialized');
+    const listed = await proxy.send('tools/list', {});
+    assert.deepEqual(listed.result.tools.map(tool => tool.name), ['my_one']);
+    const blocked = await proxy.send('tools/call', { name: 'my_gw_call_read', arguments: {} });
+    assert.equal(blocked.error.code, -32602);
+    assert.equal(gw.requests.some(req => req.body?.method === 'tools/call'), false);
+    assertClientOnlyReplies(proxy.received, [1, 2, 3]);
+  }
+
+  // 3. Split gateway pair across pages (pageSize: 2): client page 1 returns only my_one.
+  {
+    const tools = [
+      { name: 'my_gw_call_read', inputSchema: { type: 'object', properties: {} } },
+      { name: 'my_one', inputSchema: { type: 'object', properties: {} } },
+      { name: 'my_gw_list_apps', inputSchema: { type: 'object', properties: {} } },
+      { name: 'my_gw_search_tools', inputSchema: { type: 'object', properties: {} } },
+    ];
+    const gw = await startGatewayMcpFixture({ prefix: 'my_gw', pageSize: 2, tools });
+    t.after(gw.close);
+    const proxy = launchProxy(t, gw.resource, store, { apps: ['my'] });
+    await proxy.send('initialize', initParams);
+    proxy.notify('notifications/initialized');
+    const page1 = await proxy.send('tools/list', {});
+    assert.deepEqual(page1.result.tools.map(tool => tool.name), ['my_one']);
+    assert.equal(page1.result.nextCursor, '2');
+    const page2 = await proxy.send('tools/list', { cursor: page1.result.nextCursor });
+    assert.deepEqual(page2.result.tools, []);
+    assertClientOnlyReplies(proxy.received, [1, 2, 3]);
+  }
+
+  // 4. Unlisted tool matching picked prefix (alpha_hidden) is blocked with -32602.
+  {
+    const gw = await startGatewayMcpFixture();
+    t.after(gw.close);
+    const proxy = launchProxy(t, gw.resource, store, { apps: ['alpha'] });
+    await proxy.send('initialize', initParams);
+    proxy.notify('notifications/initialized');
+    const blocked = await proxy.send('tools/call', { name: 'alpha_hidden', arguments: {} });
+    assert.equal(blocked.error.code, -32602);
+    assert.equal(gw.requests.some(req => req.body?.method === 'tools/call'), false);
+    assertClientOnlyReplies(proxy.received, [1, 2]);
+  }
+
+  // 5. Upstream tools/list failure fails closed on tools/call with -32000 and never forwards.
+  {
+    const gw = await startGatewayMcpFixture({ toolsListError: 'upstream unavailable' });
+    t.after(gw.close);
+    const proxy = launchProxy(t, gw.resource, store, { apps: ['alpha'] });
+    await proxy.send('initialize', initParams);
+    proxy.notify('notifications/initialized');
+    const failed = await proxy.send('tools/call', { name: 'alpha_one', arguments: {} });
+    assert.equal(failed.error.code, -32000);
+    assert.equal(failed.error.message, "gw: couldn't list tools for this class's app filter");
+    assert.equal(gw.requests.some(req => req.body?.method === 'tools/call'), false);
+    assertClientOnlyReplies(proxy.received, [1, 2]);
+  }
+
+  // 6. 11-page fixture fails closed on tools/list with -32000 and never requests page 11.
+  {
+    const tools = Array.from({ length: 11 }, (_, i) => ({
+      name: `alpha_${i}`, inputSchema: { type: 'object', properties: {} },
+    }));
+    const gw = await startGatewayMcpFixture({ pageSize: 1, tools });
+    t.after(gw.close);
+    const proxy = launchProxy(t, gw.resource, store, { apps: ['alpha'] });
+    await proxy.send('initialize', initParams);
+    proxy.notify('notifications/initialized');
+    const failed = await proxy.send('tools/list', {});
+    assert.equal(failed.error.code, -32000);
+    assert.equal(failed.error.message, "gw: couldn't list tools for this class's app filter");
+    const listReqs = gw.requests.filter(req => req.body?.method === 'tools/list');
+    assert.equal(listReqs.length, 10);
+    assert.equal(listReqs.some(req => req.body?.params?.cursor === '10'), false);
+    assertClientOnlyReplies(proxy.received, [1, 2]);
+  }
+});
+
+test('gateway app rows follow the decision table', async t => {
+  const gwOrigin = 'https://gw.example';
+  const gwResource = `${gwOrigin}/mcp`;
+  const tool = name => ({ name, inputSchema: { type: 'object', properties: {} } });
+  const defaultGwTools = [
+    { name: 'gw_list_apps', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+    { name: 'gw_search_tools', inputSchema: { type: 'object', properties: {} } },
+    { name: 'gw_call_read', inputSchema: { type: 'object', properties: {} } },
+  ];
+  const secretLikeId = ['sk', 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4'].join('-');
+  const secretQueryToken = ['abc', '12345', 'def'].join('');
+  const usedByConfig = reviewTools => ({
+    version: 1,
+    accounts: [{ id: 'fixture', home: 'ok', provider: 'claude' }],
+    toolServers: [{ name: 'gw', type: 'http', url: gwResource }],
+    toolSets: [{ name: 'everything', servers: ['gw'] }],
+    classes: [
+      { name: 'coding', routes: [{ account: 'fixture', model: 'haiku', effort: null }], tools: [{ set: 'everything' }] },
+      { name: 'review', routes: [{ account: 'fixture', model: 'haiku', effort: null }], tools: reviewTools },
+    ],
+  });
+  const baseRow = (overrides = {}) => ({
+    id: 'alpha',
+    ref: 'gw/alpha',
+    name: 'Alpha',
+    description: 'Alpha desc',
+    status: 'no-tools',
+    tools: 0,
+    usedBy: { classes: [], sets: [] },
+    ...overrides,
+  });
+
+  const cases = [
+    {
+      rule: 'A1',
+      apps: [null, 'alpha', ['alpha'], { id: 42, name: 'N', description: 'd' }, { id: 'beta', name: 'Beta', description: 'd' }],
+      tools: [...defaultGwTools, tool('beta_one')],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [baseRow({ id: 'beta', ref: 'gw/beta', name: 'Beta', description: 'd', status: 'connected', tools: 1 })],
+    },
+    {
+      rule: 'A2',
+      apps: [
+        { id: 'bad-tools', name: 'T', description: 'd', tools: '3' },
+        { id: 'bad-avail', name: 'T', description: 'd', available: 'false' },
+        { id: 'bad-reason', name: 'T', description: 'd', reason: 5 },
+        { id: 'beta', name: 'Beta', description: 'd' },
+      ],
+      tools: [...defaultGwTools, tool('bad-tools_one'), tool('beta_one')],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 1 },
+      expectedApps: [baseRow({ id: 'beta', ref: 'gw/beta', name: 'Beta', description: 'd', status: 'connected', tools: 1 })],
+    },
+    {
+      rule: 'A3',
+      apps: [
+        { id: 'bad-name', name: 5, description: 'd' },
+        { id: 'bad-desc', name: 'N', description: 5 },
+        { id: 'beta', name: 'Beta', description: 'd' },
+      ],
+      tools: [...defaultGwTools, tool('beta_one')],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [baseRow({ id: 'beta', ref: 'gw/beta', name: 'Beta', description: 'd', status: 'connected', tools: 1 })],
+    },
+    {
+      rule: 'A4',
+      apps: [{ id: 'alpha', name: null, description: null, tools: null, available: null, reason: null }],
+      tools: [...defaultGwTools, tool('alpha_one')],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [baseRow({ name: 'alpha', description: '', status: 'connected', tools: 1 })],
+    },
+    {
+      rule: 'A5',
+      apps: [{ id: 'alpha' }, { id: 'beta', name: '   ', description: 'kept' }],
+      tools: [...defaultGwTools],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [
+        baseRow({ name: 'alpha', description: '' }),
+        baseRow({ id: 'beta', ref: 'gw/beta', name: 'beta', description: 'kept' }),
+      ],
+    },
+    {
+      rule: 'A6',
+      apps: [{ id: '' }, { id: '   ' }, { id: '\u0007\u202e' }, { id: 'alpha', name: 'Alpha', description: 'd' }],
+      tools: [...defaultGwTools],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [baseRow({ description: 'd' })],
+    },
+    {
+      rule: 'A7',
+      apps: [
+        { id: 'alpha', name: 'First', description: 'd1' },
+        { id: 'alpha', name: 'Second', description: 'd2' },
+      ],
+      tools: [...defaultGwTools, tool('alpha_one')],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [baseRow({ name: 'First', description: 'd1', status: 'connected', tools: 1 })],
+    },
+    {
+      rule: 'A8',
+      apps: [
+        ...Array.from({ length: 10 }, () => ({})),
+        ...Array.from({ length: 105 }, (_, i) => ({ id: `app-${i}`, name: `App ${i}`, description: 'd' })),
+      ],
+      tools: [...defaultGwTools, tool('app-0_one'), tool('app-100_one')],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 1 },
+      expectedApps: Array.from({ length: 100 }, (_, i) => baseRow({
+        id: `app-${i}`,
+        ref: `gw/app-${i}`,
+        name: `App ${i}`,
+        description: 'd',
+        status: i === 0 ? 'connected' : 'no-tools',
+        tools: i === 0 ? 1 : 0,
+      })),
+    },
+    {
+      rule: 'A9',
+      apps: [{ id: 'alpha', name: 'Alpha', description: 'd', tools: 99, url: 'https://gw.example/apps/alpha', extra: true }],
+      tools: [...defaultGwTools, tool('alpha_one')],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [baseRow({ description: 'd', status: 'connected', tools: 1 })],
+    },
+    {
+      rule: 'B1',
+      apps: [{
+        id: 'a'.repeat(120),
+        name: '   ',
+        description: 'd'.repeat(400),
+        available: false,
+        reason: `api_key=${secretQueryToken} ` + 'r'.repeat(400),
+      }],
+      tools: [...defaultGwTools],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [baseRow({
+        id: 'a'.repeat(120),
+        ref: null,
+        name: 'a'.repeat(80),
+        description: 'd'.repeat(300),
+        status: 'needs-setup',
+        tools: 0,
+        reason: ('api_key=[redacted] ' + 'r'.repeat(400)).slice(0, 300),
+      })],
+    },
+    {
+      rule: 'B2',
+      apps: [{ id: 'al\u0000pha'.padEnd(200, 'x'), name: 'Shown', description: '' }],
+      tools: [...defaultGwTools, tool('al\u0000pha'.padEnd(200, 'x') + '_one')],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [baseRow({
+        id: ('alpha' + 'x'.repeat(200)).slice(0, 128),
+        ref: null,
+        name: 'Shown',
+        description: '',
+        status: 'connected',
+        tools: 1,
+      })],
+    },
+    {
+      rule: 'B3',
+      apps: [
+        { id: ' alpha ', name: 'Padded', description: '' },
+        { id: 'alpha', name: 'Exact', description: '' },
+      ],
+      tools: [...defaultGwTools, tool('alpha_one')],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [
+        baseRow({ id: 'alpha', ref: null, name: 'Padded', description: '', status: 'no-tools', tools: 0 }),
+        baseRow({ id: 'alpha', ref: 'gw/alpha', name: 'Exact', description: '', status: 'connected', tools: 1 }),
+      ],
+    },
+    {
+      rule: 'C1',
+      apps: [{ id: 'alpha', name: 'Alpha', description: '' }],
+      tools: [...defaultGwTools, tool('alpha_one'), tool('alpha_two')],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [baseRow({ description: '', status: 'connected', tools: 2 })],
+    },
+    {
+      rule: 'C2',
+      apps: [
+        { id: 'gamma', name: 'Gamma', description: '', available: false },
+        { id: 'alpha', name: 'Alpha', description: '', available: true },
+        { id: 'empty', name: 'Empty', description: '' },
+      ],
+      tools: [...defaultGwTools, tool('gamma_one'), tool('alpha_one')],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [
+        baseRow({ id: 'gamma', ref: 'gw/gamma', name: 'Gamma', description: '', status: 'needs-setup', tools: 1 }),
+        baseRow({ description: '', status: 'connected', tools: 1 }),
+        baseRow({ id: 'empty', ref: 'gw/empty', name: 'Empty', description: '', status: 'no-tools', tools: 0 }),
+      ],
+    },
+    {
+      rule: 'C3',
+      apps: [{ id: 'gw', name: 'Gateway', description: '' }],
+      tools: [...defaultGwTools],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [baseRow({ id: 'gw', ref: null, name: 'Gateway', description: '', status: 'connected', tools: 3 })],
+    },
+    {
+      rule: 'C4',
+      apps: [
+        { id: 'alpha', name: 'Alpha', description: '' },
+        { id: 'alpha_beta', name: 'AlphaBeta', description: '' },
+      ],
+      tools: [...defaultGwTools, tool('alpha_one'), tool('alpha_beta_one')],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [
+        baseRow({ id: 'alpha', ref: null, name: 'Alpha', description: '', status: 'connected', tools: 2 }),
+        baseRow({ id: 'alpha_beta', ref: null, name: 'AlphaBeta', description: '', status: 'connected', tools: 1 }),
+      ],
+    },
+    {
+      rule: 'C5',
+      apps: [{ id: 'alpha', name: 'Alpha', description: '' }],
+      tools: [...defaultGwTools, tool('alpha_one'), tool('alpha_one')],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [baseRow({ description: '', status: 'connected', tools: 1 })],
+    },
+    {
+      rule: 'D1',
+      apps: [{ id: 'a-1', name: 'A1', description: '' }],
+      tools: [...defaultGwTools, tool('a-1_one')],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [baseRow({ id: 'a-1', ref: 'gw/a-1', name: 'A1', description: '', status: 'connected', tools: 1 })],
+    },
+    {
+      rule: 'D2',
+      apps: [
+        { id: 'Alpha', name: 'Upper', description: '' },
+        { id: 'Bad_Id', name: 'Under', description: '' },
+        { id: 'a/b', name: 'Slash', description: '' },
+        { id: 'a'.repeat(65), name: 'Long', description: '' },
+        { id: 'gw', name: 'Prefix', description: '' },
+      ],
+      tools: [...defaultGwTools, tool('Alpha_1'), tool('Bad_Id_1'), tool('a/b_1'), tool('a'.repeat(65) + '_1')],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [
+        baseRow({ id: 'Alpha', ref: null, name: 'Upper', description: '', status: 'connected', tools: 1 }),
+        baseRow({ id: 'Bad_Id', ref: null, name: 'Under', description: '', status: 'connected', tools: 1 }),
+        baseRow({ id: 'a/b', ref: null, name: 'Slash', description: '', status: 'connected', tools: 1 }),
+        baseRow({ id: 'a'.repeat(65), ref: null, name: 'Long', description: '', status: 'connected', tools: 1 }),
+        baseRow({ id: 'gw', ref: null, name: 'Prefix', description: '', status: 'connected', tools: 3 }),
+      ],
+    },
+    {
+      rule: 'D3',
+      apps: [{ id: secretLikeId, name: 'SecretId', description: '' }],
+      tools: [...defaultGwTools, tool(`${secretLikeId}_one`)],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [baseRow({ id: '[redacted]', ref: null, name: 'SecretId', description: '', status: 'connected', tools: 1 })],
+    },
+    {
+      rule: 'D4',
+      apps: [
+        { id: 'my', name: 'My', description: '' },
+        { id: 'my_sub', name: 'MySub', description: '' },
+      ],
+      prefix: 'my_gw',
+      tools: [
+        { name: 'my_gw_list_apps', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+        { name: 'my_gw_search_tools', inputSchema: { type: 'object', properties: {} } },
+        { name: 'my_gw_call_read', inputSchema: { type: 'object', properties: {} } },
+        tool('my_one'),
+        tool('my_sub_one'),
+      ],
+      expectedGateway: { prefix: 'my_gw', tools: 3, otherTools: 0 },
+      expectedApps: [
+        baseRow({ id: 'my', ref: null, name: 'My', description: '', status: 'connected', tools: 5 }),
+        baseRow({ id: 'my_sub', ref: null, name: 'MySub', description: '', status: 'connected', tools: 1 }),
+      ],
+    },
+    {
+      rule: 'E1',
+      apps: [
+        { id: 'a', name: 'A', description: '', available: false, reason: 'Cross https://other.example/x then https://gw.example/connect' },
+        { id: 'b', name: 'B', description: '', available: false, reason: 'Old http://gw.example/a new https://gw.example/b' },
+      ],
+      tools: [...defaultGwTools],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [
+        baseRow({ id: 'a', ref: 'gw/a', name: 'A', description: '', status: 'needs-setup', reason: 'Cross https://other.example/x then https://gw.example/connect' }),
+        baseRow({ id: 'b', ref: 'gw/b', name: 'B', description: '', status: 'needs-setup', reason: 'Old http://gw.example/a new https://gw.example/b', connectUrl: `${gwOrigin}/b` }),
+      ],
+    },
+    {
+      rule: 'E2',
+      apps: [{ id: 'alpha', name: 'Alpha', description: '', reason: `Docs at ${gwOrigin}/docs` }],
+      tools: [...defaultGwTools, tool('alpha_one')],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [baseRow({ description: '', status: 'connected', tools: 1, reason: `Docs at ${gwOrigin}/docs`, connectUrl: `${gwOrigin}/docs` })],
+    },
+    {
+      rule: 'E3',
+      apps: [{
+        id: 'gamma',
+        name: 'Gamma',
+        description: '',
+        available: false,
+        reason: 'x'.repeat(320) + ` [Open](HTTPS://GW.EXAMPLE/connect/gamma).`,
+      }],
+      tools: [...defaultGwTools],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [baseRow({
+        id: 'gamma',
+        ref: 'gw/gamma',
+        name: 'Gamma',
+        description: '',
+        status: 'needs-setup',
+        reason: 'x'.repeat(300),
+        connectUrl: `${gwOrigin}/connect/gamma`,
+      })],
+    },
+    {
+      rule: 'E4',
+      apps: [{
+        id: 'gamma',
+        name: 'Gamma',
+        description: '',
+        available: false,
+        reason: `Open ${gwOrigin}/apps?from=ui#gamma`,
+      }],
+      tools: [...defaultGwTools],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [baseRow({
+        id: 'gamma',
+        ref: 'gw/gamma',
+        name: 'Gamma',
+        description: '',
+        status: 'needs-setup',
+        reason: `Open ${gwOrigin}/apps?from=ui#gamma`,
+        connectUrl: `${gwOrigin}/apps?from=ui#gamma`,
+      })],
+    },
+    {
+      rule: 'E5',
+      apps: [
+        { id: 'r1', name: 'Redacted', description: '', available: false, reason: `Open ${gwOrigin}/connect?token=${secretQueryToken}` },
+        { id: 'r2', name: 'Userinfo', description: '', available: false, reason: 'Open https://user:pw@gw.example/connect' },
+        { id: 'r3', name: 'Backslash', description: '', available: false, reason: 'Open https://gw.example\\@evil.example/connect' },
+        { id: 'r4', name: 'TooLong', description: '', available: false, reason: `Open ${gwOrigin}/` + 'a'.repeat(2100) },
+      ],
+      tools: [...defaultGwTools],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [
+        baseRow({ id: 'r1', ref: 'gw/r1', name: 'Redacted', description: '', status: 'needs-setup', reason: `Open ${gwOrigin}/connect?token=[redacted]` }),
+        baseRow({ id: 'r2', ref: 'gw/r2', name: 'Userinfo', description: '', status: 'needs-setup', reason: 'Open https://[redacted]@gw.example/connect' }),
+        baseRow({ id: 'r3', ref: 'gw/r3', name: 'Backslash', description: '', status: 'needs-setup', reason: 'Open https://gw.example\\@evil.example/connect' }),
+        baseRow({ id: 'r4', ref: 'gw/r4', name: 'TooLong', description: '', status: 'needs-setup', reason: (`Open ${gwOrigin}/` + 'a'.repeat(300)).slice(0, 300) }),
+      ],
+    },
+    {
+      rule: 'F1',
+      apps: [{ id: 'alpha', name: 'Alpha', description: '' }],
+      tools: [...defaultGwTools, tool('gw_extra'), tool('alpha_one')],
+      expectedGateway: { prefix: 'gw', tools: 4, otherTools: 0 },
+      expectedApps: [baseRow({ description: '', status: 'connected', tools: 1 })],
+    },
+    {
+      rule: 'F2',
+      apps: [{ id: 'Bad_Id', name: 'Bad', description: '' }, { id: 'alpha', name: 'Alpha', description: '' }],
+      tools: [...defaultGwTools, tool('Bad_Id_one'), tool('alpha_one'), tool('unrelated_one'), tool('plain')],
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 2 },
+      expectedApps: [
+        baseRow({ id: 'Bad_Id', ref: null, name: 'Bad', description: '', status: 'connected', tools: 1 }),
+        baseRow({ description: '', status: 'connected', tools: 1 }),
+      ],
+    },
+    {
+      rule: 'F3',
+      apps: [{ id: 'Bad_Id', name: 'Bad', description: '' }, { id: 'gw', name: 'Self', description: '' }],
+      tools: [...defaultGwTools, tool('Bad_Id_one')],
+      config: usedByConfig([{ server: 'gw/gw' }]),
+      expectedGateway: { prefix: 'gw', tools: 3, otherTools: 0 },
+      expectedApps: [
+        baseRow({ id: 'Bad_Id', ref: null, name: 'Bad', description: '', status: 'connected', tools: 1, usedBy: { classes: ['coding'], sets: ['everything'] } }),
+        baseRow({ id: 'gw', ref: null, name: 'Self', description: '', status: 'connected', tools: 3, usedBy: { classes: ['coding', 'review'], sets: ['everything'] } }),
+      ],
+    },
+    {
+      rule: 'F4',
+      apps: [{ id: 'alpha', name: 'Alpha', description: '' }],
+      tools: [
+        { name: `${secretLikeId}_list_apps`, inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+        { name: `${secretLikeId}_search_tools`, inputSchema: { type: 'object', properties: {} } },
+        tool('alpha_one'),
+      ],
+      prefix: secretLikeId,
+      expectedGateway: { prefix: '[redacted]', tools: 2, otherTools: 0 },
+      expectedApps: [baseRow({ description: '', status: 'connected', tools: 1 })],
+    },
+  ];
+
+  for (const tc of cases) {
+    await t.test(tc.rule, async t2 => {
+      const { store } = isolatedState(t2);
+      const gw = await startGatewayMcpFixture({
+        ...(tc.prefix ? { prefix: tc.prefix } : {}),
+        tools: tc.tools,
+        apps: () => tc.apps,
+      });
+      t2.after(gw.close);
+      const ui = await startSettings(t2, store, {
+        lookup: async () => [{ address: '127.0.0.1' }],
+        fetch: (input, init) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          if (url.startsWith(gwOrigin)) {
+            const rewritten = gw.origin + url.slice(gwOrigin.length);
+            return fetch(input instanceof Request ? new Request(rewritten, input) : rewritten, init);
+          }
+          return fetch(input, init);
+        },
+      });
+      await recordMcpServers([{ type: 'http', name: 'gw', url: gwResource, headers: {} }], 'switchboard');
+      await updateAuthEntry(gwResource, row => { row.status = 'open'; });
+      await ui.save(tc.config ?? {
+        version: 1,
+        accounts: [{ id: 'fixture', home: 'ok', provider: 'claude' }],
+        toolServers: [{ name: 'gw', type: 'http', url: gwResource }],
+        classes: [{ name: 'coding', routes: [{ account: 'fixture', model: 'haiku', effort: null }] }],
+      });
+      const res = await ui.api('gateway-apps');
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.servers[0].state, 'ok');
+      assert.deepEqual(body.servers[0].gateway, tc.expectedGateway);
+      assert.deepEqual(body.servers[0].apps, tc.expectedApps);
+    });
+  }
+
+  // E1 (http:// server URL) never gets a connectUrl.
+  await t.test('E1-http-server', async t2 => {
+    const { store } = isolatedState(t2);
+    const gw = await startGatewayMcpFixture({
+      tools: defaultGwTools,
+      apps: origin => [{ id: 'gamma', name: 'Gamma', description: '', available: false, reason: `Open ${origin}/connect` }],
+    });
+    t2.after(gw.close);
+    const ui = await startSettings(t2, store);
+    await recordMcpServers([{ type: 'http', name: 'gw', url: gw.resource, headers: {} }], 'switchboard');
+    await updateAuthEntry(gw.resource, row => { row.status = 'open'; });
+    await ui.save({
+      version: 1,
+      accounts: [{ id: 'fixture', home: 'ok', provider: 'claude' }],
+      toolServers: [{ name: 'gw', type: 'http', url: gw.resource }],
+      classes: [{ name: 'coding', routes: [{ account: 'fixture', model: 'haiku', effort: null }] }],
+    });
+    const body = await (await ui.api('gateway-apps')).json();
+    assert.equal(body.servers[0].state, 'ok');
+    assert.deepEqual(body.servers[0].gateway, { prefix: 'gw', tools: 3, otherTools: 0 });
+    assert.deepEqual(body.servers[0].apps, [{
+      id: 'gamma',
+      ref: 'gw/gamma',
+      name: 'Gamma',
+      description: '',
+      status: 'needs-setup',
+      tools: 0,
+      reason: `Open ${gw.origin}/connect`,
+      usedBy: { classes: [], sets: [] },
+    }]);
+  });
+});
+
+test('gateway discovery expires cache at exactly 10 minutes', async t => {
+  const { store } = isolatedState(t);
+  let clock = 5_000_000;
+  const gw = await startGatewayMcpFixture();
+  t.after(gw.close);
+  const plain = await startOAuthMcpFixture({ open: true });
+  t.after(plain.close);
+
+  const ui = await startSettings(t, store, () => clock);
+  await recordMcpServers([
+    { type: 'http', name: 'gw', url: gw.resource, headers: {} },
+    { type: 'http', name: 'plain', url: plain.resource, headers: {} },
+  ], 'switchboard');
+  await updateAuthEntry(gw.resource, row => { row.status = 'open'; });
+  await updateAuthEntry(plain.resource, row => { row.status = 'open'; });
+  await ui.save({
+    version: 1,
+    accounts: [{ id: 'fixture', home: 'ok', provider: 'claude' }],
+    toolServers: [
+      { name: 'gw', type: 'http', url: gw.resource },
+      { name: 'plain', type: 'http', url: plain.resource },
+    ],
+    classes: [{ name: 'coding', routes: [{ account: 'fixture', model: 'haiku', effort: null }] }],
+  });
+
+  const first = await (await ui.api('gateway-apps')).json();
+  assert.deepEqual(first.servers.map(s => [s.name, s.state]), [['gw', 'ok'], ['plain', 'not-gateway']]);
+  const gwAfterFirst = gw.requests.length;
+  const plainAfterFirst = plain.requests.length;
+
+  // 9 min 59 s: served from cache for both ok and not-gateway.
+  clock += 9 * 60_000 + 59_000;
+  assert.equal((await ui.api('gateway-apps')).status, 200);
+  assert.equal(gw.requests.length, gwAfterFirst);
+  assert.equal(plain.requests.length, plainAfterFirst);
+
+  // Exactly 10 min: cache expired, lists again.
+  clock += 1000;
+  assert.equal((await ui.api('gateway-apps')).status, 200);
+  assert.ok(gw.requests.length > gwAfterFirst);
+  assert.ok(plain.requests.length > plainAfterFirst);
+});
+
+test('gateway discovery enforces 10-page and 1,000-tool caps and handles missing tools array', async t => {
+  const { store } = isolatedState(t);
+
+  // 11-page fixture: gateway pair sits on page 10 and page 11 -> capped at 10 pages, reads as not-gateway.
+  const elevenPagesTools = [
+    ...Array.from({ length: 9 }, (_, i) => ({ name: `alpha_${i}`, inputSchema: { type: 'object', properties: {} } })),
+    { name: 'gw_list_apps', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+    { name: 'gw_search_tools', inputSchema: { type: 'object', properties: {} } },
+  ];
+  const paged = await startGatewayMcpFixture({ pageSize: 1, tools: elevenPagesTools });
+  t.after(paged.close);
+
+  // 1,001-tool fixture: gateway pair at positions 1,000 and 1,001 -> search_tools past 1,000 cap -> not-gateway.
+  const manyTools = [
+    ...Array.from({ length: 999 }, (_, i) => ({ name: `alpha_${i}`, inputSchema: { type: 'object', properties: {} } })),
+    { name: 'gw_list_apps', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+    { name: 'gw_search_tools', inputSchema: { type: 'object', properties: {} } },
+  ];
+  const crowded = await startGatewayMcpFixture({ tools: manyTools });
+  t.after(crowded.close);
+
+  // Server returning tools/list without a tools array -> not-gateway.
+  const malformed = await startGatewayMcpFixture();
+  t.after(malformed.close);
+
+  const ui = await startSettings(t, store, {
+    fetch: async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      if (url === malformed.resource && body?.method === 'tools/list') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: {} }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return fetch(input, init);
+    },
+  });
+
+  for (const [name, srv] of [['paged', paged], ['crowded', crowded], ['malformed', malformed]]) {
+    await recordMcpServers([{ type: 'http', name, url: srv.resource, headers: {} }], 'switchboard');
+    await updateAuthEntry(srv.resource, row => { row.status = 'open'; });
+  }
+  await ui.save({
+    version: 1,
+    accounts: [{ id: 'fixture', home: 'ok', provider: 'claude' }],
+    toolServers: [
+      { name: 'paged', type: 'http', url: paged.resource },
+      { name: 'crowded', type: 'http', url: crowded.resource },
+      { name: 'malformed', type: 'http', url: malformed.resource },
+    ],
+    classes: [{ name: 'coding', routes: [{ account: 'fixture', model: 'haiku', effort: null }] }],
+  });
+
+  const body = await (await ui.api('gateway-apps')).json();
+  assert.deepEqual(body.servers.map(s => [s.name, s.state]), [
+    ['paged', 'not-gateway'],
+    ['crowded', 'not-gateway'],
+    ['malformed', 'not-gateway'],
+  ]);
+  assert.equal(paged.requests.filter(req => req.body?.method === 'tools/list').length, 10);
+  assert.equal(paged.requests.some(req => req.body?.method === 'tools/call'), false);
+  assert.equal(crowded.requests.some(req => req.body?.method === 'tools/call'), false);
+  assert.equal(malformed.requests.some(req => req.body?.method === 'tools/call'), false);
+});
+
+test('gateway discovery runs at most 4 listings at once', async t => {
+  const { store } = isolatedState(t);
+  const fixtures = [];
+  for (let i = 0; i < 5; i++) {
+    const gw = await startGatewayMcpFixture();
+    t.after(gw.close);
+    fixtures.push(gw);
+    await recordMcpServers([{ type: 'http', name: `gw${i}`, url: gw.resource, headers: {} }], 'switchboard');
+    await updateAuthEntry(gw.resource, row => { row.status = 'open'; });
+  }
+
+  let active = 0;
+  let maxActive = 0;
+  const gates = [];
+  let notifyFourStarted;
+  const fourStarted = new Promise(resolve => { notifyFourStarted = resolve; });
+
+  const ui = await startSettings(t, store, {
+    fetch: async (input, init) => {
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      if (body?.method === 'initialize') {
+        active++;
+        if (active > maxActive) maxActive = active;
+        if (gates.length === 3) notifyFourStarted();
+        await new Promise(resolve => gates.push(resolve));
+        active--;
+      }
+      return fetch(input, init);
+    },
+  });
+
+  await ui.save({
+    version: 1,
+    accounts: [{ id: 'fixture', home: 'ok', provider: 'claude' }],
+    toolServers: fixtures.map((gw, i) => ({ name: `gw${i}`, type: 'http', url: gw.resource })),
+    classes: [{ name: 'coding', routes: [{ account: 'fixture', model: 'haiku', effort: null }] }],
+  });
+
+  const req = ui.api('gateway-apps');
+  await fourStarted;
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(gates.length, 4);
+  assert.equal(active, 4);
+  assert.equal(maxActive, 4);
+
+  // Releasing one lets the 5th start while keeping maxActive at 4.
+  gates.shift()();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(gates.length, 4);
+  assert.equal(maxActive, 4);
+
+  while (gates.length) gates.shift()();
+  const res = await req;
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.servers.length, 5);
+  assert.ok(body.servers.every(s => s.state === 'ok'));
+});
+
+test('gateway discovery reports exact state shapes and errors when signed-in credential is missing', async t => {
+  const { store } = isolatedState(t);
+  const okGw = await startGatewayMcpFixture();
+  t.after(okGw.close);
+  const plain = await startOAuthMcpFixture({ open: true });
+  t.after(plain.close);
+  const errGw = await startGatewayMcpFixture({ toolsListError: 'failed with token=abc12345secret' });
+  t.after(errGw.close);
+  const isErrGw = await startGatewayMcpFixture({ listAppsError: 'boom' });
+  t.after(isErrGw.close);
+  const unindexed = await startGatewayMcpFixture();
+  t.after(unindexed.close);
+  const missingOauth = await startGatewayMcpFixture();
+  t.after(missingOauth.close);
+  const missingKey = await startGatewayMcpFixture();
+  t.after(missingKey.close);
+
+  await recordMcpServers([
+    { type: 'http', name: 'ok', url: okGw.resource, headers: {} },
+    { type: 'http', name: 'plain', url: plain.resource, headers: {} },
+    { type: 'http', name: 'err', url: errGw.resource, headers: {} },
+    { type: 'http', name: 'is-err', url: isErrGw.resource, headers: {} },
+    { type: 'http', name: 'missing-oauth', url: missingOauth.resource, headers: {} },
+    { type: 'http', name: 'missing-key', url: missingKey.resource, headers: {} },
+  ], 'switchboard');
+  await updateAuthEntry(okGw.resource, row => { row.status = 'open'; });
+  await updateAuthEntry(plain.resource, row => { row.status = 'open'; });
+  await updateAuthEntry(errGw.resource, row => { row.status = 'open'; });
+  await updateAuthEntry(isErrGw.resource, row => { row.status = 'open'; });
+  await updateAuthEntry(missingOauth.resource, row => { row.status = 'signed-in'; row.auth = 'oauth'; });
+  await updateAuthEntry(missingKey.resource, row => { row.status = 'signed-in'; row.auth = 'key'; });
+
+  const ui = await startSettings(t, store);
+  await ui.save({
+    version: 1,
+    accounts: [{ id: 'fixture', home: 'ok', provider: 'claude' }],
+    toolServers: [
+      { name: 'ok', type: 'http', url: okGw.resource },
+      { name: 'plain', type: 'http', url: plain.resource },
+      { name: 'err', type: 'http', url: errGw.resource },
+      { name: 'is-err', type: 'http', url: isErrGw.resource },
+      { name: 'unindexed', type: 'http', url: unindexed.resource },
+      { name: 'missing-oauth', type: 'http', url: missingOauth.resource },
+      { name: 'missing-key', type: 'http', url: missingKey.resource },
+    ],
+    classes: [{ name: 'coding', routes: [{ account: 'fixture', model: 'haiku', effort: null }] }],
+  });
+
+  const body = await (await ui.api('gateway-apps')).json();
+  const [sOk, sPlain, sErr, sIsErr, sUnindexed, sMissingOauth, sMissingKey] = body.servers;
+  assert.deepEqual(Object.keys(sOk).sort(), ['apps', 'gateway', 'listedAt', 'name', 'resource', 'state']);
+  assert.deepEqual(Object.keys(sPlain).sort(), ['listedAt', 'name', 'resource', 'state']);
+  assert.deepEqual(Object.keys(sErr).sort(), ['error', 'listedAt', 'name', 'resource', 'state']);
+  assert.deepEqual(Object.keys(sIsErr).sort(), ['error', 'listedAt', 'name', 'resource', 'state']);
+  assert.deepEqual(Object.keys(sUnindexed).sort(), ['name', 'resource', 'state']);
+  assert.equal(sOk.state, 'ok');
+  assert.equal(sPlain.state, 'not-gateway');
+  assert.equal(sErr.state, 'error');
+  assert.match(sErr.error, /token=\[redacted\]/);
+  assert.equal(sErr.error.includes('abc12345secret'), false);
+  assert.equal(sIsErr.state, 'error');
+  assert.equal(sUnindexed.state, 'sign-in required');
+  assert.equal(sMissingOauth.state, 'error');
+  assert.equal(sMissingKey.state, 'error');
+  assert.equal(unindexed.requests.length, 0);
+  assert.equal(missingOauth.requests.length, 0);
+  assert.equal(missingKey.requests.length, 0);
+
+  const okCalls = okGw.requests.filter(req => req.body?.method === 'tools/call');
+  assert.equal(okCalls.length, 1);
+  assert.equal(okCalls[0].body.params.name, 'gw_list_apps');
+  assert.deepEqual(okCalls[0].body.params.arguments, {});
 });

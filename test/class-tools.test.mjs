@@ -615,6 +615,14 @@ test('per-app server/app refs validate cleanly and resolve union, whole-server o
   assert.deepEqual(validateConfig(cfg), cfg);
   assert.deepEqual(validateClassToolsDraft(cfg), cfg);
 
+  const selfRefCfg = base(
+    [{ set: 'bundle' }, { server: 'gw/gw' }],
+    [http('gw', 'https://gw.example.test/mcp')],
+    [{ name: 'bundle', servers: ['gw/gw'] }],
+  );
+  assert.deepEqual(validateConfig(selfRefCfg), selfRefCfg);
+  assert.deepEqual(validateClassToolsDraft(selfRefCfg), selfRefCfg);
+
   const invalid = [
     ['classes[0].tools[1].server', c => { c.classes[0].tools[1].server = 'nope/alpha'; }, /unknown server nope/],
     ['toolSets[0].servers[0]', c => { c.toolSets[0].servers[0] = 'nope/alpha'; }, /unknown server nope/],
