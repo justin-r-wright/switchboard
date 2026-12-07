@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { readRuns, saveConfig } from '../dist/index.js';
 import { readTimeline } from '../dist/timeline.js';
-import { assertDiagnostic, assertPrivateDiagnostic, assertSavedDiagnostic, diagnostics, prepareDiagnostic } from './codex-diagnostics-fixtures.mjs';
+import { assertDiagnostic, assertPrivateDiagnostic, assertSavedDiagnostic, diagnosticNodeArgs, diagnostics, prepareDiagnostic } from './codex-diagnostics-fixtures.mjs';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const goUsageStub = fileURLToPath(new URL('./go-usage-stub.mjs', import.meta.url));
@@ -215,7 +215,7 @@ for (const entry of diagnostics) {
     const env = setupEnv(t, [account('codex', 'codex', entry.mode)],
       [{ name: 'coding', routes: [{ account: 'codex', model: 'gpt-6.2-sol', effort: 'xhigh' }] }]);
     prepareDiagnostic(join(env.root, 'config', 'switchboard', entry.mode), entry);
-    const acp = spawnAcp(env, 'coding');
+    const acp = spawnAcp(env, 'coding', {}, diagnosticNodeArgs);
     await acp.request('initialize', { protocolVersion: 1, clientInfo: { name: 'fixture' } });
     const created = await acp.request('session/new', { cwd: env.cwd, mcpServers: [] });
     const sessionId = created.result.sessionId;

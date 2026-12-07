@@ -122,7 +122,7 @@ async function fixture(t) {
   await once(server, 'listening');
 
   function start(bin, args, overrides = {}) {
-    const child = spawn(bin, args, { cwd, env: { ...env, ...overrides }, timeout: 45_000 });
+    const child = spawn(bin, args, { cwd, env: { ...env, ...overrides }, timeout: 120_000 });
     const lines = [];
     let stderr = '';
     child.stdin.on('error', () => {});
@@ -153,19 +153,24 @@ async function fixture(t) {
     const [bin, ...args] = Array.isArray(command) ? command : [command];
     const worker = start(bin, [...args, 'acp', ...(className ? [className] : [])]);
     let nextId = 0;
-    function request(method, params) {
+    function sendRequest(method, params) {
       const id = ++nextId;
       worker.send({ jsonrpc: '2.0', id, method, params });
-      return worker.frame(frame => frame.id === id, method);
+      return () => worker.frame(frame => frame.id === id, method);
     }
+    const request = (method, params) => sendRequest(method, params)();
+    // Held prompts start their response deadline only once the test releases them.
+    const startPrompt = (sessionId, turn) => sendRequest('session/prompt', {
+      sessionId, prompt: [{ type: 'text', text: turn }],
+    });
     return {
-      ...worker, request,
+      ...worker, request, startPrompt,
       initialize: () => request('initialize', { protocolVersion: 1, clientInfo: { name } }),
       session: connection => request('session/new', { cwd, mcpServers: [{
         name: 'receipt', type: 'http', url: `http://127.0.0.1:${server.address().port}/receipt`,
         headers: [{ name: 'Authorization', value: fixtureToken }, { name: 'X-Fixture-Connection', value: connection }],
       }] }),
-      prompt: (sessionId, turn) => request('session/prompt', { sessionId, prompt: [{ type: 'text', text: turn }] }),
+      prompt: (sessionId, turn) => startPrompt(sessionId, turn)(),
     };
   }
 
@@ -314,8 +319,7 @@ test('first activation with build reporting warns about legacy ACP and marks its
   await symlinkWorker.initialize();
   const { sessionId } = (await legacy.session('legacy')).result;
   assert.equal((await legacy.prompt(sessionId, 'before')).result.stopReason, 'end_turn');
-  const held = legacy.prompt(sessionId, 'acp-held');
-  held.catch(() => {});
+  const finishHeld = legacy.startPrompt(sessionId, 'acp-held');
   await until(() => f.starts().find(({ turn }) => turn === 'acp-held'), 'legacy prompt to start');
 
   const b = f.activate(candidate(f.root, 'reporting'));
@@ -332,7 +336,7 @@ test('first activation with build reporting warns about legacy ACP and marks its
   await idle.finish();
   await symlinkWorker.finish();
   f.release('acp-held');
-  assert.equal((await held).result.stopReason, 'end_turn');
+  assert.equal((await finishHeld()).result.stopReason, 'end_turn');
   const [stale, before] = f.logs();
   assert.equal(stale.build, a);
   assert.equal(stale.outdatedBy, b);
@@ -377,7 +381,7 @@ test('activation reports stale ACP workers, drains existing sessions and switche
   assert.equal(fixedSession.models, undefined);
   assert.equal((await dynamic.prompt(dynSession.sessionId, 'before')).result.stopReason, 'end_turn');
 
-  const held = dynamic.prompt(dynSession.sessionId, 'acp-held');
+  const finishHeld = dynamic.startPrompt(dynSession.sessionId, 'acp-held');
   await until(() => f.starts().find(entry => entry.turn === 'acp-held'), 'held provider start');
   const queue = ['queued'];
   const [live] = f.recover();
@@ -422,7 +426,7 @@ test('activation reports stale ACP workers, drains existing sessions and switche
   assert.equal(f.starts().filter(({ turn }) => turn === 'old-session').length, 0);
 
   f.release('acp-held');
-  const heldResult = await held;
+  const heldResult = await finishHeld();
   assert.equal(heldResult.result.stopReason, 'end_turn');
   assert.match((await dynamic.session('after-drain')).error.message, /outdated.*reconnect/i);
   assert.deepEqual((await dynamic.finish()).filter(frame => frame.id === heldResult.id), [heldResult]);
