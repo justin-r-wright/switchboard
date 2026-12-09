@@ -7,7 +7,7 @@ import {
   statSync, symlinkSync, truncateSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -94,7 +94,7 @@ function fixture(t, accounts, classes, { git = false, nodeArgs: fixtureNodeArgs 
     { type: 'user', message: { role: 'user', content: [{ type: 'text', text: message }] } }, env, workdir, onEvent, nodeArgs);
   const command = (...args) => execute(cli, args);
   return {
-    root, cwd, config, command, cleanups, attemptsDir, run: (name = 'coding', env) => execute(cli, ['run', name, '--', 'fixture prompt'], undefined, env),
+    root, cwd, config, command, commandWith: (argv, env) => execute(cli, argv, undefined, env), cleanups, attemptsDir, run: (name = 'coding', env) => execute(cli, ['run', name, '--', 'fixture prompt'], undefined, env),
     startShim, shim: (flags, message, onEvent, env, nodeArgs) => startShim(flags, message, env, undefined, onEvent, nodeArgs).result,
     log: () => readRuns(1)[0],
     configPath: join(root, 'config', 'switchboard', 'config.json'),
@@ -1461,9 +1461,9 @@ function commitFixture(cwd) {
   git(cwd, '-c', 'user.name=Fixture', '-c', 'user.email=fixture', 'commit', '-qm', 'fixture');
 }
 
-function startGatedShim(f, flags = [], cwd = f.cwd) {
+function startGatedShim(f, flags = [], cwd = f.cwd, env = {}) {
   const gate = mkdtempSync(join(f.root, 'gate-'));
-  const { child, result } = f.startShim(flags, 'fixture prompt', { MULTICA_TEST_GATE: gate }, cwd);
+  const { child, result } = f.startShim(flags, 'fixture prompt', { ...env, MULTICA_TEST_GATE: gate }, cwd);
   const release = () => writeFileSync(join(gate, 'release'), '');
   f.cleanups.push(async () => {
     release();
@@ -2044,6 +2044,189 @@ test('catchable signals stop each provider and clean its root, while SIGKILL lea
       }
     });
   }
+});
+
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error.code === 'ESRCH') return false;
+    throw error;
+  }
+}
+
+function codexHelpers(f, name = 'helpers.json') {
+  const path = join(f.root, name);
+  const sessions = () => existsSync(`${path}.all`)
+    ? readFileSync(`${path}.all`, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    : [];
+  const extra = [];
+  // Fixture cleanups run before the fixture root, which holds the pid log, is removed.
+  f.cleanups.push(async () => {
+    // Exact pids only: never stop helpers by name.
+    for (const pid of [...sessions().flatMap(entry => [entry.daemon, entry.tool]), ...extra]) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+    }
+  });
+  return {
+    path, sessions, keep: pid => extra.push(pid),
+    latest() {
+      const entry = JSON.parse(readFileSync(path, 'utf8'));
+      assert.equal(dirname(entry.root), realpathSync(f.attemptsDir));
+      assert.match(basename(entry.root), /^switchboard-codex-[A-Za-z0-9]{6}$/);
+      return entry;
+    },
+  };
+}
+
+async function assertCodexClean(f, pids, dir = f.attemptsDir) {
+  const leftovers = () => readdirSync(dir).filter(name => name.startsWith('switchboard-codex-'));
+  assert.deepEqual(leftovers(), []);
+  // The fake daemon recreates its folder every 100 ms while it lives.
+  await delay(600);
+  assert.deepEqual(leftovers(), []);
+  for (const pid of pids) assert.equal(processAlive(pid), false, `helper ${pid} still running`);
+  const registry = f.state('codex-runs');
+  assert.deepEqual(existsSync(registry) ? readdirSync(registry) : [], []);
+}
+
+function helperFixture(t, mode) {
+  const f = fixture(t, [account('codex', 'codex', mode)], coding(route('codex', 'gpt-6.2-sol', 'xhigh')));
+  mkdirSync(join(f.configPath, '..', mode), { recursive: true });
+  return { f, helpers: codexHelpers(f) };
+}
+
+const allHelperPids = helpers => helpers.sessions().flatMap(entry => [entry.daemon, entry.tool]);
+
+test('Codex helper cleanup: a finished run stops its helpers and removes its folder', async t => {
+  const { f, helpers } = helperFixture(t, 'helper-ok');
+  const result = await f.run('coding', { MULTICA_TEST_HELPERS: helpers.path });
+  assert.equal(result.code, 0, result.stderr);
+  helpers.latest();
+  assert.ok(helpers.sessions().length >= 1);
+  await assertCodexClean(f, allHelperPids(helpers));
+});
+
+test('Codex helper cleanup: a failed turn stops its helpers and removes its folder', async t => {
+  const { f, helpers } = helperFixture(t, 'helper-fail');
+  const result = await f.run('coding', { MULTICA_TEST_HELPERS: helpers.path });
+  assert.notEqual(result.code, 0, result.stdout);
+  assert.match(result.stdout + result.stderr, /helper fixture failure/);
+  helpers.latest();
+  await assertCodexClean(f, allHelperPids(helpers));
+});
+
+test('Codex helper cleanup: an app-server crash still stops the daemon and removes the folder', async t => {
+  const { f, helpers } = helperFixture(t, 'helper-exit');
+  const result = await f.run('coding', { MULTICA_TEST_HELPERS: helpers.path });
+  assert.notEqual(result.code, 0, result.stdout);
+  const crashed = helpers.latest();
+  // Known limit: the crashed app-server's tool helper is orphaned and names no run folder, so nothing
+  // can identify it. Teardown kills it by exact pid; every other helper must be gone.
+  const pids = allHelperPids(helpers).filter(pid => pid !== crashed.tool);
+  assert.ok(pids.includes(crashed.daemon));
+  await assertCodexClean(f, pids);
+});
+
+test('Codex helper cleanup: the tool watchdog stops helpers and removes the folder', { timeout: 15_000 }, async t => {
+  const { f, helpers } = helperFixture(t, 'helper-timeout');
+  const oldTmp = process.env.TMPDIR;
+  const oldHelpers = process.env.MULTICA_TEST_HELPERS;
+  process.env.TMPDIR = f.attemptsDir;
+  process.env.MULTICA_TEST_HELPERS = helpers.path;
+  t.after(() => {
+    if (oldTmp == null) delete process.env.TMPDIR;
+    else process.env.TMPDIR = oldTmp;
+    if (oldHelpers == null) delete process.env.MULTICA_TEST_HELPERS;
+    else process.env.MULTICA_TEST_HELPERS = oldHelpers;
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let ticked = false;
+  const result = await runClass('coding', { cwd: f.cwd, platform: 'cli', prompt: 'fixture prompt', signal: t.signal }, {
+    event(event) {
+      if (event.type === 'tool' && !ticked) {
+        ticked = true;
+        t.mock.timers.tick(60 * 60_000);
+      }
+    },
+  });
+  t.mock.timers.reset();
+  assert.ok(ticked);
+  const attempt = result.log.attempts[0];
+  assert.notEqual(attempt.outcome, 'ok');
+  assert.match(attempt.reason, /60-minute limit/);
+  helpers.latest();
+  await assertCodexClean(f, allHelperPids(helpers));
+});
+
+function startBystanders(t, root) {
+  const nearMiss = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)', `${root}x/keep`], { detached: true, stdio: 'ignore' });
+  const plain = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { detached: true, stdio: 'ignore' });
+  const pids = [nearMiss.pid, plain.pid];
+  t.after(() => {
+    for (const pid of pids) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+    }
+  });
+  return pids;
+}
+
+test('Codex helper cleanup: a cancelled run stops only its own helpers', async t => {
+  const { f, helpers } = helperFixture(t, 'helper-ok');
+  const gate = startGatedShim(f, [], f.cwd, { MULTICA_TEST_HELPERS: helpers.path });
+  const active = await gate.ready();
+  const run = helpers.latest();
+  const bystanders = startBystanders(t, run.root);
+  await delay(100);
+  assert.ok(bystanders.every(processAlive));
+  assert.ok(gate.child.kill('SIGTERM'));
+  const result = await gate.result;
+  assert.equal(result.code, 1);
+  assert.match(result.stdout, /aborted/);
+  assert.equal(processAlive(active.pid), false);
+  await assertCodexClean(f, allHelperPids(helpers));
+  assert.ok(bystanders.every(processAlive), 'a bystander was stopped');
+});
+
+test('Codex helper cleanup: the next Codex start cleans up after a hard-killed run', async t => {
+  const { f, helpers } = helperFixture(t, 'helper-ok');
+  const gate = startGatedShim(f, [], f.cwd, { MULTICA_TEST_HELPERS: helpers.path });
+  const active = await gate.ready();
+  const first = helpers.latest();
+  helpers.keep(first.daemon);
+  try {
+    assert.ok(gate.child.kill('SIGKILL'));
+    await gate.result;
+    assert.ok(processAlive(first.daemon));
+    assert.ok(existsSync(first.root));
+    const registry = f.state('codex-runs');
+    const entries = readdirSync(registry);
+    assert.equal(entries.length, 1);
+    const entry = JSON.parse(readFileSync(join(registry, entries[0]), 'utf8'));
+    assert.equal(entry.root, first.root);
+    assert.equal(entry.pid, gate.child.pid);
+  } finally {
+    try { process.kill(-active.pid, 'SIGKILL'); } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
+  }
+  const next = codexHelpers(f, 'next-helpers.json');
+  const result = await f.run('coding', { MULTICA_TEST_HELPERS: next.path });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(existsSync(first.root), false);
+  // Same known limit as an app-server crash: the first run's tool helper is killed in teardown.
+  const pids = [...allHelperPids(helpers).filter(pid => pid !== first.tool), ...allHelperPids(next)];
+  await assertCodexClean(f, pids);
+});
+
+test('Codex helper cleanup: a models probe stops its helpers and removes its folder', async t => {
+  const { f, helpers } = helperFixture(t, 'helper-ok');
+  const probe = await f.commandWith(['models', 'codex', '--json'], { MULTICA_TEST_HELPERS: helpers.path });
+  assert.equal(probe.code, 0, probe.stderr);
+  assert.equal(JSON.parse(probe.stdout)[0].id, 'gpt-6.2-sol');
+  helpers.latest();
+  await assertCodexClean(f, allHelperPids(helpers));
 });
 
 test('OpenCode Go keeps its pointer and Claude and standalone runs keep their original prompt', async t => {
