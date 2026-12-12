@@ -12283,6 +12283,12 @@ const adaptive = (() => {
   const views = new Map();
   const local = new Map();
   const evidence = new Map();
+  // Runs shows one success notice per class, from the latest edit. Errors and Retry stay on their own run.
+  const runNotices = new Map();
+  // Redraws the open feedback block of each run, so a notice can leave a card that isn't being edited.
+  const feedbackBoxes = new Map();
+  // Edits per class, in the order they started. Only the latest may announce, publish a decision or move focus.
+  const edits = new Map();
   let resultsClass;
   let historyOnly = false;
 
@@ -12356,6 +12362,23 @@ const adaptive = (() => {
     views.clear();
   }
 
+  function startEdit(cls) {
+    const edit = (edits.get(cls) ?? 0) + 1;
+    edits.set(cls, edit);
+    return edit;
+  }
+
+  const latestEdit = (cls, edit) => edits.get(cls) === edit;
+
+  // Show a run's success notice, or with no notice remove one that an earlier edit left on any run of this class.
+  function setRunNotice(cls, edit, notice) {
+    const before = runNotices.get(cls);
+    if (before && before.edit > edit) return;
+    if (notice) runNotices.set(cls, { ...notice, edit });
+    else runNotices.delete(cls);
+    if (before && before.run !== notice?.run) feedbackBoxes.get(before.run)?.();
+  }
+
   // New feedback can change what runs next, so confirmations from earlier actions no longer hold.
   function feedbackChanged() {
     invalidate();
@@ -12390,11 +12413,17 @@ const adaptive = (() => {
     return view.trial?.closed && view.result && view.mode !== 'off' && view.mode !== 'recommend' ? view.result : undefined;
   }
 
-  function suggestedText(view, history) {
+  // Where a summary reads from: 'classes' (the class summary), or the 'history' or 'trial' view in Analytics.
+  function suggestedText(view, source) {
     if (view.mode === 'off') return 'None';
-    if (history) return view.history.suggested ? name(view.history.suggested) : 'Insufficient evidence';
+    if (source === 'history') return view.history.suggested ? name(view.history.suggested) : 'Insufficient evidence';
     if (view.dismissed) return 'Dismissed';
     if (running(view)) return 'Trial in progress';
+    // The trial view shows only what the trial found, even when history suggests a level.
+    if (source === 'trial') {
+      if (!view.trial) return 'None';
+      return view.suggestedSource === 'trial' && view.suggested ? name(view.suggested) : 'Insufficient evidence';
+    }
     if (view.suggested) return name(view.suggested);
     return 'Insufficient evidence';
   }
@@ -12404,9 +12433,9 @@ const adaptive = (() => {
     return name(view.next);
   }
 
-  function trio(view, history = false) {
+  function trio(view, source) {
     const next = nextText(view);
-    const suggested = suggestedText(view, history);
+    const suggested = suggestedText(view, source);
     return el('dl', { class: 'adp-trio' },
       el('div', {}, el('dt', {}, 'Saved'), el('dd', {}, name(view.saved))),
       el('div', {}, el('dt', {}, 'Runs next'),
@@ -12473,7 +12502,8 @@ const adaptive = (() => {
     if (failure === 'first_pass') return `${candidate} had a lower first-pass rate in past runs.`;
     if (failure === 'groups') return `${candidate} trailed in a matched group, or a group has past runs at only one level.`;
     if (failure === 'timing') return `${candidate} didn’t use at least 15% less time per acceptance in past runs.`;
-    return `${candidate} missed the quality limit in past runs.`;
+    if (failure === 'quality' || failure === 'worst_case') return `${candidate} missed the quality limit in past runs.`;
+    return 'No suggestion yet.';
   }
 
   function historyDecision(view) {
@@ -12483,13 +12513,18 @@ const adaptive = (() => {
     return [`${historyReason(view)} ${saved} still runs next.`, false];
   }
 
-  // [text, warning]
-  function decision(view, history = false) {
+  // [text, warning]. Source as in suggestedText.
+  function decision(view, source = 'classes') {
     if (view.mode === 'off') return ['No trial is running. Your saved level applies.', false];
     if (view.paused) {
       if (view.paused.code === 'low_capacity') {
-        if (view.resume?.allowed) return [`Paused · Codex now has ${Math.round(view.resume.remaining)}% left. You can resume.`, true];
-        return [`Paused · Codex has ${Math.round(view.resume?.remaining ?? view.paused.remaining ?? 0)}% left. You can resume above 20%.`, true];
+        // Only the latest account check counts. A missing reading is unknown, never the level at the pause.
+        const remaining = view.resume ? view.resume.remaining : view.paused.remaining;
+        if (!Number.isFinite(remaining)) {
+          return ['Paused · Codex hasn’t reported how much is left. You can resume once it reports more than 20%.', true];
+        }
+        if (view.resume?.allowed) return [`Paused · Codex now has ${Math.round(remaining)}% left. You can resume.`, true];
+        return [`Paused · Codex has ${Math.round(remaining)}% left. You can resume above 20%.`, true];
       }
       if (view.mode === 'automatic') {
         return [`Automatic paused because ${pauseReason(view, view.paused.code)}. ${name(view.saved)} runs next.`, true];
@@ -12506,8 +12541,12 @@ const adaptive = (() => {
         : [`You applied ${name(view.applied.level)}. ${name(view.saved)} stays saved.`, false];
     }
     if (view.undone) return [`You went back to ${name(view.saved)}. Adaptive Thinking is still on, so results keep updating.`, false];
-    if (view.mode === 'recommend' || history) return historyDecision(view);
+    if (source === 'history' || (source === 'classes' && view.mode === 'recommend')) return historyDecision(view);
     if (view.dismissed) return ['Dismissed for this version of the results.', false];
+    if (source === 'trial') {
+      if (!view.trial) return [`No trial yet. ${name(view.saved)} still runs next.`, false];
+      if (view.trial.closed && view.result) return [failureText(view), false];
+    }
     if (closedTrial(view)) return [failureText(view), false];
     return ['History alone can’t support a change.', false];
   }
@@ -12610,14 +12649,15 @@ const adaptive = (() => {
 
   function report(cls, view, prefix, analyticsView = false) {
     const history = analyticsView && historyOnly;
-    const [text, warning] = decision(view, history);
+    const source = !analyticsView ? 'classes' : history ? 'history' : 'trial';
+    const [text, warning] = decision(view, source);
     const trialDates = view.trial && range(view.trial.started, view.trial.closed?.at ?? view.trial.ends);
     return [
       el('div', { class: 'between' },
         el('div', { class: 'row' }, el('h2', { id: prefix + '-heading', tabindex: -1 }, 'Adaptive Thinking'), beta()),
         badge(view, history)),
       !analyticsView && closedTrial(view) && el('p', { class: 'adp-fine' }, `Randomized trial · ${trialDates}`),
-      trio(view, history),
+      trio(view, source),
       el('div', { class: 'adp-stack' },
         el('p', { id: prefix + '-reason', class: warning ? 'adp-warn' : 'adp-mini' }, text),
         view.disabled?.code === 'route_changed' && view.mode === 'off' &&
@@ -12635,26 +12675,32 @@ const adaptive = (() => {
     const view = current?.view;
     if (!view || current.busy) return;
     current.busy = true;
+    const edit = startEdit(cls);
     stateFor(cls).notice = undefined;
     refresh();
     try {
       current.view = await api('adaptive', { method: 'PUT',
         data: { class: cls, revision: view.revision, configRevision: view.configRevision, ...action } });
-      Object.assign(stateFor(cls), { notice: { text: message, scope }, draft: undefined, levels: undefined });
-      announce(message + (scope ? ' Eligible jobs only.' : ''));
+      // What a run's feedback said runs next no longer holds.
+      setRunNotice(cls, edit);
+      Object.assign(stateFor(cls), { draft: undefined, levels: undefined });
+      if (latestEdit(cls, edit)) {
+        stateFor(cls).notice = { text: message, scope };
+        announce(message + (scope ? ' Eligible jobs only.' : ''));
+      }
     } catch (error) {
       stateFor(cls).notice = { text: error.message, error: true };
-      announce(error.message);
+      if (latestEdit(cls, edit)) announce(error.message);
       if (error.status === 409) {
         current.busy = false;
-        await load(cls, focusId);
+        await load(cls, latestEdit(cls, edit) ? focusId : undefined);
         return;
       }
     } finally {
       current.busy = false;
     }
     if (action.action === 'mode' && action.mode === 'recommend') historyOnly = true;
-    refresh(focusId);
+    refresh(latestEdit(cls, edit) ? focusId : undefined);
   }
 
   // ----- Classes -----
@@ -12910,14 +12956,15 @@ const adaptive = (() => {
       return el('section', { class: 'card adp adp-card' }, el('h2', {}, 'No eligible runs yet'),
         el('p', { class: 'adp-minor' }, 'History counts finished primary runs on this class’s Codex route.'));
     }
-    const suggested = view.mode !== 'off' && history.suggested;
+    const off = view.mode === 'off';
+    const suggested = !off && history.suggested;
     const arms = [history.candidate, history.saved].filter(Boolean)
       .sort((a, b) => (a.level === 'high' ? 0 : 1) - (b.level === 'high' ? 0 : 1));
     const groups = history.gates?.coverage.groups ?? [];
     const saving = history.gates?.timing.saving;
     return el('section', { class: 'card adp adp-card', 'aria-labelledby': 'adaptive-history' },
       el('div', { class: 'between' }, el('h2', { id: 'adaptive-history' }, 'History'),
-        suggested ? chip(`Suggests ${name(suggested)}`, 'acc') : chip('Insufficient evidence', 'warn')),
+        suggested ? chip(`Suggests ${name(suggested)}`, 'acc') : off ? chip('No suggestion') : chip('Insufficient evidence', 'warn')),
       table(['Level', 'First pass', 'Evaluated / eligible', 'Unknown', '95% interval', 'Time / accepted'], arms.map(arm => [name(arm.level),
         `${arm.firstPass}/${arm.evaluated}`, `${arm.evaluated}/${arm.eligible} · ${arm.eligible ? Math.round(100 * arm.evaluated / arm.eligible) : 0}%`,
         arm.unknown, interval(arm.interval), seconds(arm.secondsPerAcceptance)]), 'Local history only'),
@@ -12925,9 +12972,11 @@ const adaptive = (() => {
         el('span', {}, 'Quality gap ', el('b', {}, `${pts(history.gates.quality.gap)} pts`), ' · Limit −5'),
         el('span', {}, 'Time ', el('b', {}, saving === null || saving === undefined ? 'Unknown'
           : `${Math.abs(share(saving))}% ${saving >= 0 ? 'less' : 'more'}`), ` for ${name(view.candidate)}`)),
-      el('p', { class: suggested ? 'adp-mini' : 'adp-warn' }, suggested
+      // Off keeps the counts but suggests nothing. A warning appears only when a check actually failed.
+      el('p', { class: suggested || off || !history.gates?.failure ? 'adp-mini' : 'adp-warn' }, suggested
         ? `${name(suggested)} matched first-pass quality in similar past runs and used ${Math.round(saving * 100)}% less time.`
-        : historyReason(view)),
+        : off ? 'Adaptive Thinking is off for this class, so History doesn’t suggest a level. Choose Recommend in Classes to get one.'
+          : historyReason(view)),
       el('p', { class: 'adp-minor' }, 'History isn’t randomized, so it can only suggest. To switch levels, run an experiment. Apply appears if the trial picks a winner.'),
       el('details', {}, el('summary', {}, 'How history is compared'),
         el('div', { class: 'adp-stack adp-mini' },
@@ -13025,6 +13074,7 @@ const adaptive = (() => {
     let data = evidence.get(run.run);
     let busy = false;
     let editing;
+    feedbackBoxes.set(run.run, () => draw());
     draw();
     if (!data) void fetchData();
     return box;
@@ -13042,6 +13092,8 @@ const adaptive = (() => {
     async function save(record, message, focusId) {
       if (busy) return;
       busy = true;
+      const edit = startEdit(run.class);
+      const latest = () => latestEdit(run.class, edit);
       draw();
       try {
         const stored = await api('adaptive/evidence', { method: 'POST', data: record });
@@ -13051,17 +13103,21 @@ const adaptive = (() => {
         evidence.set(run.run, data);
         feedbackChanged();
         editing = undefined;
+        // What earlier feedback said runs next no longer holds, on this card or any other of the class.
+        setRunNotice(run.class, edit);
         // Trial and adopted jobs can change what runs next. Say what runs now.
         const next = run.attempts[0]?.adaptive ? await currentDecision(run.class).catch(() => '') : '';
         const text = next ? `${message} ${next}` : message;
-        data.notice = { text };
-        announce(text);
+        if (latest()) {
+          setRunNotice(run.class, edit, { run: run.run, text });
+          announce(text);
+        }
       } catch (error) {
         if (error.status === 409) {
           data = { ...data, notice: { text: error.message, error: true } };
-          announce(error.message);
+          if (latest()) announce(error.message);
           busy = false;
-          await fetchData(focusId);
+          await fetchData(latest() ? focusId : undefined);
           return;
         }
         // The last saved value stays on screen. A failed request can be sent again as it was.
@@ -13071,7 +13127,7 @@ const adaptive = (() => {
       } finally {
         busy = false;
       }
-      draw(focusId);
+      draw(latest() ? focusId : undefined);
     }
 
     function draw(focusId) {
@@ -13103,10 +13159,12 @@ const adaptive = (() => {
       const fix = (data.fixes ?? [])[0];
       const accepted = verdict === 'worked' ? 'First pass' : known && fix?.accepted ? 'After a fix' : 'Unknown';
       const attempt = run.attempts[0];
+      const shared = runNotices.get(run.class);
+      const notice = data.notice ?? (shared?.run === run.run ? shared : undefined);
       return [
-        data.notice && el('div', { class: `adp-notice${data.notice.error ? ' err' : ''}`, role: data.notice.error ? 'alert' : undefined },
-          el('span', {}, data.notice.text),
-          data.notice.retry && el('div', {}, button('Retry', () => void data.notice.retry(), { id: `${id}-feedback-save-retry`, disabled: busy }))),
+        notice && el('div', { class: `adp-notice${notice.error ? ' err' : ''}`, role: notice.error ? 'alert' : undefined },
+          el('span', {}, notice.text),
+          notice.retry && el('div', {}, button('Retry', () => void notice.retry(), { id: `${id}-feedback-save-retry`, disabled: busy }))),
         el('div', { class: 'between' },
           el('div', { class: 'row' }, head, chip(known ? verdictNames[verdict] : 'Unknown', known ? verdictTone[verdict] : '')),
           el('span', { class: 'adp-minor' }, label)),
