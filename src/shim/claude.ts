@@ -10,7 +10,7 @@ import { readHostMcpConfig } from '../adapters/claude-policy.js';
 import { gitLookupEnv } from '../adapters/process.js';
 import { json, records, text } from '../adapters/shared.js';
 import { claudeConfigServers } from '../mcp.js';
-import { runClass, runSignal } from '../router.js';
+import { runSignal } from '../gateway.js';
 import { readSession, saveSession } from '../state.js';
 import { createStreamRedactor, redact } from '../redact.js';
 import type { Job, Origin } from '../types.js';
@@ -323,6 +323,7 @@ async function main() {
     // waiting for EOF before returning the result.
     input.pause();
     const cwd = process.cwd();
+    const { runClass } = await import('../router.js');
     const outcome = await runClass(model, {
       prompt, cwd, platform: 'multica', origin: await multicaOrigin(),
       ...hostMcp(mcpConfig, cwd),

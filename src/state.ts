@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute, join, resolve } from 'node:path';
 import { gatewayActivations, isRetainedGatewayBuild, releaseIdPattern } from './gateway.js';
 import { atomicJson, privateDirectory, readPrivate, withLock } from './storage.js';
@@ -7,7 +7,7 @@ import type { RunTools } from './class-tools.js';
 import {
   closeSync, constants, fchmodSync, fstatSync, linkSync, lstatSync, openSync, readdirSync, readSync, rmSync, writeFileSync,
 } from 'node:fs';
-import type { Account, Attempt, ClaudeRefusalKind, ClaudeSettingsRefusal, Failure, Job, Origin, Provider, Route, Session, Window } from './types.js';
+import type { Account, Attempt, ClaudeRefusalKind, ClaudeSettingsRefusal, Failure, Job, Origin, Preflight, Provider, Route, Session, Window } from './types.js';
 import { matchesUsageScope, usageCacheMs, usageConnection } from './usage.js';
 
 export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiKeySource' | 'hostTools'> &
@@ -46,7 +46,8 @@ export type RunLog = {
 };
 
 export type Cap = { account: string; scope: string; until: string | null; reason: string; resetAt?: string };
-type StoredCap = Cap & { recordedAt?: number; recheckedAt?: number; recheckedConnection?: string };
+type StoredCap = Cap & { recordedAt?: number; recheckedAt?: number; recheckedConnection?: string; recheckId?: string };
+type CapCheck = { checkedAt: number; codex?: { id: string; connection: string; scope?: string } };
 const unknownResetMs = 15 * 60 * 1000;
 
 export function statePath(name: string): string {
@@ -338,7 +339,7 @@ export async function recordClaudePreflight(account: Account,
 export function activeCaps({ readOnly = false } = {}): Cap[] {
   return Object.values(readObject<StoredCap>(statePath('caps.json'), { readOnly }))
     .filter(cap => cap.until === null || Date.parse(cap.until) > Date.now())
-    .map(({ recordedAt, recheckedAt, recheckedConnection, ...cap }) => cap);
+    .map(({ recordedAt, recheckedAt, recheckedConnection, recheckId, ...cap }) => cap);
 }
 
 export async function recordCap(account: string, scope: string, reason: string, resetAt?: string): Promise<void> {
@@ -356,6 +357,7 @@ export async function recordCap(account: string, scope: string, reason: string, 
     caps[key].recordedAt = Date.now();
     delete caps[key].recheckedAt;
     delete caps[key].recheckedConnection;
+    delete caps[key].recheckId;
     atomicJson(path, caps);
   });
 }
@@ -373,33 +375,63 @@ export async function startCapRecheck(account: Account, scope?: string) {
       const cap = active.find(cap => cap.scope === scope);
       if (!cap || (cap.recheckedConnection === connection && checkedAt - (cap.recheckedAt ?? 0) < usageCacheMs)) return;
     }
+    // Two processes can reserve the same connection in one millisecond around a new cap write.
+    const codex = account.provider === 'codex' && active.length ? { id: randomUUID(), connection, scope } : undefined;
     for (const cap of active) {
       cap.recheckedAt = checkedAt;
       cap.recheckedConnection = connection;
+      cap.recheckId = codex?.id;
     }
     if (active.length) atomicJson(path, caps);
-    return { checkedAt, multipleScopes: active.length > 1 };
+    return { checkedAt, multipleScopes: active.length > 1, codex };
   });
 }
 
-/** Returns the scopes for which every reported window has quota. */
-export async function liftRecoveredCaps(account: string, checkedAt: number, windows: Window[] = []): Promise<string[]> {
-  if (!windows.length) return [];
+// A denial can carry a healthy window's reset. Only trust one unambiguous exhausted window.
+function codexReset(scope: string, windows: Window[], result: Preflight, now: number) {
+  const exhausted = windows.filter(w => !Number.isFinite(w.remainingPercent) || (w.remainingPercent ?? 0) <= 0);
+  if (exhausted.length !== 1 || exhausted[0].remainingPercent !== 0) return;
+  const { appliesTo, resetAt } = exhausted[0];
+  if (!resetAt || !(Date.parse(resetAt) > now)) return;
+  const matches = scope === '*' ? !appliesTo : appliesTo && 'model' in appliesTo && matchesUsageScope(appliesTo, scope);
+  if (!matches) return;
+  if (!result.ok && (result.capScope !== scope || result.resetAt !== resetAt)) return;
+  return resetAt;
+}
+
+/** Reconcile the observed caps under one lock and return only the scopes that recovered. */
+export async function reconcileCaps(account: Account, { checkedAt, codex }: CapCheck, result: Preflight): Promise<string[]> {
+  if (account.provider === 'codex' && !codex) return [];
+  if (!result.ok && (!codex || result.kind !== 'cap' || result.blockProvider)) return [];
+  const windows = result.ok ? result.accountWindows ?? result.windows : result.windows;
+  if (!windows?.length) return [];
   const path = statePath('caps.json');
   return withLock(path, () => {
     const caps = readObject<StoredCap>(path);
+    const now = Date.now();
+    if (codex && (now < checkedAt || now - checkedAt >= usageCacheMs ||
+        caps['@codex:blocked'] || caps[`${account.id}:blocked`])) return [];
     const lifted: string[] = [];
+    let refreshed = false;
     for (const [key, cap] of Object.entries(caps)) {
-      if (cap.account !== account || cap.scope === 'blocked' || (cap.recordedAt ?? 0) > checkedAt) continue;
+      if (cap.account !== account.id || cap.scope === 'blocked' || (cap.recordedAt ?? 0) > checkedAt) continue;
+      if (codex && (key !== `${account.id}:${cap.scope}` || cap.recheckId !== codex.id ||
+          cap.recheckedConnection !== codex.connection || cap.recheckedAt !== checkedAt ||
+          cap.until === null || !(Date.parse(cap.until) > now))) continue;
       const relevant = cap.scope === '*' ? windows
         : windows.filter(({ appliesTo }) => appliesTo && matchesUsageScope(appliesTo, cap.scope));
-      if (relevant.length && relevant.every(({ remainingPercent }) =>
+      if (result.ok && relevant.length && relevant.every(({ remainingPercent }) =>
         Number.isFinite(remainingPercent) && (remainingPercent ?? 0) > 0)) {
         delete caps[key];
         lifted.push(cap.scope);
+      } else if (codex && (codex.scope === undefined || codex.scope === cap.scope)) {
+        const resetAt = codexReset(cap.scope, windows, result, now);
+        if (!resetAt || (cap.until === resetAt && cap.resetAt === resetAt)) continue;
+        cap.until = cap.resetAt = resetAt;
+        refreshed = true;
       }
     }
-    if (lifted.length) atomicJson(path, caps);
+    if (lifted.length || refreshed) atomicJson(path, caps);
     return lifted;
   });
 }
@@ -421,13 +453,23 @@ export async function appendRun(run: RunLog): Promise<void> {
   });
 }
 
-export function readRuns(limit = 50, { readOnly = false } = {}): RunLog[] {
-  if (!Number.isSafeInteger(limit) || limit < 0) throw new Error('limit must be a non-negative integer');
-  if (!limit) return [];
-  const lines = (readPrivate(statePath('runs.jsonl'), { readOnly }) ?? '').split('\n');
-  // An append interrupted by a process crash can leave a partial final line.
-  const entries: { run: RunLog; started: number }[] = [];
-  for (const line of lines) {
+type RunEntry = { run: RunLog; started: number };
+type ParsedRuns = { path: string; length: number; digest: string; entries: RunEntry[] };
+let parsedRuns: ParsedRuns | null | undefined;
+let parsedRunsMaxLength = 0;
+
+// Long-lived readers, such as the settings server, keep the parsed history and parse only lines
+// appended since the last read. Each read hashes the whole log, so any change to text that was
+// already parsed is caught and the log is parsed again. maxLength is a text length limit, counted in
+// UTF-16 code units (JavaScript string length): a longer log isn't kept, which bounds the memory this
+// holds. Reads then share run objects, so callers must not change them.
+export function keepParsedRuns(maxLength = 16 * 2 ** 20): void {
+  parsedRuns ??= null;
+  parsedRunsMaxLength = maxLength;
+}
+
+function parseRunLines(text: string, entries: RunEntry[] = []): RunEntry[] {
+  for (const line of text.split('\n')) {
     if (!line) continue;
     try {
       const run = JSON.parse(line) as RunLog;
@@ -438,6 +480,32 @@ export function readRuns(limit = 50, { readOnly = false } = {}): RunLog[] {
       continue;
     }
   }
+  return entries;
+}
+
+function runEntries(path: string, text: string): RunEntry[] {
+  if (parsedRuns === undefined) return parseRunLines(text);
+  if (text.length > parsedRunsMaxLength) {
+    parsedRuns = null;
+    return parseRunLines(text);
+  }
+  // An append interrupted by a process crash can leave a partial final line. Keep only whole lines.
+  const length = text.lastIndexOf('\n') + 1;
+  const kept = parsedRuns?.path === path && length >= parsedRuns.length ? parsedRuns : null;
+  const hash = createHash('sha256').update(text.slice(0, kept?.length ?? 0));
+  const appended = kept !== null && hash.copy().digest('base64') === kept.digest;
+  const entries = appended ? parseRunLines(text.slice(kept.length, length), kept.entries)
+    : parseRunLines(text.slice(0, length));
+  const digest = hash.update(text.slice(kept?.length ?? 0, length)).digest('base64');
+  parsedRuns = { path, length, digest, entries };
+  return [...entries, ...parseRunLines(text.slice(length))];
+}
+
+export function readRuns(limit = 50, { readOnly = false } = {}): RunLog[] {
+  if (!Number.isSafeInteger(limit) || limit < 0) throw new Error('limit must be a non-negative integer');
+  if (!limit) return [];
+  const path = statePath('runs.jsonl');
+  const entries = runEntries(path, readPrivate(path, { readOnly }) ?? '');
   const selected = entries.sort((a, b) => b.started - a.started).slice(0, limit);
   const activations = gatewayActivations();
   if (!activations.length) return selected.map(({ run }) => run);

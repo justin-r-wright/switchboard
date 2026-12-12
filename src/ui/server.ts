@@ -19,7 +19,7 @@ import { SecretStoreError } from '../secret-store.js';
 import { applyToolAdd, checkToolAdd, chooseToolAdd, dismissToolAdd, listToolAdds, prepareToolAdd, setSavedToolKey,
   setToolAddKey, sweepStagedCredentials, ToolAddError } from '../tool-adds.js';
 import { toolChat } from '../tool-chat.js';
-import { readClaudePreflights, withConfigWrite } from '../state.js';
+import { keepParsedRuns, readClaudePreflights, withConfigWrite } from '../state.js';
 import { hasProviderLog, readProviderLog, readTimeline, runIdPattern } from '../timeline.js';
 import type { UsageFailure } from '../types.js';
 import { usageCacheMs, usageConnection as connection } from '../usage.js';
@@ -181,6 +181,8 @@ function isGroupConfigError(field: string, config: unknown): boolean {
 export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
   latest?: LatestLookup; secret?: string; mcpAuth?: McpAuthOptions;
 } = {}) {
+  // Runs, Analytics, Classes and account checks all read the run history; parse only what was appended.
+  keepParsedRuns();
   const gatewayApps = uiGatewayApps(mcpAuth);
   const oauth = uiMcpAuth({ ...mcpAuth, onAuthChange: resource => gatewayApps.invalidate(resource) });
   const page = readFileSync(new URL('../../src/ui/index.html', import.meta.url), 'utf8');

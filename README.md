@@ -117,7 +117,7 @@ Switchboard uses provider subscription sign-ins. See [Accounts and billing](./do
 
 ### Failover and local state
 
-Usage caps, temporary outages, and failures after work starts in a Git worktree can move a run to the next eligible route. See [Failover and local state](./docs/failover.md#failover-and-local-state) for worktree handoffs and state locations.
+Usage caps, temporary outages and failures after known local edits in a Git worktree can move a run to the next eligible route. Uncertain effects stop a failed run for review, including in Git. See [Failover and local state](./docs/failover.md#failover-and-local-state) for worktree handoffs and state locations.
 
 ### Priority groups
 

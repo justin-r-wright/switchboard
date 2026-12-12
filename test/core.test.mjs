@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { EventEmitter, once } from 'node:events';
 import {
   appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
   statSync, symlinkSync, truncateSync, utimesSync, writeFileSync,
@@ -14,17 +15,17 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { discoverAccounts, listTemplates, loadConfig, readRuns, saveConfig, validateConfig } from '../dist/index.js';
 import * as configApi from '../dist/config.js';
 import { claudeAllowance } from '../dist/adapters/claude.js';
-import { formatInspectCause } from '../dist/adapters/claude-policy.js';
-import { codexAllowance } from '../dist/adapters/codex.js';
+import { formatInspectCause, readHostMcpConfig } from '../dist/adapters/claude-policy.js';
+import { codex, codexAllowance } from '../dist/adapters/codex.js';
 import { agyAllowance } from '../dist/adapters/agy.js';
 import { agyFailure, claudeFailure, codexFailure, goFailure } from '../dist/adapters/errors.js';
-import { collect } from '../dist/adapters/process.js';
+import { collect, killTree } from '../dist/adapters/process.js';
 import { date } from '../dist/adapters/shared.js';
 import { resolveExecutable } from '../dist/executables.js';
 import { handoff, snapshot, unverified } from '../dist/handoff.js';
 import { runClass } from '../dist/router.js';
 import { sideEffect } from '../dist/sidefx.js';
-import { recordCap } from '../dist/state.js';
+import { recordCap, startCapRecheck } from '../dist/state.js';
 import { openTimeline, pruneTimelines, readProviderLog, readTimeline, retention } from '../dist/timeline.js';
 import { trackSessions } from '../dist/usage.js';
 import { assertDiagnostic, assertPrivateDiagnostic, assertSavedDiagnostic, diagnosticNodeArgs, diagnostics, prepareDiagnostic } from './codex-diagnostics-fixtures.mjs';
@@ -485,15 +486,18 @@ const codexCapReason = 'Codex ordinary usage limit reached';
 function codexCapFixture(t) {
   const f = fixture(t, [account('codex', 'codex', 'codex-cap-recheck'), account('backup')],
     coding(route('codex', 'gpt-6.2-sol', 'xhigh'), route('backup')));
+  function meter(response) {
+    writeFileSync(join(dirname(f.configPath), 'codex-cap-recheck', 'config.json'), JSON.stringify(response), { mode: 0o600 });
+  }
   return {
-    ...f,
+    ...f, meter,
     usage(primary, ...extraModels) {
       const primaryWindow = primary === undefined ? undefined : { usedPercent: primary };
-      writeFileSync(join(dirname(f.configPath), 'codex-cap-recheck', 'config.json'), JSON.stringify({
+      meter({
         ordinaryUsageAllowed: true,
         rateLimits: { limitId: 'codex', primary: primaryWindow },
         rateLimitsByLimitId: Object.fromEntries(extraModels.filter(Boolean).map(({ id, usedPercent }) => [id, { primary: { usedPercent } }])),
-      }), { mode: 0o600 });
+      });
     },
     caps: () => JSON.parse(readFileSync(f.state('caps.json'))),
     usageReads: () => readFileSync(join(f.cwd, 'codex-usage-reads'), 'utf8').trim().split('\n').length,
@@ -530,6 +534,146 @@ for (const [label, primary, extraModel, recovered] of [
     assert.deepEqual(report.caps.map(cap => cap.scope), recovered ? [] : ['*']);
     assert.equal(report.accountCap?.resetAt, recovered ? undefined : reset);
     assert.equal(Object.hasOwn(f.caps(), 'codex:*'), !recovered);
+  });
+}
+
+for (const seconds of [90, 180]) {
+  test(`Codex reset at ${seconds}s agrees across state, log, message and guarded recovery`, async t => {
+    const f = codexCapFixture(t);
+    f.config(coding(route('codex', 'gpt-6.2-sol', 'xhigh'), route('codex', 'another-model', 'xhigh')));
+    const epoch = Math.floor(Date.now() / 1000);
+    const iso = s => new Date((epoch + s) * 1000).toISOString();
+    const revised = iso(seconds);
+    await recordCap('codex', '*', codexCapReason, iso(120));
+    const { recordedAt } = f.caps()['codex:*'];
+    f.meter({ ordinaryUsageAllowed: true, rateLimits: {
+      primary: { usedPercent: 23, resetsAt: epoch + 18000 }, secondary: { usedPercent: 100, resetsAt: epoch + seconds },
+    } });
+    const blocked = await f.run();
+    assert.equal(blocked.code, 1);
+    assert.equal(blocked.stderr.split(revised).length, 3, blocked.stderr);
+    assert.ok(!blocked.stderr.includes(iso(120)));
+    const cap = f.caps()['codex:*'];
+    assert.deepEqual([cap.until, cap.resetAt, cap.recordedAt, cap.reason], [revised, revised, recordedAt, codexCapReason]);
+    assert.deepEqual(f.log().attempts.map(a => [a.quotaSkipped, a.resetAt]), [[true, revised], [true, revised]]);
+    const events = readTimeline(f.log().run).filter(e => ['attempt_end', 'failover'].includes(e.type));
+    assert.deepEqual(events.map(e => e.resetAt), [revised, revised, revised]);
+    assert.equal((await f.run()).code, 1);
+    assert.deepEqual(f.caps()['codex:*'], cap);
+    assert.equal(f.usageReads(), 1);
+    assert.equal(existsSync(join(f.cwd, 'codex-turn')), false);
+
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse(revised) });
+    f.usage(5);
+    const run = await runClass('coding', { cwd: f.cwd, platform: 'cli', prompt: 'fixture prompt' });
+    assert.deepEqual(run.log.attempts.map(a => [a.model, a.outcome]), [['gpt-6.2-sol', 'ok']]);
+    assert.equal(f.usageReads(), 3); // A fresh preflight and a distinct execution guard.
+    assert.equal(existsSync(join(f.cwd, 'codex-turn')), true);
+  });
+}
+
+test('Codex reset from doctor updates an exhausted account and keeps the routing cooldown', async t => {
+  const f = codexCapFixture(t);
+  const seconds = Math.floor(Date.now() / 1000) + 180;
+  const revised = new Date(seconds * 1000).toISOString();
+  f.meter({ ordinaryUsageAllowed: true, rateLimits: { primary: { usedPercent: 100, resetsAt: seconds } } });
+  await recordCap('codex', '*', codexCapReason, reset);
+  const report = await f.command('doctor', '--json');
+  assert.equal(report.code, 0, report.stderr);
+  const cap = JSON.parse(report.stdout).accounts[0].accountCap;
+  assert.deepEqual(cap, { account: 'codex', scope: '*', until: revised, resetAt: revised, reason: codexCapReason });
+  assert.equal((await f.run()).code, 0);
+  assert.equal(f.log().attempts[0].resetAt, revised);
+  assert.equal(f.usageReads(), 1);
+});
+
+test('Codex reset for a model changes only its own cap', async t => {
+  const f = codexCapFixture(t);
+  const seconds = Math.floor(Date.now() / 1000) + 90;
+  const revised = new Date(seconds * 1000).toISOString();
+  f.meter({ ordinaryUsageAllowed: true, rateLimits: { primary: { usedPercent: 5 } },
+    rateLimitsByLimitId: { sol: { normalModelSlug: 'gpt-6.2-sol', primary: { usedPercent: 100, resetsAt: seconds } } } });
+  for (const model of ['gpt-6.2-sol', 'another-model']) await recordCap('codex', model, codexCapReason, reset);
+  await recordCap('other-account', '*', codexCapReason, reset);
+  assert.equal((await f.run()).code, 0);
+  const caps = f.caps();
+  assert.deepEqual(Object.keys(caps), ['codex:gpt-6.2-sol', 'codex:another-model', 'other-account:*']);
+  assert.equal(caps['codex:gpt-6.2-sol'].until, revised);
+  assert.equal(f.log().attempts[0].resetAt, revised);
+  assert.equal(caps['codex:another-model'].until, reset);
+  assert.equal(caps['other-account:*'].until, reset);
+  assert.equal(f.usageReads(), 1);
+});
+
+const exhaustedWindow = { usedPercent: 100, resetsAt: 2_100_000_000 };
+for (const [name, scope, limits, extra] of [
+  ['missing reset', '*', { primary: { usedPercent: 100 } }],
+  ['expired reset', '*', { primary: { usedPercent: 100, resetsAt: 1 } }],
+  ['two exhausted windows', '*', { primary: exhaustedWindow, secondary: { usedPercent: 100, resetsAt: 2_110_000_000 } }],
+  ['healthy window with a denial', '*', { primary: { usedPercent: 5, resetsAt: 2_100_000_000 } }, { ordinaryUsageAllowed: false }],
+  ['model evidence for an account', '*', { limitId: 'gpt-6.2-sol', primary: exhaustedWindow }],
+  ['account evidence for a model', 'gpt-6.2-sol', { primary: exhaustedWindow }],
+  ['mixed account and model windows', '*', { primary: exhaustedWindow },
+    { rateLimitsByLimitId: { 'gpt-6.2-sol': { primary: { usedPercent: 100, resetsAt: 2_110_000_000 } } } }],
+  ['spend control', '*', { primary: exhaustedWindow, spendControlReached: true }],
+]) {
+  test(`Codex reset ignores ${name}`, async t => {
+    const f = codexCapFixture(t);
+    await recordCap('codex', scope, codexCapReason, reset);
+    f.meter({ ordinaryUsageAllowed: true, rateLimits: limits, ...extra });
+    assert.equal((await f.run()).code, 0);
+    const caps = f.caps();
+    assert.deepEqual(Object.keys(caps), ['codex:' + scope]);
+    const cap = caps['codex:' + scope];
+    assert.deepEqual([cap.until, cap.resetAt, f.log().attempts[0].resetAt], [reset, reset, reset]);
+    assert.equal(existsSync(join(f.cwd, 'codex-turn')), false);
+  });
+}
+
+for (const healthy of [false, true]) {
+  test(`Codex reset protects a newer same-tick cap from a late ${healthy ? 'healthy' : 'exhausted'} recheck`, async t => {
+    const f = codexCapFixture(t);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    await recordCap('codex', '*', codexCapReason, reset);
+    const configured = configApi.absoluteAccount(loadConfig().accounts[0]);
+    let newer;
+    t.mock.method(codex, 'preflight', async () => {
+      await recordCap('codex', '*', 'newer cap', reset);
+      await startCapRecheck(configured, '*');
+      newer = f.caps();
+      const { failure, windows } = codexAllowance({
+        ordinaryUsageAllowed: true, rateLimits: { primary: healthy ? { usedPercent: 5 } : exhaustedWindow },
+      }, 'gpt-6.2-sol');
+      return failure ? { ...failure, ok: false, kind: failure.outcome, windows } : { ok: true, windows };
+    });
+    const run = await runClass('coding', { cwd: f.cwd, platform: 'cli', prompt: 'fixture prompt' });
+    assert.deepEqual(f.caps(), newer);
+    assert.deepEqual(run.log.attempts.map(a => a.outcome), ['skipped', 'ok']);
+    assert.equal(existsSync(join(f.cwd, 'codex-turn')), false);
+  });
+}
+
+for (const scenario of ['another connection', 'a new provider block', 'a stale result']) {
+  test(`Codex reset leaves caps intact after ${scenario}`, async t => {
+    const f = codexCapFixture(t);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    await recordCap('codex', '*', codexCapReason, reset);
+    const configured = configApi.absoluteAccount(loadConfig().accounts[0]);
+    let expected;
+    t.mock.method(codex, 'preflight', async () => {
+      if (scenario === 'another connection') await startCapRecheck({ ...configured, home: join(f.root, 'other') }, '*');
+      if (scenario === 'a new provider block') await recordCap('@codex', 'blocked', 'blocked');
+      if (scenario === 'a stale result') t.mock.timers.tick(60_000);
+      expected = f.caps();
+      const { failure, windows } = codexAllowance({
+        ordinaryUsageAllowed: true, rateLimits: { primary: exhaustedWindow },
+      }, 'gpt-6.2-sol');
+      return { ...failure, ok: false, kind: failure.outcome, windows };
+    });
+    const run = await runClass('coding', { cwd: f.cwd, platform: 'cli', prompt: 'fixture prompt' });
+    assert.deepEqual(f.caps(), expected);
+    assert.deepEqual(run.log.attempts.map(a => a.outcome), ['skipped', 'ok']);
+    if (scenario === 'a new provider block') assert.equal(run.log.attempts[0].reason, 'blocked');
   });
 }
 
@@ -626,11 +770,41 @@ test('local edit survives and its handoff reaches the backup', async t => {
   assert.equal(first.sideEffects, 'local');
   assert.equal(second.handoff, true);
   assert.match(second.handoffText, /a.txt/);
+  assert.deepEqual(readTimeline(f.log().run).filter(e => e.type === 'handoff').map(e => e.attempt), [1]);
   const [primaryUsage, backupUsage] = recordedUsage(f);
   assert.equal(primaryUsage.sessionMode, 'fresh');
   assert.equal(backupUsage.sessionMode, 'failover_handoff');
   assert.ok(backupUsage.promptBytes > primaryUsage.promptBytes);
   assert.doesNotMatch(readFileSync(f.state('runs.jsonl'), 'utf8'), /fixture prompt/);
+});
+
+test('a Git worktree cannot confirm a shell command, even with a clean diff', async t => {
+  const f = fixture(t, [account('first', 'claude', 'write-cap'), account('second', 'claude', 'marker')],
+    coding(route('first'), route('second')), { git: true });
+  const run = await f.shim();
+  assert.equal(run.code, 1);
+  assert.equal(git(f.cwd, 'status', '--porcelain'), '');
+  const log = f.log();
+  assert.equal(log.outcome, 'review');
+  assert.deepEqual(log.attempts.map(a => [a.account, a.uncertainActions]), [['first', ['Shell command']]]);
+  const events = readTimeline(log.run);
+  assert.deepEqual(events.filter(e => ['review', 'failover', 'handoff'].includes(e.type)).map(e => e.type), ['review']);
+  assert.equal(existsSync(join(f.cwd, 'started')), false);
+  assert.doesNotMatch(readFileSync(f.state('runs.jsonl'), 'utf8'), /fixture-private|fixture prompt/);
+});
+
+test('uncertainty on the backup stops before a second handoff', async t => {
+  const f = fixture(t, [account('edit', 'claude', 'edit'), account('middle', 'claude', 'write-cap'),
+    account('last', 'claude', 'marker')], coding(route('edit'), route('middle'), route('last')), { git: true });
+  const run = await f.run();
+  assert.equal(run.code, 1);
+  assert.match(run.stderr, /stopped this run for review.*Shell command/);
+  const log = f.log();
+  assert.equal(log.outcome, 'review');
+  assert.deepEqual(log.attempts.map(a => [a.account, a.sideEffects]), [['edit', 'local'], ['middle', 'uncertain']]);
+  assert.deepEqual(readTimeline(log.run).filter(e => e.type === 'handoff').map(e => e.attempt), [1]);
+  assert.equal(readFileSync(join(f.cwd, 'a.txt'), 'utf8'), 'edit preserved');
+  assert.equal(existsSync(join(f.cwd, 'started')), false);
 });
 
 test('uncertain action stops with a review record', async t => {
@@ -648,33 +822,30 @@ for (const [mode, outcome, reason] of [
   ['handoff-error', 'other', 'agy run failed (exit 3, status ERROR)'],
   ['handoff-cap', 'cap', 'RESOURCE_EXHAUSTED'],
 ]) {
-  test('agy ' + outcome + ' hands off worktree edits and redacted actions to Codex', async t => {
+  test('agy ' + outcome + ' stops for review with both worktree edits and an uncertain command', async t => {
     const f = fixture(t, [account('agy', 'agy', mode, { riskAccepted: true }), account('backup', 'codex')],
       coding(route('agy', 'gemini-test'), route('backup', 'gpt-6.2-sol', 'xhigh')), { git: true });
     writeFileSync(join(f.cwd, 'b.txt'), 'base\n');
     commitFixture(f.cwd);
     const run = await f.run();
-    assert.equal(run.code, 0, run.stderr);
+    assert.equal(run.code, 1);
+    assert.match(run.stderr, /stopped this run for review.*Shell command.*Nothing was retried/);
     const log = f.log();
-    assert.equal(log.outcome, 'ok');
-    assert.deepEqual(log.attempts.map(attempt => [attempt.account, attempt.outcome]), [['agy', outcome], ['backup', 'ok']]);
-    const [primary, backup] = log.attempts;
+    assert.equal(log.outcome, 'review');
+    assert.deepEqual(log.review, { reason: 'uncertain_side_effects', recovery: 'inspect_and_resume' });
+    assert.deepEqual(log.attempts.map(a => [a.account, a.outcome]), [['agy', outcome]]);
+    const [primary] = log.attempts;
     assert.equal(primary.reason, reason);
     assert.equal(primary.sideEffects, 'uncertain');
     assert.deepEqual(primary.uncertainActions, ['Shell command']);
-    assert.equal(backup.handoff, true);
-    assert.match(backup.handoffText, /Changed files: .*b\.txt/s);
-    assert.match(backup.handoffText, /Diff against the commit the run started from: .*b\.txt \| 2 \+-/s);
-    assert.match(backup.handoffText, /Actions Switchboard could not verify: gh pr create --fill --token \[redacted\]/);
-    assert.match(backup.handoffText, /Check whether each one already took effect before you repeat it/);
     assert.equal(readFileSync(join(f.cwd, 'b.txt'), 'utf8'), 'agy partial\n');
-    assert.equal(existsSync(join(f.cwd, 'codex-turn')), true);
-    assert.equal(recordedUsage(f)[1].sessionMode, 'failover_handoff');
-    assert.doesNotMatch(readFileSync(f.state('runs.jsonl'), 'utf8'), /fixture-handoff-secret|fixture prompt/);
+    assert.equal(existsSync(join(f.cwd, 'codex-turn')), false);
+    assert.equal(recordedUsage(f).length, 1);
     const timeline = readTimeline(log.run);
-    assert.equal(timeline.some(event => event.type === 'handoff' && event.attempt === 1), true);
-    assert.equal(timeline.some(event => event.type === 'review'), false);
-    assert.match((await f.command('log', '--last', '1')).stdout, /backup.*\[hand-off\]/);
+    assert.deepEqual(timeline.filter(e => ['review', 'failover', 'handoff'].includes(e.type)).map(e => e.type), ['review']);
+    for (const text of [run.stderr, readFileSync(f.state('runs.jsonl'), 'utf8'), JSON.stringify(timeline)]) {
+      assert.doesNotMatch(text, /fixture-handoff-secret|fixture prompt/);
+    }
   });
 }
 
@@ -715,6 +886,9 @@ test('agy hands off a local edit to a file that was already modified before the 
   assert.equal(backup.account, 'backup');
   assert.equal(backup.handoff, true);
   assert.match(backup.handoffText, /Changed files: .*b\.txt/);
+  assert.match(backup.handoffText, /Diff against the commit the run started from: .*b\.txt \| 2 \+-/s);
+  assert.equal(recordedUsage(f)[1].sessionMode, 'failover_handoff');
+  assert.match((await f.command('log', '--last', '1')).stdout, /backup.*\[hand-off\]/);
   assert.equal(existsSync(join(f.cwd, 'codex-turn')), true);
 });
 
@@ -776,7 +950,7 @@ test('agy leaves a pre-existing untracked file alone and stops after a failure w
 });
 
 for (const [mode, detail] of [
-  ['handoff-error', /stopped this run for review.*hand-off.*Shell command/],
+  ['handoff-error', /stopped this run for review.*Shell command.*Nothing was retried/],
   ['handoff-local-error', /stopped this run for review.*hand-off.*worktree contains partial changes/],
 ]) {
   test('an unfinished ' + mode + ' in a Git worktree ends in review', async t => {
@@ -2000,6 +2174,39 @@ test('failed provider attempts remove their private context before routing onwar
   assert.equal(git(f.cwd, 'status', '--porcelain'), '');
   assert.equal(existsSync(join(f.cwd, '.git', 'info')), false);
   assert.deepEqual(readdirSync(f.attemptsDir), []);
+});
+
+test('provider cleanup finishes on group exit without waiting for a polling tick', { timeout: 5000 }, async t => {
+  const child = spawn(process.execPath, ['-e', 'process.stdin.resume(); console.log("ready")'], { detached: true });
+  t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL'); });
+  await once(child.stdout, 'data');
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const closed = once(child, 'close');
+  let stopped = false;
+  const shutdown = killTree(child).then(() => { stopped = true; });
+  await closed;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stopped, true);
+  await shutdown;
+  assert.throws(() => process.kill(-child.pid, 0), { code: 'ESRCH' });
+});
+
+test('provider cleanup still stops surviving descendants after the full grace period', async t => {
+  const child = Object.assign(new EventEmitter(), { pid: 12345 });
+  const signals = [];
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  t.mock.method(process, 'kill', (pid, signal) => {
+    assert.equal(pid, -child.pid);
+    if (signal !== 0) signals.push(signal);
+    return true;
+  });
+  const shutdown = killTree(child);
+  child.emit('exit', null, 'SIGTERM');
+  t.mock.timers.tick(249);
+  assert.deepEqual(signals, ['SIGTERM']);
+  t.mock.timers.tick(1);
+  await shutdown;
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
 });
 
 test('catchable signals stop each provider and clean its root, while SIGKILL leaves Git and account untouched', async t => {
@@ -3351,6 +3558,13 @@ test('Claude route policy verifies linked worktree settings and MCP config locat
         assert.deepEqual(f.mcpTrace().map(entry => entry.servers), [[], ['fixture']]);
         assert.ok(f.trace().includes('user'));
       }
+      if (layout === 'standard .git directory') {
+        const before = f.trace().length;
+        f.armAfterProbe(join(f.cwd, '.claude', 'settings.local.json'), JSON.stringify({ hooks: {} }));
+        assertClaudePolicyRefusal(f, await shim([]), /hooks and MCP server settings from main checkout local/, before);
+        assert.ok(f.trace().slice(before).includes('probe:get_usage'));
+        assert.equal(existsSync(join(linked, 'hook-marker')), false);
+      }
     });
   }
 });
@@ -4573,6 +4787,46 @@ test('Git targets resolve to trusted install, handoff reports unreadable Git, an
   const nonRepoRun = await runClass('coding', { cwd: ctx.nonRepoJob, platform: 'cli', prompt: 'fixture prompt' });
   assert.equal(nonRepoRun.log.outcome, 'ok', nonRepoRun.message);
   assert.deepEqual(nonRepoRun.log.attempts.map(a => a.outcome), ['cap', 'ok']);
+});
+
+test('Claude checks a linked checkout in two Git calls and rejects ambiguous common roots', t => {
+  const ctx = setupExecutableEnv(t);
+  const linked = join(ctx.root, 'linked checkout');
+  execFileSync(ctx.realGit, ['worktree', 'add', '-q', '-b', 'linked', linked], { cwd: ctx.job1 });
+  ctx.useJob(linked);
+  const path = join(ctx.home, 'host.json');
+  chmodSync(ctx.home, 0o700);
+  const config = { mcpServers: { fixture: { command: 'fixture' } } };
+  writeFileSync(path, JSON.stringify(config), { mode: 0o600 });
+  const read = () => readHostMcpConfig(path, linked, { HOME: ctx.home, PATH: ctx.install });
+  assert.deepEqual(read(), config);
+  assert.equal(ctx.readGits().length, 2);
+
+  // Keep the real worktree lookup. Script only Git's response from the common directory.
+  function reply(combined, bareOnly) {
+    writeFileSync(join(ctx.install, 'git'), `#!/bin/sh
+case " $* " in
+  *" --is-bare-repository "*"--show-toplevel "*) ${combined} ;;
+  *" --is-bare-repository "*) ${bareOnly} ;;
+  *) exec ${JSON.stringify(ctx.realGit)} "$@" ;;
+esac
+`);
+  }
+  for (const malformed of ['echo true', 'echo false', 'echo false; echo relative',
+    'echo true; pwd', 'echo false; pwd; echo extra']) {
+    reply(malformed, 'echo true');
+    assert.throws(read, /cannot verify linked-worktree settings/, malformed);
+  }
+  for (const bareOnly of ['echo false', 'echo invalid', 'echo true; exit 1']) {
+    reply('echo true; exit 128', bareOnly);
+    assert.throws(read, /cannot verify linked-worktree settings/, bareOnly);
+  }
+  for (const failed of ['echo false; exit 128', 'exit 128', 'echo true; exit 1']) {
+    reply(failed, 'echo true');
+    assert.throws(read, /cannot verify linked-worktree settings/, failed);
+  }
+  reply('echo true; exit 128', 'echo true');
+  assert.deepEqual(read(), config);
 });
 
 test('Claude in a linked worktree refuses without Git and passes with trusted Git', async t => {

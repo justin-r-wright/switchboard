@@ -1,10 +1,10 @@
 import { parseArgs } from 'node:util';
+import { toolsUsage } from './cli-usage.js';
 import { settingsSnapshot } from './config.js';
 import { listToolAdds, prepareToolAdd, ToolAddError, type ToolAddDeps } from './tool-adds.js';
 import { agentView, toolAddErrorMessage, toolAddSummary, waitingToolAdds } from './tool-agent-view.js';
 
-export const toolsUsage = `switchboard tools add <name|url|command> [--class <c>]... [--set <s>]... [--name <n>] [--note <text>] [--json]
-  switchboard tools pending [--json]`;
+export { toolsUsage };
 
 export async function runToolsCli([command, ...args]: string[], deps: ToolAddDeps = {}): Promise<number> {
   if (command === '--help' || command === '-h') {

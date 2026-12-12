@@ -5010,3 +5010,38 @@ test('Classes and Set editor pick per-app gateway refs, swap whole/per-app, rena
   assert.equal(ui.byId('dialog').open, false);
   assert.equal(ui.evaluate('draft.toolServers.length'), 0);
 });
+
+test('a save keeps only populated model lists that still offer the saved models of unchanged accounts', () => {
+  const ui = loadUi({ fetch: () => new Promise(() => {}), timers: { setTimeout: () => 0, clearTimeout: () => {} } });
+  const account = id => ({ id, provider: 'claude', home: `home-${id}` });
+  const config = (model = 'haiku', homeB = 'home-b') => ({
+    version: 1,
+    accounts: [account('a'), { ...account('b'), home: homeB }, account('c'), account('d'), account('e'), account('f')],
+    classes: [
+      { name: 'coding', routes: [{ account: 'a', model, effort: 'high' }, { account: 'b', model: 'haiku', effort: 'low' }] },
+      { name: 'review', routes: [{ account: 'c', model: 'haiku', effort: 'low' }, { account: 'd', model: 'haiku', effort: 'low' },
+        { account: 'e', model: 'opus', effort: 'low' }] },
+    ],
+  });
+  const kept = () => ui.evaluate('[...catalog.keys()].sort().join(",")');
+  const models = JSON.stringify([{ id: 'haiku', label: 'Haiku' }, { id: 'sonnet', label: 'Sonnet' }]);
+  const fill = () => ui.evaluate(`catalog.clear();
+    catalog.set('a', { loading: false, models: ${models} });
+    catalog.set('b', { loading: false, models: ${models} });
+    catalog.set('c', { loading: false, models: [] });
+    catalog.set('d', { loading: false, error: 'Model list unavailable' });
+    catalog.set('e', { loading: false, models: ${models} });
+    catalog.set('f', { loading: true });
+    catalog.set('gone', { loading: false, models: ${models} });`);
+
+  ui.evaluate(`acceptConfig({ revision: 'r1', config: ${JSON.stringify(config())} })`);
+  fill();
+  // A class save: a and b stay. c came back empty, d failed, e lacks a saved model, f is still loading, gone was removed.
+  ui.evaluate(`acceptConfig({ revision: 'r2', config: ${JSON.stringify(config('sonnet'))} })`);
+  assert.equal(kept(), 'a,b');
+
+  // A changed account loads again, and so does a list that lacks the newly saved model.
+  fill();
+  ui.evaluate(`acceptConfig({ revision: 'r3', config: ${JSON.stringify(config('opus', 'home-b2'))} })`);
+  assert.equal(kept(), '');
+});
