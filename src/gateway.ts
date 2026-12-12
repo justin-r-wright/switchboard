@@ -9,6 +9,15 @@ export const gatewayEntries: Record<GatewayBin, string> = {
   'switchboard-claude': 'dist/shim/claude.js',
 };
 
+export function runSignal() {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  process.once('SIGINT', abort);
+  process.once('SIGTERM', abort);
+  process.once('SIGHUP', abort);
+  return controller.signal;
+}
+
 // Hosts exec these entries with their own PATH. Pick node like src/executables.ts does:
 // absolute PATH entries only, never inside the current checkout.
 export const nodePrologue = `#!/bin/sh

@@ -113,7 +113,7 @@ After an interruption, use `switchboard recover <run-id> --json`. A terminal sum
 
 The class assigns the thinking level. Claude uses Multica's stream protocol, enforces strict MCP mode and disabled hooks via Switchboard policy, forwards `--max-turns` and `--disallowedTools`, and validates and snapshots `--settings` and `--mcp-config`. Non-Claude providers emit text and tool activity summaries.
 
-Multica's host MCP servers reach Claude, Codex, and OpenCode Go routes. Codex and OpenCode Go accept HTTP and stdio entries and record unsupported entries in the run log. Antigravity (`agy`) routes continue without the host servers and record them as unavailable.
+Multica's host MCP servers reach Claude, Codex, and OpenCode Go routes. Codex and OpenCode Go accept HTTP and stdio entries and record unsupported entries in the run log. Antigravity (`agy`) cannot use host servers. If a supplied server matches `requiredHostTools` by name or through `*`, Switchboard skips Antigravity before probing it and tries the next route in order. Otherwise Antigravity can run and records any supplied servers as unavailable.
 
 On Multica turns, Codex loads the task's `CLAUDE.md` as global `AGENTS.md` and links bound `.claude/skills/` bundles into `skills/` in its temporary `CODEX_HOME`. The overlay keeps account guidance, personal skills, and subscription sign-in, with copied configuration and sessions stored under Switchboard's state directory. Repository instruction overrides still apply to the project layer.
 

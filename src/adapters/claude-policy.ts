@@ -323,6 +323,32 @@ function inspectSettings(settings: Settings, source: string, allowAccountHooks =
   }
 }
 
+function linkedMainRoot(dotGit: boolean, query: (...args: string[]) => string): string | undefined {
+  const top = ['--path-format=absolute', '--show-toplevel'];
+  // Keep the standalone check first for separate metadata and typical bare repositories.
+  if (!dotGit) {
+    const bare = query('--is-bare-repository');
+    if (bare === 'true') return;
+    if (bare !== 'false') throw new Error();
+    return query(...top);
+  }
+
+  // A normal .git directory can answer both questions in one Git process.
+  let result: string;
+  try {
+    result = query('--is-bare-repository', ...top);
+  } catch (error) {
+    // A bare repository can itself be named .git. A failed --show-toplevel
+    // is never proof of that. Require a successful independent confirmation.
+    if (error instanceof Error && 'status' in error && error.status === 128 &&
+        'stdout' in error && error.stdout === 'true\n' && query('--is-bare-repository') === 'true') return;
+    throw error;
+  }
+  const lines = result.split('\n');
+  if (lines.length !== 2 || lines[0] !== 'false') throw new Error();
+  return lines[1];
+}
+
 function gitCheckoutRoots(cwd: string, gitEnvironment: () => NodeJS.ProcessEnv, roots?: Set<string>): { forbidden: string[]; mainCheckouts: string[] } {
   const ancestors = roots ?? new Set<string>();
   if (!roots) {
@@ -350,13 +376,12 @@ function gitCheckoutRoots(cwd: string, gitEnvironment: () => NodeJS.ProcessEnv, 
     if (gitDir === commonDir) return { forbidden, mainCheckouts: [] };
 
     // Linked worktree: distinguish bare repos from non-bare repos and verify the main checkout root.
-    const bare = runGit(commonDir, ['--git-dir', commonDir, 'rev-parse', '--is-bare-repository']);
-    if (bare === 'true') return { forbidden, mainCheckouts: [] };
-    if (bare !== 'false') throw new Error();
-
-    const mainCheckouts = new Set<string>();
-    const commonToplevelRaw = runGit(commonDir, ['--git-dir', commonDir, 'rev-parse', '--path-format=absolute', '--show-toplevel']);
+    const dotGit = basename(commonDir) === '.git';
+    const commonToplevelRaw = linkedMainRoot(dotGit, (...args) =>
+      runGit(commonDir, ['--git-dir', commonDir, 'rev-parse', ...args]));
+    if (commonToplevelRaw === undefined) return { forbidden, mainCheckouts: [] };
     if (!isAbsolute(commonToplevelRaw)) throw new Error();
+    const mainCheckouts = new Set<string>();
     const commonToplevel = realpathSync(commonToplevelRaw);
     if (commonToplevel !== commonDir) {
       const rootInfo = runGit(commonToplevel, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir']);
@@ -367,7 +392,7 @@ function gitCheckoutRoots(cwd: string, gitEnvironment: () => NodeJS.ProcessEnv, 
       mainCheckouts.add(root);
     }
     // Without an explicit core.worktree, --show-toplevel above reports its own cwd.
-    if (basename(commonDir) === '.git') mainCheckouts.add(dirname(commonDir));
+    if (dotGit) mainCheckouts.add(dirname(commonDir));
     if (!mainCheckouts.size) throw new Error();
     return { forbidden: [...forbidden, ...mainCheckouts], mainCheckouts: [...mainCheckouts] };
   } catch {

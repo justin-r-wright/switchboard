@@ -2458,6 +2458,7 @@ function acceptConfig(snapshot, keep = selected?.name) {
   const keepGroup = selectedGroup?.name;
   const keepSet = selectedSet?.name;
   const accountsChanged = saved && JSON.stringify(saved.accounts) !== JSON.stringify(snapshot.config.accounts);
+  const previousAccounts = new Map((saved?.accounts ?? []).map(account => [account.id, JSON.stringify(account)]));
   if (removedRoute) hideToast();
   classTools.reset();
   configProblem = undefined;
@@ -2479,7 +2480,15 @@ function acceptConfig(snapshot, keep = selected?.name) {
   statuses = [];
   groupRouteStatuses.clear();
   openRoute = undefined;
-  catalog.clear();
+  // Each model list starts a provider CLI. Keep a list only if it loaded with models, this save left its
+  // account unchanged, and it still offers every model the saved routes pick there. Lists that failed,
+  // came back empty, are still loading or miss a saved model load again, as before.
+  for (const [id, entry] of catalog) {
+    const account = saved.accounts.find(item => item.id === id);
+    const healthy = !entry.error && entry.models?.length > 0 && draft.classes.every(cls => cls.routes.every(route =>
+      routeAccount(route)?.id !== id || !route.model || entry.models.some(model => model.id === route.model)));
+    if (!healthy || !account || previousAccounts.get(id) !== JSON.stringify(account)) catalog.delete(id);
+  }
   if (draft.classes.length) setup = undefined;
   renderUsageDial();
   if (accountsChanged) {

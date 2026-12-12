@@ -116,6 +116,15 @@ const rows = [
     setup: c => write(c, 'd/x.txt', PRIOR), act: c => write(c, 'd/y.txt', EDIT) },
   { name: 'untracked directory -> delete a file in it',
     setup: c => { write(c, 'd/x.txt', PRIOR); write(c, 'd/y.txt', PRIOR); }, act: c => unlinkSync(join(c, 'd/y.txt')) },
+  { name: 'mixed untracked files -> identical rewrite keeps a stable snapshot', expect: false,
+    setup: c => {
+      for (let i = 0; i < 35; i++) write(c, 'd/' + i, 'x'.repeat(i * 257));
+      symlinkSync('1', join(c, 'd/link'));
+    },
+    act: c => write(c, 'd/17', 'x'.repeat(17 * 257)) },
+  { name: 'many untracked files -> same-size edit in the last file of a directory',
+    setup: c => { for (let i = 0; i < 35; i++) write(c, 'd/' + i, PRIOR); },
+    act: c => write(c, 'd/9', EDIT) },
   { name: 'status.showUntrackedFiles=no -> new untracked file',
     setup: c => git(c, 'config', 'status.showUntrackedFiles', 'no'), act: c => write(c, 'u.txt', EDIT) },
   { name: 'untracked, a space and a newline in the name -> edit',
@@ -124,6 +133,9 @@ const rows = [
     setup: c => write(c, 'café.txt', PRIOR), act: c => write(c, 'café.txt', EDIT) },
   { name: 'untracked, past the hash budget -> edit in place, same size',
     setup: c => write(c, 'big.bin', big()), act: c => patch(c, 'big.bin', 'edit') },
+  { name: 'untracked, oversized file before a small one -> identical small rewrite', expect: false,
+    setup: c => { write(c, 'big.bin', big()); write(c, 'small.txt', PRIOR); },
+    act: c => write(c, 'small.txt', PRIOR) },
   // Other places a repo can be.
   { name: 'run started in a subdirectory, untracked file elsewhere -> edit',
     at: c => join(c, 'dir'), setup: c => write(c, 'u.txt', PRIOR), act: c => write(c, 'u.txt', EDIT) },

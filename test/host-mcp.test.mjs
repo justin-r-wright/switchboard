@@ -183,6 +183,51 @@ test('host mcp: a Multica agy route runs and records every tool as unavailable',
   });
 });
 
+for (const required of ['sentry', '*']) {
+  test('host mcp: Multica skips agy before a turn for required ' + required, async t => {
+    const f = fixture(t, [['agy', 'ok'], ['codex', 'mcp-capture']], [required]);
+    const { code, stderr, log, timeline } = await f.run(f.writeConfig({ local: stdio, sentry: http }));
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(log.attempts.map(a => [a.provider, a.outcome]), [['agy', 'skipped'], ['codex', 'ok']]);
+    const [skipped] = log.attempts;
+    assert.equal(skipped.reason, 'host tools unsupported by this provider');
+    assert.equal(skipped.started, undefined);
+    assert.deepEqual(skipped.hostTools.unavailable.map(t => [t.name, Boolean(t.required)]),
+      [['local', required === '*'], ['sentry', true]]);
+    assert.equal(existsSync(join(f.cwd, 'agy-turn')), false);
+    assert.equal(jsonLines(timeline).some(e => e.type === 'preflight' && e.attempt === 0), false);
+    const [thread] = jsonLines(join(f.cwd, 'codex-mcp.jsonl'));
+    assert.equal(thread.params.config.mcp_servers.sentry.required, true);
+    assert.equal(thread.params.config.mcp_servers.local.required, required === '*');
+  });
+}
+
+test('host mcp: Multica skips an agy auto group without probing when a required entry is unsupported', async t => {
+  const f = fixture(t, [['agy', 'ok'], ['agy', 'other']], ['legacy']);
+  const path = join(f.env.XDG_CONFIG_HOME, 'switchboard', 'config.json');
+  const config = jsonFile(path);
+  config.groups = [{ name: 'pair', mode: 'auto', accounts: config.accounts.map(a => a.id) }];
+  config.classes[0].routes = [{ group: 'pair', model: models.agy, effort: efforts.agy }];
+  writeFileSync(path, JSON.stringify(config));
+  const { code, log, timeline, frames } = await f.run(f.writeConfig({ legacy: mixed.legacy }));
+  assert.equal(code, 1);
+  assert.equal(log.outcome, 'failed');
+  assert.deepEqual(log.attempts.map(a => [a.account, a.outcome]), [['fixture-0', 'skipped'], ['fixture-1', 'skipped']]);
+  assert.equal(jsonLines(timeline).some(e => e.type === 'auto_order' || e.type === 'preflight'), false);
+  assert.match(frames.at(-1).result, /host tools unsupported/);
+  assert.equal(existsSync(join(f.cwd, 'agy-turn')), false);
+});
+
+for (const [required, servers] of [['*', {}], ['unrelated', { sentry: http }]]) {
+  test('host mcp: Multica keeps agy when no supplied host tool matches ' + required, async t => {
+    const f = fixture(t, [['agy', 'ok']], [required]);
+    const { code, stderr, log } = await f.run(f.writeConfig(servers));
+    assert.equal(code, 0, stderr);
+    assert.equal(log.attempts[0].outcome, 'ok');
+    assert.equal(existsSync(join(f.cwd, 'agy-turn')), true);
+  });
+}
+
 test('host mcp: provider config retains credentials and run artifacts redact their echoes', async t => {
   const f = fixture(t, [['codex', 'mcp-host-echo']]);
   const [arg, assigned, env, header, url] = ['synthetic-argument-value', 'synthetic-assignment-value',

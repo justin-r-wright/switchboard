@@ -230,6 +230,25 @@ async function settingsWarnings(f, expected) {
   await settings.closed;
 }
 
+test('CLI inspection and class discovery start without loading provider adapters or tool discovery', t => {
+  const root = mkdtempSync(join(tmpdir(), 'switchboard-startup-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dist = join(candidate(root, 'local'), 'dist');
+  // Leave only the run-time dependencies under test unavailable in this disposable build.
+  rmSync(join(dist, 'adapters', 'index.js'));
+  rmSync(join(dist, 'tool-adds.js'));
+  const run = (entry, args, input = '') => execFileSync(process.execPath, [join(dist, entry), ...args], {
+    cwd: root, env: { HOME: root }, encoding: 'utf8', timeout: limit, input,
+  });
+  assert.match(run('cli.js', ['--version']), /^switchboard \d/);
+  assert.match(run('cli.js', ['--help']), /switchboard tools add[\s\S]+switchboard tools pending/);
+  assert.deepEqual(JSON.parse(run('cli.js', ['log', '--json'])), []);
+  assert.deepEqual(JSON.parse(run('cli.js', ['recover', '--json'])), []);
+  const request = { type: 'control_request', request_id: 'list', request: { subtype: 'list_models' } };
+  const reply = run('shim/claude.js', stream, JSON.stringify(request) + '\n');
+  assert.deepEqual(JSON.parse(reply).response.response.models, []);
+});
+
 test('launchers and package bins start node only from absolute PATH entries outside the checkout', async t => {
   const f = await fixture(t);
   f.activate(candidate(f.root, 'a'));

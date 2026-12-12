@@ -1,6 +1,7 @@
 // CLI arguments and stream parsing adapted from rodolfonobrega/agentbridge
 // @4cbffb1, src/adapters/claude.ts (MIT). Control requests follow Claude Code.
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { object } from '../config.js';
 import { redact, redacted } from '../redact.js';
 import type { Account, Adapter, Attempt, Failure, Job, Model, NormEvent, Preflight, Route, TokenCounts, Window } from '../types.js';
@@ -490,10 +491,13 @@ export const claude: Adapter = {
   },
   async preflight(account, route, job) {
     const first = await check(account, route, job);
-    if (first.ok || first.kind !== 'outage' || job?.signal?.aborted) return first;
+    const signal = job?.signal;
+    if (first.ok || first.kind !== 'outage' || signal?.aborted) return first;
     // One retry after a pause: a loaded host recovers in seconds, and a second outage fails over to the next route.
-    await new Promise(resolve => setTimeout(resolve, retryMs));
-    return job?.signal?.aborted ? first : check(account, route, job);
+    await delay(retryMs, undefined, { signal }).catch(error => {
+      if (!signal?.aborted) throw error;
+    });
+    return signal?.aborted ? first : check(account, route, job);
   },
   run,
 };
