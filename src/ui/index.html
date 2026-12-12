@@ -12292,6 +12292,9 @@ const adaptive = (() => {
   const runNotices = new Map();
   // Redraws the open feedback block of each run, so a notice can leave a card that isn't being edited.
   const feedbackBoxes = new Map();
+  // Each run's feedback state and the draw of its newest card, kept across rebuilds of the run list.
+  const feedbackStates = new Map();
+  const feedbackDraws = new Map();
   // The fix run chosen in each card's picker, by original run. Kept here so leaving Runs or a redraw doesn't reset it.
   const fixChoices = new Map();
   // Edits per class, in the order they started. Only the latest may announce, publish a decision or move focus.
@@ -13116,19 +13119,23 @@ const adaptive = (() => {
 
   function runFeedback(run) {
     const box = el('section', { class: 'adp adp-run', id: `run-${run.run}-feedback`, 'aria-labelledby': `run-${run.run}-first-pass` });
-    let data = evidence.get(run.run);
-    let busy = false;
-    let editing;
+    // A refreshed run list rebuilds this card while an edit may still be saving. Both cards share one state, and every
+    // draw goes to the card on screen, so a finished save shows its revision, notice and focus without a reload.
+    const state = feedbackStates.get(run.run) ?? { data: evidence.get(run.run), busy: false, editing: undefined };
+    feedbackStates.set(run.run, state);
+    // Read the job again if its records were dropped, such as after linking or unlinking its fix from another card.
+    if (!state.busy && !evidence.has(run.run)) state.data = undefined;
     // With a fix run, redraw only if this card's notice says that fix belongs to another job, and drop that notice.
     feedbackBoxes.set(run.run, released => {
       if (released !== undefined) {
-        if (data?.notice?.owned !== released) return;
-        data = { ...data, notice: undefined };
+        if (state.data?.notice?.owned !== released) return;
+        state.data = { ...state.data, notice: undefined };
       }
       draw();
     });
+    feedbackDraws.set(run.run, draw);
     draw();
-    if (!data) void fetchData();
+    if (!state.data) void fetchData();
     return box;
 
     // `notice` stays on the card over the fresh records, such as why an edit was refused.
@@ -13136,16 +13143,16 @@ const adaptive = (() => {
       try {
         const fresh = await api('adaptive/evidence?' + new URLSearchParams({ run: run.run }));
         evidence.set(run.run, fresh);
-        data = notice ? { ...fresh, notice } : fresh;
+        state.data = notice ? { ...fresh, notice } : fresh;
       } catch (error) {
-        data = { error: error.message };
+        state.data = { error: error.message };
       }
       draw(focusId);
     }
 
     async function save(record, message, focusId) {
-      if (busy) return;
-      busy = true;
+      if (state.busy) return;
+      state.busy = true;
       const edit = startEdit(run.class);
       const latest = () => latestEdit(run.class, edit);
       draw();
@@ -13153,10 +13160,10 @@ const adaptive = (() => {
         const stored = await api('adaptive/evidence', { method: 'POST', data: record });
         // Fix links are stored on the fix run, so read this job's records again.
         evidence.delete(record.run);
-        data = record.run === run.run ? stored : await api('adaptive/evidence?' + new URLSearchParams({ run: run.run }));
-        evidence.set(run.run, data);
+        state.data = record.run === run.run ? stored : await api('adaptive/evidence?' + new URLSearchParams({ run: run.run }));
+        evidence.set(run.run, state.data);
         feedbackChanged();
-        editing = undefined;
+        state.editing = undefined;
         // An unlinked fix is free again, so another card's "Unlink it there first" no longer holds.
         if (record.id === 'fix' && !record.rootRun) for (const redraw of feedbackBoxes.values()) redraw(record.run);
         // What earlier feedback said runs next no longer holds, on this card or any other of the class.
@@ -13178,21 +13185,23 @@ const adaptive = (() => {
             setRunNotice(run.class, edit);
             announce(error.message, byId('alerter'));
           }
-          busy = false;
+          state.busy = false;
           await fetchData(latest() ? focusId : undefined, { text: error.message, error: true, announced: true });
           return;
         }
         // The last saved value stays on screen. A failed request can be sent again as it was.
         const retry = error.status === undefined || error.status >= 500;
-        data = { ...data, notice: { text: `Couldn’t save feedback. ${error.message}`, error: true,
+        state.data = { ...state.data, notice: { text: `Couldn’t save feedback. ${error.message}`, error: true,
           retry: retry ? () => save(record, message, focusId) : undefined } };
       } finally {
-        busy = false;
+        state.busy = false;
       }
       draw(latest() ? focusId : undefined);
     }
 
     function draw(focusId) {
+      const current = feedbackDraws.get(run.run);
+      if (current && current !== draw) return current(focusId);
       const id = `run-${run.run}`;
       const restore = focusId ?? (box.contains(document.activeElement) ? document.activeElement.id : undefined);
       box.replaceChildren(...content(id).flat(Infinity).filter(child => child !== null && child !== undefined && child !== false));
@@ -13202,12 +13211,12 @@ const adaptive = (() => {
 
     function content(id) {
       const head = el('h3', { id: `${id}-first-pass`, tabindex: -1 }, 'First pass');
-      if (!data) return [head, el('p', { role: 'status', class: 'adp-mini muted' }, 'Loading feedback…')];
-      if (data.error && !data.records) {
+      if (!state.data) return [head, el('p', { role: 'status', class: 'adp-mini muted' }, 'Loading feedback…')];
+      if (state.data.error && !state.data.records) {
         return [head, el('p', { role: 'alert', class: 'adp-mini' }, 'Couldn’t load feedback.'),
-          el('div', {}, button('Try again', () => { data = undefined; draw(); void fetchData(`${id}-first-pass`); }, { id: `${id}-feedback-retry` }))];
+          el('div', {}, button('Try again', () => { state.data = undefined; draw(); void fetchData(`${id}-first-pass`); }, { id: `${id}-feedback-retry` }))];
       }
-      const records = data.records ?? [];
+      const records = state.data.records ?? [];
       const mine = records.find(record => record.source === 'user' && record.id === 'first-pass');
       const checks = records.filter(record => record.id === 'check' && record.verdict);
       const { verdict } = combined(records);
@@ -13219,28 +13228,28 @@ const adaptive = (() => {
         mine?.verdict && `Your feedback says ${verdictNames[mine.verdict]}.`].filter(Boolean);
       const choose = value => save({ run: run.run, source: 'user', id: 'first-pass', revision: (mine?.revision ?? 0) + 1, verdict: value },
         'Feedback saved.', value ? `${id}-verdict-${value}` : `${id}-verdict-worked`);
-      const fixes = data.fixes ?? [];
+      const fixes = state.data.fixes ?? [];
       const accepted = verdict === 'worked' ? 'First pass' : known && fixes.some(fix => fix.accepted) ? 'After a fix' : 'Unknown';
       const attempt = run.attempts[0];
       const shared = runNotices.get(run.class);
-      const notice = data.notice ?? (shared?.run === run.run ? shared : undefined);
+      const notice = state.data.notice ?? (shared?.run === run.run ? shared : undefined);
       return [
         notice && el('div', { class: `adp-notice${notice.error ? ' err' : ''}`, role: notice.error && !notice.announced ? 'alert' : undefined },
           el('span', {}, notice.text),
-          notice.retry && el('div', {}, button('Retry', () => void notice.retry(), { id: `${id}-feedback-save-retry`, disabled: busy }))),
+          notice.retry && el('div', {}, button('Retry', () => void notice.retry(), { id: `${id}-feedback-save-retry`, disabled: state.busy }))),
         el('div', { class: 'between' },
           el('div', { class: 'row' }, head, chip(known ? verdictNames[verdict] : 'Unknown', known ? verdictTone[verdict] : '')),
           el('span', { class: 'adp-minor' }, label)),
         el('div', { role: 'group', 'aria-label': 'First pass', class: 'adp-verdict' },
           Object.entries(verdictNames).map(([value, text]) => button(text, () => mine?.verdict !== value && choose(value), {
-            id: `${id}-verdict-${value}`, 'aria-pressed': String(mine?.verdict === value), disabled: busy })),
-          button('Clear', () => choose(null), { class: 'btn ghost', id: `${id}-verdict-clear`, disabled: busy || !mine?.verdict })),
+            id: `${id}-verdict-${value}`, 'aria-pressed': String(mine?.verdict === value), disabled: state.busy })),
+          button('Clear', () => choose(null), { class: 'btn ghost', id: `${id}-verdict-clear`, disabled: state.busy || !mine?.verdict })),
         verdict === 'conflict' ? el('p', { class: 'adp-warn' }, `${says.join(' ')} This job stays unknown while they disagree.`)
           : !known && el('p', { class: 'adp-minor' }, 'Finishing doesn’t mean it worked. Mark how it went.'),
         checks.map(check => el('div', { class: 'adp-strip adp-stack adp-mini' },
           el('div', { class: 'between adp-check-head' }, el('b', {}, `${sourceNames[check.source]} · ${verdictNames[check.verdict]}`),
             button('Remove', () => void save({ run: run.run, source: check.source, id: 'check', revision: check.revision + 1, verdict: null },
-              'Check removed.', `${id}-first-pass`), { class: 'btn ghost', id: `${id}-check-${check.source}-remove`, disabled: busy,
+              'Check removed.', `${id}-first-pass`), { class: 'btn ghost', id: `${id}-check-${check.source}-remove`, disabled: state.busy,
               'aria-label': `Remove the ${sourceNames[check.source]} check` })),
           el('span', {}, `User-supplied check · Exact ${check.source === 'task' ? 'run' : 'change'}`),
           el('code', {}, check.changeSha ?? run.run))),
@@ -13264,18 +13273,18 @@ const adaptive = (() => {
         return el('div', { class: 'adp-strip adp-stack' }, el('h4', {}, 'Record a check'),
           el('p', { class: 'adp-minor' }, 'No exact change recorded. Use First pass to leave feedback.'));
       }
-      const form = editing ?? { source: check?.source ?? '', verdict: check?.verdict ?? '', confirmed: false };
+      const form = state.editing ?? { source: check?.source ?? '', verdict: check?.verdict ?? '', confirmed: false };
       const sources = coding ? ['test', 'verifier'] : ['task'];
       const ready = () => form.source && form.verdict && form.confirmed;
       const submit = button(check ? 'Update check' : 'Save check', () => {
         if (!ready()) return;
-        const previous = (data.records ?? []).find(record => record.source === form.source && record.id === 'check');
+        const previous = (state.data.records ?? []).find(record => record.source === form.source && record.id === 'check');
         void save({ run: run.run, source: form.source, id: 'check', revision: (previous?.revision ?? 0) + 1, verdict: form.verdict,
           ...(coding ? { changeSha: run.changeSha } : {}), confirmed: true }, 'Check saved.', `${id}-check-summary`);
-      }, { class: 'btn pri', id: `${id}-check-save`, disabled: busy || !ready(), 'aria-describedby': `${id}-check-local` });
+      }, { class: 'btn pri', id: `${id}-check-save`, disabled: state.busy || !ready(), 'aria-describedby': `${id}-check-local` });
       const touched = () => {
-        editing = form;
-        submit.disabled = busy || !ready();
+        state.editing = form;
+        submit.disabled = state.busy || !ready();
       };
       const select = (key, label, options) => el('label', { class: 'adp-mini' }, label,
         el('select', { id: `${id}-check-${key}`, required: true, onchange: event => {
@@ -13284,8 +13293,8 @@ const adaptive = (() => {
           byId(`${id}-check-bound`).checked = false;
           touched();
         } }, options.map(([value, text]) => el('option', { value, selected: form[key] === value }, text))));
-      return el('details', { class: 'adp-form', open: Boolean(editing), ontoggle: event => {
-        if (!event.target.open) editing = undefined;
+      return el('details', { class: 'adp-form', open: Boolean(state.editing), ontoggle: event => {
+        if (!event.target.open) state.editing = undefined;
       } },
       el('summary', { id: `${id}-check-summary` }, checks.length > 1 ? 'Edit checks' : check ? 'Edit check' : 'Record a check'),
       el('div', { class: 'adp-stack' },
@@ -13300,7 +13309,7 @@ const adaptive = (() => {
         `I confirmed this result belongs to this exact ${coding ? 'change' : 'run'}.`),
         el('p', { class: 'adp-fine', id: `${id}-check-local` }, `User-supplied check · Save locally with the ${coding ? 'change ID' : 'run ID'}.`),
         el('div', { class: 'row wrap' }, submit,
-          button('Cancel', () => { editing = undefined; draw(`${id}-check-summary`); }, { id: `${id}-check-cancel` }))));
+          button('Cancel', () => { state.editing = undefined; draw(`${id}-check-summary`); }, { id: `${id}-check-cancel` }))));
     }
 
     // A job links one fix. Feedback saved before that rule could hold more, so each stays visible and can be unlinked.
@@ -13315,10 +13324,10 @@ const adaptive = (() => {
             el('span', { class: 'row wrap' }, el('code', {}, fix.run), ' · Linked fix',
               fixRun && el('b', {}, `+${Math.round((Date.parse(fixRun.ended) - Date.parse(fixRun.started)) / 1000)} s`)),
             button('Unlink', () => void save({ run: fix.run, source: 'user', id: 'fix', revision: fix.revision + 1, verdict: null },
-              'Feedback saved.', `${id}-fix-link`), { class: 'btn ghost', id: `${key}-unlink`, disabled: busy,
+              'Feedback saved.', `${id}-fix-link`), { class: 'btn ghost', id: `${key}-unlink`, disabled: state.busy,
               'aria-label': several ? `Unlink ${fix.run}` : undefined })),
           needed && el('label', { class: 'adp-check' }, el('input', { type: 'checkbox', id: `${key}-accepted`, checked: Boolean(fix.accepted),
-            disabled: busy, 'aria-label': several ? `I checked and accepted ${fix.run}` : undefined,
+            disabled: state.busy, 'aria-label': several ? `I checked and accepted ${fix.run}` : undefined,
             onchange: event => void save({ run: fix.run, source: 'user', id: 'fix', revision: fix.revision + 1, verdict: null,
               rootRun: run.run, accepted: event.target.checked }, 'Feedback saved.', `${key}-accepted`) }), 'I checked and accepted the fix'),
           el('p', { class: 'adp-minor' }, needed ? 'The fix adds to Accepted. First pass stays the same.'
@@ -13338,7 +13347,7 @@ const adaptive = (() => {
       return el('div', { class: 'row wrap' }, el('label', { class: 'adp-mini row' }, 'Local fix', picker),
         button('Link fix', () => {
           void linkFix(picker.value, id);
-        }, { id: `${id}-fix-link`, disabled: busy }));
+        }, { id: `${id}-fix-link`, disabled: state.busy }));
     }
 
     async function linkFix(fixRun, id) {
@@ -13360,7 +13369,7 @@ const adaptive = (() => {
         if (owner && owner !== run.run) {
           const text = `${fixRun} is already the fix for ${owner}. Unlink it there first.`;
           fixChoices.set(run.run, fixRun);
-          data = { ...data, notice: { text, error: true, owned: fixRun } };
+          state.data = { ...state.data, notice: { text, error: true, owned: fixRun } };
           announce(text);
           draw(`${id}-fix-link`);
           return;
