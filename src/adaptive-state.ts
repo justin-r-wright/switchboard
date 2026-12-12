@@ -553,6 +553,10 @@ export async function recordEvidence(input: EvidenceInput, now = Date.now()): Pr
       if (input.revision <= previous.revision) throw new AdaptiveConflict('This feedback changed. Reload and try again.');
     }
     if (input.id === 'fix' && input.rootRun) validateFix(input, run, runs, file);
+    // A fix belongs to one job. Moving it would silently take acceptance from the first, so unlink it there first.
+    if (input.id === 'fix' && input.rootRun && previous?.rootRun && previous.rootRun !== input.rootRun) {
+      throw new AdaptiveConflict(`${input.run} is already the fix for ${previous.rootRun}. Unlink it there first.`);
+    }
     if (!previous && Object.keys(file.evidence).length >= maxEvidence) throw new AdaptiveInvalid('Too much feedback is stored');
     file.evidence[key] = entry;
     for (const state of Object.values(file.classes)) {

@@ -12938,7 +12938,9 @@ const adaptive = (() => {
                 ` · Linked fix · ${seconds(fix.seconds)} · ${fix.accepted ? 'Accepted' : 'Acceptance unknown'}`)))),
             fine.length > 0 && kept('adaptive-worked', { class: 'adp-worked' },
               el('summary', { class: 'adp-minor' }, `${plural(fine.length, 'job', 'jobs')} worked on the first pass`),
-              el('ul', { class: 'adp-runs' }, fine.map(job => el('li', {}, runLink(job.root), ` · ${name(job.level)}`)))),
+              el('ul', { class: 'adp-runs' }, fine.map(job => el('li', {}, runLink(job.root), ` · ${name(job.level)}`,
+                // A fix linked before the verdict changed to Worked still counts toward time, so it stays listed.
+                job.fixes.map(fix => el('div', { class: 'row wrap adp-mini' }, runLink(fix.run), ` · Linked fix · ${seconds(fix.seconds)}`)))))),
             el('p', { class: 'adp-minor' }, 'Excluded from quality · ' + [
               plural(excluded.cancelled, 'cancellation', 'cancellations'), plural(excluded.error, 'error', 'errors'),
               plural(excluded.review, 'review stop', 'review stops'), plural(excluded.quota, 'quota skip', 'quota skips'),
@@ -13186,7 +13188,8 @@ const adaptive = (() => {
           el('code', {}, check.changeSha ?? run.run))),
         checkEditor(id, checks),
         el('div', { class: 'between' }, el('h4', {}, 'Eventually accepted'), chip(accepted, accepted === 'Unknown' ? '' : 'ok')),
-        known && verdict !== 'worked' && fixBlock(id, fix),
+        // A linked fix stays visible after Worked or Clear: it still counts toward time until it's unlinked.
+        (fix || (known && verdict !== 'worked')) && fixBlock(id, fix, known && verdict !== 'worked'),
         el('div', { class: 'between adp-foot' },
           el('span', { class: 'adp-minor' }, `Local evidence · ${run.trial ? 'Randomized trial' : 'Run detail'}`),
           run.trial && link('View results →', () => openResults(run.class, false), { id: `${id}-results` })),
@@ -13241,7 +13244,7 @@ const adaptive = (() => {
           button('Cancel', () => { editing = undefined; draw(`${id}-check-summary`); }, { id: `${id}-check-cancel` }))));
     }
 
-    function fixBlock(id, fix) {
+    function fixBlock(id, fix, needed) {
       if (fix) {
         const fixRun = runs.find(item => item.run === fix.run);
         return el('div', { class: 'adp-box adp-stack' },
@@ -13250,10 +13253,11 @@ const adaptive = (() => {
               fixRun && el('b', {}, `+${Math.round((Date.parse(fixRun.ended) - Date.parse(fixRun.started)) / 1000)} s`)),
             button('Unlink', () => void save({ run: fix.run, source: 'user', id: 'fix', revision: fix.revision + 1, verdict: null },
               'Feedback saved.', `${id}-fix-link`), { class: 'btn ghost', id: `${id}-fix-unlink`, disabled: busy })),
-          el('label', { class: 'adp-check' }, el('input', { type: 'checkbox', id: `${id}-fix-accepted`, checked: Boolean(fix.accepted),
+          needed && el('label', { class: 'adp-check' }, el('input', { type: 'checkbox', id: `${id}-fix-accepted`, checked: Boolean(fix.accepted),
             disabled: busy, onchange: event => void save({ run: fix.run, source: 'user', id: 'fix', revision: fix.revision + 1, verdict: null,
               rootRun: run.run, accepted: event.target.checked }, 'Feedback saved.', `${id}-fix-accepted`) }), 'I checked and accepted the fix'),
-          el('p', { class: 'adp-minor' }, 'The fix adds to Accepted. First pass stays the same.'));
+          el('p', { class: 'adp-minor' }, needed ? 'The fix adds to Accepted. First pass stays the same.'
+            : 'This fix still counts toward time per acceptance. Unlink it if the job didn’t need it.'));
       }
       const options = runs.filter(item => item.run !== run.run && item.class === run.class &&
         Date.parse(item.started) >= Date.parse(run.started) && !item.trial);
@@ -13273,6 +13277,15 @@ const adaptive = (() => {
       try {
         const current = await api('adaptive/evidence?' + new URLSearchParams({ run: fixRun }));
         revisionNow = current.fix?.revision ?? 0;
+        // A fix belongs to one job. Say which, and leave that job's link and acceptance alone.
+        const owner = current.fix?.rootRun;
+        if (owner && owner !== run.run) {
+          const text = `${fixRun} is already the fix for ${owner}. Unlink it there first.`;
+          data = { ...data, notice: { text, error: true } };
+          announce(text);
+          draw(`${id}-fix-link`);
+          return;
+        }
       } catch {}
       await save({ run: fixRun, source: 'user', id: 'fix', revision: revisionNow + 1, verdict: null, rootRun: run.run, accepted: false },
         'Feedback saved.', `${id}-fix-accepted`);

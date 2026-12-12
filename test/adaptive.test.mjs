@@ -572,6 +572,14 @@ test('checks must match the recorded change and fixes cannot chain', async t => 
   await assert.rejects(recordEvidence(link(built.runs[1].run, root)), /trial job/);
   await assert.rejects(recordEvidence(link('r_fix-early', root)), /later run/);
   await assert.rejects(recordEvidence({ ...link('r_fix-a', 'r_fix-a'), revision: 2 }), /different run/);
+  const other = built.runs[2].run;
+  await assert.rejects(recordEvidence({ ...link('r_fix-a', other), revision: 2 }), err =>
+    err instanceof AdaptiveConflict && err.message === `r_fix-a is already the fix for ${root}. Unlink it there first.`,
+  'a linked fix never moves to another job');
+  assert.equal(f.view().result.jobs.find(entry => entry.root === root).fixes[0]?.run, 'r_fix-a', 'the first job keeps its fix');
+  assert.deepEqual(await recordEvidence({ run: 'r_fix-a', source: 'user', id: 'fix', revision: 2, verdict: null }), { changed: true });
+  assert.deepEqual(await recordEvidence({ ...link('r_fix-a', other), revision: 3 }), { changed: true }, 'after Unlink it can link elsewhere');
+  await recordEvidence({ run: 'r_fix-a', source: 'user', id: 'fix', revision: 4, verdict: null });
 
   // Clearing a verdict removes it without reviving the older one.
   await recordEvidence({ run: root, source: 'user', id: 'first-pass', revision: 2, verdict: 'failed' });
