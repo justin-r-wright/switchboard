@@ -25,7 +25,7 @@ const { readRuns } = await import('../../dist/state.js');
 const { uiAccess } = await import('../../dist/ui/access.js');
 const { createUiServer } = await import('../../dist/ui/server.js');
 const { uiHeaders } = await import('../ui-access.mjs');
-const { adaptiveConfig, makeCodexHomes, requestedEfforts, seedTrial } = await import('../adaptive-fixtures.mjs');
+const { adaptiveConfig, buildHistory, makeCodexHomes, requestedEfforts, seedTrial, writeState } = await import('../adaptive-fixtures.mjs');
 const { chromium } = await import(process.env.SWITCHBOARD_PLAYWRIGHT_MODULE ?? 'playwright');
 
 const configPath = join(configHome, 'switchboard', 'config.json');
@@ -118,7 +118,7 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await analytics(page);
   await ready(results(page), 'No trial yet');
   await page.locator('#adaptive-results-history').click();
-  await ready(results(page), 'No matching runs');
+  await ready(results(page), 'No eligible runs yet');
   assert.equal(await results(page).getByText(/\d+\/\d+/).count(), 0, 'an empty profile shows no sample figures');
 
   // Off and Recommend send the same request and leave saved settings alone.
@@ -129,13 +129,14 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await page.locator('#adaptive-recommend').click();
   await ready(panel(page), 'Recommend is on. XHigh still runs next.');
   assert.equal(await focusedId(page), 'adaptive-heading');
-  await ready(panel(page), 'Recommend reads local history. Your saved level still runs.');
+  await ready(panel(page), 'Too few comparable past runs. Each level needs 100 in the last 30 days. XHigh still runs next.');
   await job('recommend-1');
   assert.deepEqual(efforts(), ['xhigh', 'xhigh']);
   assert.equal(readFileSync(configPath, 'utf8'), savedConfig);
   await analytics(page);
   await page.locator('#adaptive-results-history').click();
-  await ready(results(page), 'History isn’t randomized, so it can’t support a change. Run an experiment to compare levels.');
+  await ready(results(page), 'History isn’t randomized, so it can only suggest. Only a trial can apply a level.');
+  await ready(results(page), 'Insufficient evidence');
   await classes(page);
   await page.locator('#adaptive-stop').click();
   await ready(panel(page), 'Adaptive Thinking is off. XHigh runs next.');
@@ -288,6 +289,50 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await panel(page).locator('.adp-trio').waitFor();
   await ready(panel(page), 'Paused because Codex didn’t confirm it ran the assigned model and level. XHigh runs next.');
 
+  // Recommend: strong same-model history suggests High, XHigh still runs, and nothing offers to apply it.
+  const history = buildHistory();
+  writeState(stateHome, history.runs, { version: 1, classes: {}, evidence: history.evidence });
+  save(adaptiveConfig());
+  await page.reload();
+  await panel(page).locator('.adp-trio').waitFor();
+  assert.deepEqual(await trio(panel(page)), ['XHigh', 'XHigh', 'None'], 'Off shows no suggestion');
+  await page.locator('#adaptive-mode-recommend').check();
+  await page.locator('#adaptive-recommend').click();
+  await ready(panel(page), 'Recommend is on. XHigh still runs next.');
+  await classes(page);
+  assert.deepEqual(await trio(panel(page)), ['XHigh', 'XHigh', 'High']);
+  await ready(panel(page), 'Similar past runs suggest High. XHigh still runs next.');
+  assert.equal(await page.locator('#adaptive-apply, #adaptive-enable').count(), 0, 'history is advisory');
+  await shot(page, '#adaptive-panel', 'adaptive-recommend-suggests');
+  const beforeRecommend = efforts().length;
+  await job('recommend-strong');
+  assert.deepEqual(efforts().slice(beforeRecommend), ['xhigh'], 'a history suggestion never changes what runs');
+  await analytics(page);
+  await page.locator('#adaptive-results-history').click();
+  await ready(results(page), 'Suggests High');
+  await ready(results(page), 'High matched first-pass quality in similar past runs and used 20% less time.');
+  assert.deepEqual(await trio(results(page)), ['XHigh', 'XHigh', 'High']);
+  assert.equal(await page.locator('#adaptive-results-apply, #adaptive-results-dismiss').count(), 0);
+  await shot(page, '#adaptive-results', 'adaptive-history-suggests');
+  // Sparse history: the same runs minus one High run give no suggestion.
+  const sparse = buildHistory({ count: { high: 99, xhigh: 100 } });
+  writeState(stateHome, sparse.runs);
+  await page.reload();
+  await analytics(page);
+  await page.locator('#adaptive-results-history').click();
+  await ready(results(page), 'Too few comparable past runs. Each level needs 100 in the last 30 days.');
+  assert.deepEqual(await trio(results(page)), ['XHigh', 'XHigh', 'Insufficient evidence']);
+  await shot(page, '#adaptive-results', 'adaptive-history-sparse');
+  // History from a faster level that needed more fixes gives no suggestion either.
+  const worse = buildHistory({ verdict: (level, index) => level === 'high' && index < 5 ? 'fixes' : 'worked' });
+  writeState(stateHome, worse.runs, { ...JSON.parse(readFileSync(adaptivePath(), 'utf8')), evidence: worse.evidence });
+  await page.reload();
+  await classes(page);
+  assert.deepEqual(await trio(panel(page)), ['XHigh', 'XHigh', 'Insufficient evidence']);
+  await ready(panel(page), 'High had a lower first-pass rate in past runs. XHigh still runs next.');
+  await page.locator('#adaptive-stop').click();
+  await ready(panel(page), 'Adaptive Thinking is off. XHigh runs next.');
+
   // Narrow screens keep everything inside the card.
   seedTrial(stateHome);
   save(adaptiveConfig());
@@ -304,6 +349,16 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
     assert.equal(overflow, 0, `${selector} fits at 375px`);
   }
   await shot(narrow, '#adaptive-results', 'adaptive-results-375');
+  // The History card fits too, with a suggestion on screen.
+  const narrowHistory = buildHistory();
+  writeState(stateHome, narrowHistory.runs, { version: 1, classes: { coding: { mode: 'recommend', revision: 1 } },
+    evidence: narrowHistory.evidence });
+  await narrow.reload();
+  await analytics(narrow);
+  await narrow.locator('#adaptive-results-history').click();
+  await ready(results(narrow), 'Suggests High');
+  assert.equal(await fits('#adaptive-results'), 0, 'History fits at 375px');
+  await shot(narrow, '#adaptive-results', 'adaptive-history-375');
   assert.equal(await narrow.locator('.adp-transpose').first().isVisible(), true);
   assert.equal(await narrow.locator('.adp-breaks').first().isVisible(), false);
 

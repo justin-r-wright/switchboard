@@ -12352,8 +12352,8 @@ const adaptive = (() => {
   }
 
   function suggestedText(view, history) {
-    if (history && view.mode !== 'off') return 'Insufficient evidence';
     if (view.mode === 'off') return 'None';
+    if (history) return view.history.suggested ? name(view.history.suggested) : 'Insufficient evidence';
     if (view.dismissed) return 'Dismissed';
     if (running(view)) return 'Trial in progress';
     if (view.suggested) return name(view.suggested);
@@ -12422,6 +12422,28 @@ const adaptive = (() => {
     return 'The trial ended with too few pairs. No winner.';
   }
 
+  // Why history suggests nothing, in the order the checks run.
+  function historyReason(view) {
+    const result = view.history;
+    const candidate = name(view.candidate);
+    const failure = result.gates?.failure;
+    if (!result.rows.some(row => row.eligible)) return 'No comparable past runs yet.';
+    if (failure === 'sparse') return 'Too few comparable past runs. Each level needs 100 in the last 30 days.';
+    if (failure === 'conflict') return 'Some past runs have checks that disagree.';
+    if (failure === 'coverage') return 'Too few past runs have feedback, or one level has much more feedback than the other.';
+    if (failure === 'first_pass') return `${candidate} had a lower first-pass rate in past runs.`;
+    if (failure === 'groups') return `${candidate} trailed in a matched group, or a group has past runs at only one level.`;
+    if (failure === 'timing') return `${candidate} didn’t use at least 15% less time per acceptance in past runs.`;
+    return `${candidate} missed the quality limit in past runs.`;
+  }
+
+  function historyDecision(view) {
+    const saved = name(view.saved);
+    if (!view.eligibility.ok) return ['Recommend reads local history. Your saved level still runs.', false];
+    if (view.history.suggested) return [`Similar past runs suggest ${name(view.history.suggested)}. ${saved} still runs next.`, false];
+    return [`${historyReason(view)} ${saved} still runs next.`, false];
+  }
+
   // [text, warning]
   function decision(view, history = false) {
     if (view.mode === 'off') return ['No trial is running. Your saved level applies.', false];
@@ -12444,8 +12466,7 @@ const adaptive = (() => {
         : [`You applied ${name(view.applied.level)}. ${name(view.saved)} stays saved.`, false];
     }
     if (view.undone) return [`You went back to ${name(view.saved)}. Adaptive Thinking is still on, so results keep updating.`, false];
-    if (view.mode === 'recommend') return ['Recommend reads local history. Your saved level still runs.', false];
-    if (history) return ['History shows past runs. Open Trial for the randomized comparison.', false];
+    if (view.mode === 'recommend' || history) return historyDecision(view);
     if (view.dismissed) return ['Dismissed for this version of the results.', false];
     if (closedTrial(view)) return [failureText(view), false];
     return ['History alone can’t support a change.', false];
@@ -12478,7 +12499,8 @@ const adaptive = (() => {
     const saved = name(view.saved);
     const buttons = [];
     const result = view.result;
-    if (analyticsView && !historyOnly && view.suggested && !view.applied && !view.dismissed && view.mode === 'experiment') {
+    if (analyticsView && !historyOnly && view.suggested && view.suggestedSource === 'trial' && !view.applied && !view.dismissed &&
+        view.mode === 'experiment') {
       buttons.push(button(`Apply ${name(view.suggested)}`, () => act(cls, { action: 'apply', evidence: result.evidence },
         `${name(view.suggested)} runs next.`, prefix + '-heading', true), { class: 'btn pri', id: prefix + '-apply', disabled: busy }),
       button('Dismiss', () => act(cls, { action: 'dismiss', evidence: result.evidence },
@@ -12619,7 +12641,7 @@ const adaptive = (() => {
     const candidate = name(view.candidate);
     const saved = name(view.saved);
     const result = view.result;
-    const qualifies = Boolean(view.suggested && view.trial?.closed && result?.gates.qualifies);
+    const qualifies = Boolean(view.suggested && view.suggestedSource === 'trial' && view.trial?.closed && result?.gates.qualifies);
     const busy = views.get(cls)?.busy;
     if (view.mode === 'experiment' && view.trial?.closed) {
       if (!qualifies) return null;
@@ -12743,7 +12765,7 @@ const adaptive = (() => {
   function groupLabel(key) {
     const [platform, agent, size] = key.split('|');
     return [platformNames[platform] ?? platform, agent ? `Agent ${agent}` : 'Agent unknown',
-      size === 'small' ? 'Under 4 KiB' : '4 KiB or more'].join(' · ');
+      size === 'small' ? 'Under 4 KiB' : size === 'large' ? '4 KiB or more' : 'Size unknown'].join(' · ');
   }
 
   function sourceLabel(job) {
@@ -12829,17 +12851,37 @@ const adaptive = (() => {
   }
 
   function historyCard(view) {
-    const rows = view.history.rows;
-    if (!rows.some(row => row.eligible)) {
-      return el('section', { class: 'card adp adp-card' }, el('h2', {}, 'No matching runs'),
-        el('p', { class: 'adp-minor' }, 'Choose a class with recorded runs.'));
+    const history = view.history;
+    if (!history.rows.some(row => row.eligible)) {
+      return el('section', { class: 'card adp adp-card' }, el('h2', {}, 'No eligible runs yet'),
+        el('p', { class: 'adp-minor' }, 'History counts finished primary runs on this class’s Codex route.'));
     }
+    const suggested = view.mode !== 'off' && history.suggested;
+    const arms = [history.candidate, history.saved].filter(Boolean)
+      .sort((a, b) => (a.level === 'high' ? 0 : 1) - (b.level === 'high' ? 0 : 1));
+    const groups = history.gates?.coverage.groups ?? [];
+    const saving = history.gates?.timing.saving;
     return el('section', { class: 'card adp adp-card', 'aria-labelledby': 'adaptive-history' },
-      el('div', { class: 'between' }, el('h2', { id: 'adaptive-history' }, 'History'), chip('Insufficient evidence', 'warn')),
-      table(['Level', 'First pass', 'Evaluated / eligible', 'Unknown', '95% interval'], rows.map(row => [name(row.level),
-        `${row.firstPass}/${row.evaluated}`, `${row.evaluated}/${row.eligible} · ${row.eligible ? Math.round(100 * row.evaluated / row.eligible) : 0}%`,
-        row.unknown, interval(row.interval)]), 'Local history only'),
-      el('p', { class: 'adp-warn' }, 'History isn’t randomized, so it can’t support a change. Run an experiment to compare levels.'));
+      el('div', { class: 'between' }, el('h2', { id: 'adaptive-history' }, 'History'),
+        suggested ? chip(`Suggests ${name(suggested)}`, 'acc') : chip('Insufficient evidence', 'warn')),
+      table(['Level', 'First pass', 'Evaluated / eligible', 'Unknown', '95% interval', 'Time / accepted'], arms.map(arm => [name(arm.level),
+        `${arm.firstPass}/${arm.evaluated}`, `${arm.evaluated}/${arm.eligible} · ${arm.eligible ? Math.round(100 * arm.evaluated / arm.eligible) : 0}%`,
+        arm.unknown, interval(arm.interval), seconds(arm.secondsPerAcceptance)]), 'Local history only'),
+      history.gates && el('div', { class: 'between adp-strip adp-mini' },
+        el('span', {}, 'Quality gap ', el('b', {}, `${pts(history.gates.quality.gap)} pts`), ' · Limit −5'),
+        el('span', {}, 'Time ', el('b', {}, saving === null || saving === undefined ? 'Unknown'
+          : `${Math.abs(share(saving))}% ${saving >= 0 ? 'less' : 'more'}`), ` for ${name(view.candidate)}`)),
+      el('p', { class: suggested ? 'adp-mini' : 'adp-warn' }, suggested
+        ? `${name(suggested)} matched first-pass quality in similar past runs and used ${Math.round(saving * 100)}% less time.`
+        : historyReason(view)),
+      el('p', { class: 'adp-minor' }, 'History isn’t randomized, so it can only suggest. Only a trial can apply a level.'),
+      el('details', {}, el('summary', {}, 'How history is compared'),
+        el('div', { class: 'adp-stack adp-mini' },
+          el('p', {}, `Finished primary runs of this class on Codex ${view.model}, at the level Codex confirmed, in the last 30 days.`),
+          el('p', {}, 'Trial runs, fallbacks, linked fixes and other models are left out. Reruns of one task count once.'),
+          el('p', {}, 'A suggestion uses the trial checks: 100 runs per level, feedback coverage, first pass overall and in every group, the 95% quality gap and 15% less time per acceptance.'),
+          groups.map(group => el('p', {}, `Matched group · ${groupLabel(group.group)} · ` +
+            `${name(view.candidate)} ${group.candidate[0]}/${group.candidate[1]} · ${name(view.saved)} ${group.saved[0]}/${group.saved[1]}`)))));
   }
 
   function results() {

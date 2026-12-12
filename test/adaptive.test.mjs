@@ -16,7 +16,7 @@ import { readRuns } from '../dist/state.js';
 import { uiAccess } from '../dist/ui/access.js';
 import { createUiServer } from '../dist/ui/server.js';
 import {
-  adaptiveConfig, buildTrial, group, makeCodexHomes, requestedEfforts, seedTrial, seededRun, trialId, writeState,
+  adaptiveConfig, buildHistory, buildTrial, group, makeCodexHomes, requestedEfforts, seedTrial, seededRun, trialId, writeState,
 } from './adaptive-fixtures.mjs';
 import { uiHeaders } from './ui-access.mjs';
 
@@ -403,6 +403,97 @@ test('a stale Apply is refused once the results change, and Dismiss is scoped to
   await assert.rejects(adaptiveAction('coding', current.revision, current.configRevision,
     { action: 'apply', evidence: view.result.evidence }), /Results changed, so High wasn't applied\. XHigh still runs next\./);
   assert.equal(current.dismissed, false, 'new evidence clears an older dismissal');
+});
+
+// ---------- History suggestions ----------
+
+/** Seeds history straight into private state, then opts `coding` into Recommend through the settings action. */
+async function recommendWith(f, options, extraRuns = []) {
+  const { runs, evidence } = buildHistory(options);
+  writeState(f.stateHome, [...runs, ...extraRuns], { version: 1, classes: {}, evidence });
+  const off = f.view();
+  assert.equal(off.history.suggested, null, 'Off shows no suggestion');
+  assert.equal(off.suggested, null);
+  return f.act({ action: 'mode', mode: 'recommend' });
+}
+
+test('strong same-model history suggests High in Recommend while XHigh still runs', async t => {
+  const f = isolate(t);
+  const config = f.configText();
+  const view = await recommendWith(f);
+  assert.equal(view.mode, 'recommend');
+  assert.equal(view.suggested, 'high');
+  assert.equal(view.suggestedSource, 'history');
+  assert.equal(view.history.suggested, 'high');
+  assert.equal(view.history.gates.qualifies, true);
+  assert.equal(percent(view.history.gates.timing.saving), 20);
+  assert.deepEqual(view.history.rows.map(row => [row.level, row.eligible, row.evaluated, row.firstPass]),
+    [['high', 100, 100, 100], ['xhigh', 100, 100, 100]]);
+  assert.equal(view.next, 'xhigh');
+  assert.equal(view.result, undefined);
+
+  // Advisory only: the next job runs the saved level, and neither Apply nor Automatic accepts history.
+  await f.job();
+  assert.equal(lastRun().attempts[0].adaptive, undefined);
+  assert.deepEqual(f.efforts(), ['xhigh']);
+  await assert.rejects(f.act({ action: 'apply', evidence: '0'.repeat(16) }), AdaptiveConflict);
+  await assert.rejects(f.act({ action: 'mode', mode: 'automatic', evidence: '0'.repeat(16), confirm: true }), AdaptiveConflict);
+  assert.equal(f.configText(), config);
+  assert.equal(readAdaptive().classes.coding.applied, undefined);
+
+  const stopped = await f.act({ action: 'stop' });
+  assert.equal(stopped.suggested, null);
+  assert.equal(stopped.history.suggested, null, 'Off hides the suggestion again');
+});
+
+test('sparse, biased and lower-quality history gives Insufficient evidence', async t => {
+  const cases = [
+    ['sparse', { count: { high: 99, xhigh: 100 } }],
+    // Feedback mostly on XHigh: High has 85% coverage.
+    ['coverage', { verdict: (level, index) => level === 'high' && index >= 85 ? null : 'worked' }],
+    // High only ever ran the small prompts and XHigh only the large ones.
+    ['groups', { patch: level => level === 'xhigh' ? { extra: { size: 'large' } } : {} }],
+    ['first_pass', { verdict: (level, index) => level === 'high' && index < 5 ? 'fixes' : 'worked' }],
+    // 10 unscored runs per level: fine as observed, not when every unknown is a High miss and an XHigh pass.
+    ['worst_case', { verdict: (_, index) => index >= 90 ? null : 'worked' }],
+    ['timing', { seconds: { high: 90, xhigh: 100 } }],
+  ];
+  for (const [failure, options] of cases) {
+    await t.test(failure, async t => {
+      const f = isolate(t);
+      const view = await recommendWith(f, options);
+      assert.equal(view.history.gates.failure, failure);
+      assert.equal(view.history.suggested, null);
+      assert.equal(view.suggested, null);
+      assert.equal(view.next, 'xhigh');
+    });
+  }
+});
+
+test('history leaves out trial runs, other models, fallbacks and fixes, and counts reruns once', async t => {
+  const f = isolate(t);
+  // A trial-only profile has no observational history.
+  const trial = seedTrial(f.stateHome, { mode: 'recommend', closed: true });
+  assert.deepEqual(f.view().history.rows.map(row => row.eligible), [0, 0]);
+  const { runs, evidence } = buildHistory({
+    count: { high: 3, xhigh: 2 },
+    patch: (level, index) => level === 'high' && index === 0 ? { attempt: { model: 'gpt-other', modelRan: 'gpt-other' } }
+      : level === 'high' && index === 1 ? { taskId: 'task-a' }
+      : level === 'high' && index === 2 ? { taskId: 'task-a' } : {},
+  });
+  // XHigh run 0 fell back, so it counts as a fallback rather than a quality result.
+  const fallback = runs.find(run => run.run === 'r_hist-xhigh-0');
+  fallback.attempts.push({ ...fallback.attempts[0], account: 'backup' });
+  const fix = { run: 'r_hist-xhigh-1', source: 'user', id: 'fix', revision: 1, verdict: null, rootRun: 'r_hist-high-1',
+    accepted: true, at: new Date().toISOString() };
+  writeState(f.stateHome, [...trial.runs, ...runs],
+    { ...trial.file, evidence: { ...trial.file.evidence, ...evidence, [`${fix.run}|user|fix`]: fix } });
+  const view = f.view();
+  const [high, xhigh] = view.history.rows;
+  assert.deepEqual([high.level, high.eligible], ['high', 1], 'other model out, rerun of task-a counted once');
+  assert.deepEqual([xhigh.level, xhigh.eligible], ['xhigh', 0], 'the fallback and the linked fix are out');
+  assert.equal(view.history.saved.excluded.fallback, 1);
+  assert.equal(view.history.candidate.retries, 1);
 });
 
 test('Experiment and Recommend are separate opt-ins that start only from Off', async t => {

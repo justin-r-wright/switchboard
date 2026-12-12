@@ -198,13 +198,14 @@ export function rerunIndex(runs: Iterable<RunLog>) {
 }
 
 export function jobResult(root: string, level: Level, runs: Map<string, RunLog>, reruns: Map<string, RunLog[]>,
-  evidence: ReturnType<typeof activeEvidence>, place: Pick<JobResult, 'group' | 'pair' | 'slot'>): JobResult {
+  evidence: ReturnType<typeof activeEvidence>, place: Pick<JobResult, 'group' | 'pair' | 'slot'>,
+  classify: (run: RunLog | undefined, level: Level) => Category = category): JobResult {
   const first = runs.get(root);
   const chain = [first, ...(reruns.get(root) ?? [])].filter((run): run is RunLog => Boolean(run))
     .sort((a, b) => Date.parse(a.started) - Date.parse(b.started));
   const last = chain.at(-1);
   const agents = new Set(chain.map(run => run.origin?.agentId ?? ''));
-  const jobCategory = agents.size > 1 ? 'ambiguous' as const : category(last, level);
+  const jobCategory = agents.size > 1 ? 'ambiguous' as const : classify(last, level);
   const records = chain.flatMap(run => evidence.verdicts.get(run.run) ?? []);
   const { verdict, sources } = combine(records);
   const fixRecords = chain.flatMap(run => evidence.fixes.get(run.run) ?? []);
@@ -265,7 +266,8 @@ export function arm(level: Level, jobs: JobResult[]): Arm {
 
 const rate = (arm: Pick<Arm, 'firstPass' | 'evaluated'>) => arm.evaluated ? arm.firstPass / arm.evaluated : undefined;
 
-export function gates(candidate: Arm, saved: Arm, jobs: JobResult[]): Gates {
+/** `sample` is what counts toward the 100 per level: assignments in a trial, eligible runs in history. */
+export function gates(candidate: Arm, saved: Arm, jobs: JobResult[], sample: (arm: Arm) => number = arm => arm.assigned): Gates {
   const coverage: [number | null, number | null] = [
     candidate.eligible ? candidate.evaluated / candidate.eligible : null,
     saved.eligible ? saved.evaluated / saved.eligible : null,
@@ -283,7 +285,7 @@ export function gates(candidate: Arm, saved: Arm, jobs: JobResult[]): Gates {
     return { group, candidate: mine, saved: theirs,
       ok: mine[1] > 0 && theirs[1] > 0 && mine[0] / mine[1] >= theirs[0] / theirs[1] };
   });
-  const sparse = candidate.assigned < trialPairs || saved.assigned < trialPairs;
+  const sparse = sample(candidate) < trialPairs || sample(saved) < trialPairs;
   const covered = !sparse && coverage.every(value => value !== null && value >= minimumCoverage) &&
     coverageGap !== null && coverageGap <= maximumCoverageGap;
   const groupsOk = groups.length > 0 && groups.every(group => group.ok);
@@ -361,26 +363,80 @@ export function recentDrop(adopted: JobResult[], saved: Arm): boolean {
 export type HistoryRow = { level: Level; eligible: number; evaluated: number; unknown: number; firstPass: number;
   interval?: [number, number] };
 
-/** Observational history for Recommend: completed primary runs of the class, grouped by the level that ran. */
-export function historyRows(className: string, runs: Iterable<RunLog>, records: Iterable<Evidence>, since: number): HistoryRow[] {
+export const sizeBand = (bytes: number): 'small' | 'large' => bytes < 4096 ? 'small' : 'large';
+
+export type HistoryResult = {
+  rows: HistoryRow[];
+  candidate: Arm;
+  saved: Arm;
+  gates: Gates;
+  /** Advisory only. History is never randomized, so it can't be applied or adopted. */
+  suggested: Level | null;
+};
+
+/** History counts a run only when it ran the class's exact model at a confirmed level, with no fallback. */
+function historyCategory(model: string) {
+  return (run: RunLog | undefined, level: Level): Category => {
+    if (!run) return 'pending';
+    if (run.cancelled) return 'cancelled';
+    if (run.outcome === 'review') return 'review';
+    const [first] = run.attempts as (RouteLog | undefined)[];
+    if (!first) return 'error';
+    if (first.quotaSkipped || first.outcome === 'cap') return 'quota';
+    if (run.attempts.length > 1) return 'fallback';
+    if (first.outcome !== 'ok' || run.outcome !== 'ok') return 'error';
+    if (first.effortRan !== level || first.effortConfirmed !== true || first.modelConfirmed !== true ||
+        first.modelRan !== model) return 'mismatch';
+    return 'eligible';
+  };
+}
+
+/**
+ * Observational history for one class: primary runs on its Codex route with the same exact model, grouped by the
+ * level that ran. Trial runs and linked fixes are left out, reruns of one task count once, and the same checks as a
+ * trial decide whether the other level is suggested. A suggestion never changes what runs.
+ */
+export function evaluateHistory({ className, model, saved, candidate, runs, records, since }: {
+  className: string; model: string; saved: Level; candidate: Level; runs: Iterable<RunLog>; records: Iterable<Evidence>;
+  since: number;
+}): HistoryResult {
+  const all = new Map([...runs].map(run => [run.run, run]));
   const evidence = activeEvidence(records);
-  const list = [...runs];
-  return levels.map(level => {
-    let eligible = 0;
-    let firstPass = 0;
-    let evaluated = 0;
-    for (const run of list) {
-      const [first] = run.attempts;
-      if (run.class !== className || Date.parse(run.started) < since || run.outcome !== 'ok' || run.attempts.length !== 1 ||
-          first?.provider !== 'codex' || first.outcome !== 'ok' || first.effortRan !== level || first.adaptive?.root) continue;
-      eligible++;
-      const { verdict } = combine(evidence.verdicts.get(run.run) ?? []);
-      if (verdict === null || verdict === 'conflict') continue;
-      evaluated++;
-      if (verdict === 'worked') firstPass++;
-    }
-    return { level, eligible, evaluated, unknown: eligible - evaluated, firstPass, interval: wilson(firstPass, evaluated) };
-  });
+  const fixRuns = new Set([...evidence.fixes.values()].flat().map(record => record.run));
+  const chains = new Map<string, RunLog[]>();
+  for (const run of all.values()) {
+    const [first] = run.attempts as (RouteLog | undefined)[];
+    if (run.class !== className || Date.parse(run.started) < since || run.trial || !first || first.adaptive?.kind === 'trial' ||
+        first.provider !== 'codex' || first.model !== model || fixRuns.has(run.run)) continue;
+    // Reruns of one task count once, under the task's first run.
+    const key = run.origin?.taskId ? `${run.platform}:${run.origin.taskId}` : run.run;
+    (chains.get(key) ?? chains.set(key, []).get(key)!).push(run);
+  }
+  const classify = historyCategory(model);
+  const jobs: JobResult[] = [];
+  for (const chain of chains.values()) {
+    chain.sort((a, b) => Date.parse(a.started) - Date.parse(b.started));
+    const [root, ...later] = chain;
+    const ran = (run: RunLog) => run.attempts[0]?.effortRan ?? run.attempts[0]?.effort;
+    const level = ran(root);
+    // Runs at other levels aren't part of this comparison.
+    if (!isLevel(level)) continue;
+    const mixed = later.some(run => ran(run) !== level);
+    const group = [root.platform, root.origin?.agentId ?? '', root.size ?? 'unknown'].join('|');
+    const job = jobResult(root.run, level, all, new Map([[root.run, later]]), evidence, { group, pair: 0, slot: 0 }, classify);
+    jobs.push(mixed ? { ...job, category: 'ambiguous' } : job);
+  }
+  const candidateArm = arm(candidate, jobs);
+  const savedArm = arm(saved, jobs);
+  const result = gates(candidateArm, savedArm, jobs, value => value.eligible);
+  const row = (value: Arm): HistoryRow => ({ level: value.level, eligible: value.eligible, evaluated: value.evaluated,
+    unknown: value.unknown, firstPass: value.firstPass, interval: value.interval });
+  const byLevel = { [candidate]: candidateArm, [saved]: savedArm } as Record<Level, Arm>;
+  return {
+    rows: levels.map(level => row(byLevel[level])),
+    candidate: candidateArm, saved: savedArm, gates: result,
+    suggested: result.qualifies ? candidate : null,
+  };
 }
 
 export const percent = points;

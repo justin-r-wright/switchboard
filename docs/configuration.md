@@ -142,13 +142,15 @@ Antigravity is opt-in. If Antigravity reports a Terms of Service suspension, Swi
 Adaptive Thinking compares two thinking levels on one class and tells you whether the lower level does the same work in less time. Every class starts **Off**, including after an upgrade. You turn it on for each class separately, on the primary route card in **Classes**. Experiment and Automatic each need their own opt-in.
 
 - **Off** runs the saved level. Nothing changes.
-- **Recommend** shows how past runs did at each level. It never changes what runs. Past runs aren't randomized, so only an experiment can pick a winner.
+- **Recommend** suggests a level from past runs. It never changes what runs.
 - **Experiment** runs a trial. Eligible jobs run in pairs: one at the saved level and one at the other level, in random order. Each job runs once.
 - **Automatic** runs the trial's winner and goes back to the saved level if quality drops. It needs a finished trial with a winner.
 
 Trials need a direct Codex primary route whose model supports both High and XHigh. The exact model, route order, per-run overrides and fallbacks stay as saved. Jobs that pass `--effort`, resume a session, or run without tools keep their own level and stay out of the trial. A trial stops at 100 pairs or 30 days, whichever comes first. A trial that ends before 100 pairs has no winner.
 
 Mark each finished run in **Runs**: **Worked**, **Needed fixes** (link and accept the later fix run), or **Failed**. **Analytics → Adaptive Thinking** shows the result. A level wins only when the trial reaches 100 pairs, feedback covers at least 90% of each level, coverage differs by 5 points or less, its first-pass rate is no lower overall or in any group of jobs with the same platform, agent (when known) and input size, the worst-case 95% gap is −5 points or better, and time per accepted job falls by at least 15%. Otherwise there's no winner.
+
+In Recommend, the suggestion comes from this class's past runs in the last 30 days: finished primary runs on its Codex route with the same exact model, at the level Codex confirmed it ran. Trial runs, fallbacks, linked fixes and other models don't count, and reruns of one task count once. A level is suggested only when past runs pass the same checks as a trial winner, with 100 runs per level in place of 100 pairs. Otherwise **Suggested** shows **Insufficient evidence** and says which check failed. Past runs aren't randomized, so a suggestion is advice only: it can't be applied or used by Automatic. To act on it, run an experiment.
 
 An experiment pauses on a usage cap, on unknown or low remaining capacity (20% or less), when Codex doesn't confirm the assigned model and level, when the model stops supporting both levels, or when the trial level falls 10 points behind after 10 evaluated jobs each. A paused class runs the saved level until you resume.
 

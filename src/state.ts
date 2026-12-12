@@ -60,6 +60,8 @@ export type RunLog = {
   attempts: RouteLog[];
   tools?: RunTools;
   cancelled?: true;
+  /** Prompt size band, under or over 4 KiB. A rough difficulty guide for matching comparable runs. */
+  size?: 'small' | 'large';
   /** Adaptive Thinking trial this run belongs to. */
   trial?: string;
   /** The single clean repository's new HEAD, recorded only for Adaptive Thinking runs. */

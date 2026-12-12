@@ -6,6 +6,7 @@ import { absoluteAccount, autoOrder, configPath, expandRoutes, loadConfig, membe
 import { adapters, capScope } from './adapters/index.js';
 import { defaultBins, missingExecutableReason } from './adapters/process.js';
 import { optIn, resumeId } from './adapters/shared.js';
+import { sizeBand } from './adaptive.js';
 import { adaptiveCandidate, adaptiveDispatch, adaptiveFinished, adaptivePrimaryCapped, changeSha, unchangedRun } from './adaptive-state.js';
 import { detectCapabilities, effectiveCapabilities, type CapabilityDetection } from './capabilities.js';
 import { defaultToolCwd, mergeRunTools, resolveClassTools } from './class-tools.js';
@@ -140,6 +141,7 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
   const log: RunLog = {
     run, class: className, platform: job.platform, started: new Date().toISOString(), ended: '',
     outcome: 'failed', origin: job.origin, build: gatewayBuild, outdatedBy: outdatedGatewayBuild(), attempts: [],
+    size: sizeBand(Buffer.byteLength(job.prompt)),
   };
   const checkpoint = startCheckpoint(log, job.cwd);
   const sessions = trackSessions();

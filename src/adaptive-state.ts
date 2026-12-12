@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import {
-  evaluateTrial, evidenceSources, historyRows, isLevel, jobResult, activeEvidence, recentDrop, rerunIndex, trialDays, trialPairs,
-  verdicts, type Evidence, type FailureCode, type Level, type Trial, type TrialResult,
+  evaluateHistory, evaluateTrial, evidenceSources, isLevel, sizeBand, jobResult, activeEvidence, recentDrop, rerunIndex, trialDays, trialPairs,
+  verdicts, type Evidence, type FailureCode, type HistoryResult, type Level, type Trial, type TrialResult,
 } from './adaptive.js';
 import { loadConfig, settingsSnapshot } from './config.js';
 import type { Repo } from './handoff.js';
@@ -177,9 +177,8 @@ function reconcileAutomatic(state: ClassState, file: AdaptiveFile, runs: Map<str
 
 // ---------- Dispatch ----------
 
-const sizeBand = (prompt: string) => Buffer.byteLength(prompt) < 4096 ? 'small' : 'large';
 export const groupKey = (job: Pick<Job, 'platform' | 'origin' | 'prompt'>) =>
-  [job.platform, job.origin?.agentId ?? '', sizeBand(job.prompt)].join('|');
+  [job.platform, job.origin?.agentId ?? '', sizeBand(Buffer.byteLength(job.prompt))].join('|');
 const taskKey = (job: Pick<Job, 'platform' | 'origin'>) => job.origin?.taskId ? `${job.platform}:${job.origin.taskId}` : null;
 
 export function adaptiveCandidate(job: Job): boolean {
@@ -339,7 +338,10 @@ export type View = {
   model?: string;
   /** What the next eligible job runs. `random` while a trial assigns levels. */
   next: Level | 'random' | null;
+  /** A qualifying closed trial's level, or in Recommend, the level comparable history suggests. Never changes what runs. */
   suggested: Level | null;
+  /** Where `suggested` comes from. Only a trial suggestion can be applied or adopted. */
+  suggestedSource: 'trial' | 'history' | null;
   applied?: ClassState['applied'] & { qualifies: boolean };
   paused?: ClassState['paused'];
   disabled?: ClassState['disabled'];
@@ -347,7 +349,8 @@ export type View = {
   undone: boolean;
   trial?: Omit<Trial, 'pairs'> & { pairs: { total: number; complete: number; incomplete: number; jobs: number } };
   result?: Omit<TrialResult, 'jobs'> & { jobs: TrialResult['jobs'] };
-  history: { since: string; rows: ReturnType<typeof historyRows> };
+  history: { since: string; rows: HistoryResult['rows']; suggested: Level | null } &
+    Partial<Pick<HistoryResult, 'candidate' | 'saved' | 'gates'>>;
   error?: string;
 };
 
@@ -361,8 +364,8 @@ export function adaptiveView(className: string, { now = Date.now() } = {}): View
     file = readAdaptive();
   } catch {
     return {
-      class: className, revision: 0, configRevision, mode: 'off', eligibility, next: null, suggested: null, dismissed: false,
-      undone: false, history: { since: new Date(since).toISOString(), rows: [] }, error: 'state',
+      class: className, revision: 0, configRevision, mode: 'off', eligibility, next: null, suggested: null, suggestedSource: null,
+      dismissed: false, undone: false, history: { since: new Date(since).toISOString(), rows: [], suggested: null }, error: 'state',
     };
   }
   const state: ClassState = structuredClone(file.classes[className] ?? { mode: 'off', revision: 0 });
@@ -374,8 +377,13 @@ export function adaptiveView(className: string, { now = Date.now() } = {}): View
   const result = trialResult(state, file, runs);
   const saved = eligibility.ok ? eligibility.saved : state.trial?.saved;
   const qualifies = Boolean(result?.gates.qualifies && state.trial?.closed);
-  const suggested = qualifies && result && state.mode !== 'off' && state.mode !== 'recommend' &&
+  const fromTrial = qualifies && result && state.mode !== 'off' && state.mode !== 'recommend' &&
     state.dismissed !== result.evidence ? state.trial!.candidate : null;
+  const history = eligibility.ok ? evaluateHistory({ className, model: eligibility.route.model, saved: eligibility.saved,
+    candidate: eligibility.candidate, runs: runs.values(), records: Object.values(file.evidence), since }) : undefined;
+  // History is advisory: it shows only once a class opts in, and only Recommend puts it in the class summary.
+  const fromHistory = state.mode !== 'off' ? history?.suggested ?? null : null;
+  const suggested = state.mode === 'recommend' ? fromHistory : fromTrial;
   const next: View['next'] = !eligibility.ok || state.mode === 'off' ? (eligibility.ok ? eligibility.saved : null)
     : state.applied && !state.paused ? state.applied.level
     : state.mode === 'experiment' && state.trial && !state.trial.closed && !state.paused ? 'random'
@@ -384,7 +392,7 @@ export function adaptiveView(className: string, { now = Date.now() } = {}): View
     class: className, revision, configRevision, mode: state.mode, eligibility,
     saved, candidate: eligibility.ok ? eligibility.candidate : state.trial?.candidate,
     model: eligibility.ok ? eligibility.route.model : state.trial?.model,
-    next, suggested,
+    next, suggested, suggestedSource: suggested ? state.mode === 'recommend' ? 'history' : 'trial' : null,
     applied: state.applied && { ...state.applied, runs: undefined, qualifies },
     paused: state.paused, disabled: state.disabled,
     dismissed: Boolean(result && state.dismissed === result.evidence),
@@ -396,7 +404,8 @@ export function adaptiveView(className: string, { now = Date.now() } = {}): View
       jobs: state.trial.pairs.reduce((sum, pair) => sum + pair.runs.filter(Boolean).length, 0),
     } },
     result,
-    history: { since: new Date(since).toISOString(), rows: cls ? historyRows(className, runs.values(), Object.values(file.evidence), since) : [] },
+    history: { since: new Date(since).toISOString(), rows: history?.rows ?? [], suggested: fromHistory,
+      candidate: history?.candidate, saved: history?.saved, gates: history?.gates },
   };
 }
 

@@ -97,3 +97,27 @@ export function writeState(stateHome, runs, file) {
   writeFileSync(join(dir, 'runs.jsonl'), runs.map(run => JSON.stringify(run) + '\n').join(''), { mode: 0o600 });
   if (file) writeFileSync(join(dir, 'adaptive.json'), JSON.stringify(file), { mode: 0o600 });
 }
+
+/**
+ * Observational history for `coding`: `count[level]` finished primary runs per level, outside any trial.
+ * `verdict(level, index)` returns a verdict or null; `patch(level, index)` adjusts one run.
+ */
+export function buildHistory({
+  count = { high: 100, xhigh: 100 }, seconds = { high: 80, xhigh: 100 }, verdict = () => 'worked', patch = () => ({}),
+  start = Date.now() - 3 * dayMs, prefix = 'r_hist',
+} = {}) {
+  const runs = [];
+  const evidence = {};
+  for (const level of ['high', 'xhigh']) {
+    for (let index = 0; index < count[level]; index++) {
+      const run = `${prefix}-${level}-${index}`;
+      const started = new Date(start + (index * 2 + (level === 'high' ? 0 : 1)) * 60_000).toISOString();
+      const { attempt = {}, extra = {}, ...rest } = patch(level, index);
+      runs.push(seededRun({ run, level, started, seconds: seconds[level], ...rest,
+        attempt: { adaptive: undefined, ...attempt }, extra: { size: 'small', ...extra } }));
+      const value = verdict(level, index);
+      if (value) evidence[`${run}|user|first-pass`] = firstPass(run, value);
+    }
+  }
+  return { runs, evidence };
+}
