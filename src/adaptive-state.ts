@@ -605,6 +605,11 @@ export async function recordEvidence(input: EvidenceInput, now = Date.now()): Pr
     if (input.id === 'fix' && input.rootRun && previous?.rootRun && previous.rootRun !== input.rootRun) {
       throw new AdaptiveConflict(`${input.run} is already the fix for ${previous.rootRun}. Unlink it there first.`);
     }
+    // A job has one linked fix. Another window may have linked a different one since this form was drawn.
+    if (input.id === 'fix' && input.rootRun && Object.values(file.evidence).some(entry =>
+      entry.id === 'fix' && entry.rootRun === input.rootRun && entry.run !== input.run)) {
+      throw new AdaptiveConflict('This run already has a linked fix. Review it before linking another.');
+    }
     if (!previous && Object.keys(file.evidence).length >= maxEvidence) throw new AdaptiveInvalid('Too much feedback is stored');
     file.evidence[key] = entry;
     for (const state of Object.values(file.classes)) {

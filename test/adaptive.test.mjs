@@ -569,6 +569,9 @@ test('checks must match the recorded change and fixes cannot chain', async t => 
 
   const link = (run, rootRun) => ({ run, source: 'user', id: 'fix', revision: 1, verdict: null, rootRun, accepted: true });
   assert.deepEqual(await recordEvidence(link('r_fix-a', root)), { changed: true });
+  await assert.rejects(recordEvidence(link('r_fix-b', root)), err => err instanceof AdaptiveConflict &&
+    err.message === 'This run already has a linked fix. Review it before linking another.',
+  'a job keeps one linked fix, even from a form drawn before the first was linked');
   await assert.rejects(recordEvidence(link('r_fix-b', 'r_fix-a')), /another fix/);
   await assert.rejects(recordEvidence(link(built.runs[1].run, root)), /trial job/);
   await assert.rejects(recordEvidence(link('r_fix-early', root)), /later run/);

@@ -12460,7 +12460,8 @@ const adaptive = (() => {
       el('div', {}, el('dt', {}, 'Saved'), el('dd', {}, name(view.saved))),
       el('div', {}, el('dt', {}, 'Runs next'),
         el('dd', { class: `adp-next${next.length > 6 ? ' adp-long' : ''}` }, next),
-        el('dd', { class: 'adp-eligible' }, 'Eligible jobs only')),
+        // Off an eligible primary, the saved level runs every job, so the scope note would mislead.
+        view.eligibility.ok && el('dd', { class: 'adp-eligible' }, 'Eligible jobs only')),
       el('div', {}, el('dt', {}, 'Suggested'), el('dd', { class: suggested.length > 6 ? 'adp-long' : '' }, suggested)));
   }
 
@@ -12989,7 +12990,8 @@ const adaptive = (() => {
     const history = view.history;
     if (!view.eligibility.ok) {
       return el('section', { class: 'card adp adp-card' }, el('h2', {}, 'No comparison'),
-        el('p', { class: 'adp-minor' }, 'History compares High and XHigh on a direct Codex primary. This class’s primary isn’t one, so there’s nothing to compare. Your saved level still runs.'));
+        el('p', { class: 'adp-minor' }, 'History needs a direct Codex primary with High or XHigh saved. ' +
+          (view.saved && view.saved !== 'default' ? `${name(view.saved)} still runs next.` : 'Your saved level still runs next.')));
     }
     if (!history.rows.some(row => row.eligible)) {
       return el('section', { class: 'card adp adp-card' }, el('h2', {}, 'No eligible runs yet'),
@@ -13217,8 +13219,8 @@ const adaptive = (() => {
         mine?.verdict && `Your feedback says ${verdictNames[mine.verdict]}.`].filter(Boolean);
       const choose = value => save({ run: run.run, source: 'user', id: 'first-pass', revision: (mine?.revision ?? 0) + 1, verdict: value },
         'Feedback saved.', value ? `${id}-verdict-${value}` : `${id}-verdict-worked`);
-      const fix = (data.fixes ?? [])[0];
-      const accepted = verdict === 'worked' ? 'First pass' : known && fix?.accepted ? 'After a fix' : 'Unknown';
+      const fixes = data.fixes ?? [];
+      const accepted = verdict === 'worked' ? 'First pass' : known && fixes.some(fix => fix.accepted) ? 'After a fix' : 'Unknown';
       const attempt = run.attempts[0];
       const shared = runNotices.get(run.class);
       const notice = data.notice ?? (shared?.run === run.run ? shared : undefined);
@@ -13246,7 +13248,7 @@ const adaptive = (() => {
         el('div', { class: 'between' }, el('h4', {}, 'Eventually accepted'), chip(accepted, accepted === 'Unknown' ? '' : 'ok')),
         // A linked fix stays visible after Worked, Clear or a conflict, so it can be inspected and unlinked.
         // Under Worked it counts toward time. While First pass is Unknown it's excluded with its job.
-        (fix || (known && verdict !== 'worked')) && fixBlock(id, fix, known && verdict !== 'worked', !known),
+        (fixes.length || (known && verdict !== 'worked')) && fixBlock(id, fixes, known && verdict !== 'worked', !known),
         el('div', { class: 'between adp-foot' },
           el('span', { class: 'adp-minor' }, `Local evidence · ${run.trial ? 'Randomized trial' : 'Run detail'}`),
           run.trial && link('View results →', () => openResults(run.class, false), { id: `${id}-results` })),
@@ -13301,22 +13303,31 @@ const adaptive = (() => {
           button('Cancel', () => { editing = undefined; draw(`${id}-check-summary`); }, { id: `${id}-check-cancel` }))));
     }
 
-    function fixBlock(id, fix, needed, unknown) {
-      if (fix) {
+    // A job links one fix. Feedback saved before that rule could hold more, so each stays visible and can be unlinked.
+    function fixBlock(id, fixes, needed, unknown) {
+      if (fixes.length) return fixes.map((fix, index) => linkedFix(index ? `${id}-fix-${index + 1}` : `${id}-fix`, fix, fixes.length > 1));
+      return linkForm(id);
+
+      function linkedFix(key, fix, several) {
         const fixRun = runs.find(item => item.run === fix.run);
         return el('div', { class: 'adp-box adp-stack' },
           el('div', { class: 'between' },
             el('span', { class: 'row wrap' }, el('code', {}, fix.run), ' · Linked fix',
               fixRun && el('b', {}, `+${Math.round((Date.parse(fixRun.ended) - Date.parse(fixRun.started)) / 1000)} s`)),
             button('Unlink', () => void save({ run: fix.run, source: 'user', id: 'fix', revision: fix.revision + 1, verdict: null },
-              'Feedback saved.', `${id}-fix-link`), { class: 'btn ghost', id: `${id}-fix-unlink`, disabled: busy })),
-          needed && el('label', { class: 'adp-check' }, el('input', { type: 'checkbox', id: `${id}-fix-accepted`, checked: Boolean(fix.accepted),
-            disabled: busy, onchange: event => void save({ run: fix.run, source: 'user', id: 'fix', revision: fix.revision + 1, verdict: null,
-              rootRun: run.run, accepted: event.target.checked }, 'Feedback saved.', `${id}-fix-accepted`) }), 'I checked and accepted the fix'),
+              'Feedback saved.', `${id}-fix-link`), { class: 'btn ghost', id: `${key}-unlink`, disabled: busy,
+              'aria-label': several ? `Unlink ${fix.run}` : undefined })),
+          needed && el('label', { class: 'adp-check' }, el('input', { type: 'checkbox', id: `${key}-accepted`, checked: Boolean(fix.accepted),
+            disabled: busy, 'aria-label': several ? `I checked and accepted ${fix.run}` : undefined,
+            onchange: event => void save({ run: fix.run, source: 'user', id: 'fix', revision: fix.revision + 1, verdict: null,
+              rootRun: run.run, accepted: event.target.checked }, 'Feedback saved.', `${key}-accepted`) }), 'I checked and accepted the fix'),
           el('p', { class: 'adp-minor' }, needed ? 'The fix adds to Accepted. First pass stays the same.'
             : unknown ? 'This fix stays linked. Its time is excluded while First pass is Unknown.'
               : 'This fix still counts toward time per acceptance. Unlink it if the job didn’t need it.'));
       }
+    }
+
+    function linkForm(id) {
       const options = runs.filter(item => item.run !== run.run && item.class === run.class &&
         Date.parse(item.started) >= Date.parse(run.started) && !item.trial);
       if (!options.length) return el('p', { class: 'adp-minor' }, 'No later run of this class to link as a fix.');
@@ -13338,6 +13349,14 @@ const adaptive = (() => {
         revisionNow = current.fix?.revision ?? 0;
         // A fix belongs to one job. Say which, and leave that job's link and acceptance alone.
         const owner = current.fix?.rootRun;
+        // Another window linked this fix here after this form was drawn. Show that link as saved, acceptance included.
+        if (owner === run.run) {
+          const text = `${fixRun} is already linked to this run.`;
+          feedbackChanged();
+          announce(text);
+          await fetchData(`${id}-fix-accepted`, { text });
+          return;
+        }
         if (owner && owner !== run.run) {
           const text = `${fixRun} is already the fix for ${owner}. Unlink it there first.`;
           fixChoices.set(run.run, fixRun);
