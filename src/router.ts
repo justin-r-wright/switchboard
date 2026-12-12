@@ -6,6 +6,8 @@ import { absoluteAccount, autoOrder, configPath, expandRoutes, loadConfig, membe
 import { adapters, capScope } from './adapters/index.js';
 import { defaultBins, missingExecutableReason } from './adapters/process.js';
 import { optIn, resumeId } from './adapters/shared.js';
+import { sizeBand } from './adaptive.js';
+import { adaptiveCandidate, adaptiveDispatch, adaptiveFinished, adaptivePrimaryCapped, changeSha, unchangedRun } from './adaptive-state.js';
 import { detectCapabilities, effectiveCapabilities, type CapabilityDetection } from './capabilities.js';
 import { defaultToolCwd, mergeRunTools, resolveClassTools } from './class-tools.js';
 import { platformInstructions, prependContextPointer } from './context.js';
@@ -139,6 +141,7 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
   const log: RunLog = {
     run, class: className, platform: job.platform, started: new Date().toISOString(), ended: '',
     outcome: 'failed', origin: job.origin, build: gatewayBuild, outdatedBy: outdatedGatewayBuild(), attempts: [],
+    size: sizeBand(Buffer.byteLength(job.prompt)),
   };
   const checkpoint = startCheckpoint(log, job.cwd);
   const sessions = trackSessions();
@@ -182,6 +185,7 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
   } finally {
     log.outdatedBy ??= outdatedGatewayBuild();
     log.ended = new Date().toISOString();
+    if (job.signal?.aborted) log.cancelled = true;
     if (!job.omitContent && log.attempts.some(attempt => attempt.provider === 'agy')) {
       try { publishProviderLog(run, job.prompt, sessions); } catch { /* diagnostic logs never affect the run */ }
     }
@@ -391,6 +395,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       if (restriction.state === 'capped') {
         attempt.quotaSkipped = true;
         attempt.resetAt = restriction.cap.resetAt;
+        if (index === 0) await adaptivePrimaryCapped(selected.name).catch(() => {});
       }
       finish();
       continue;
@@ -424,7 +429,10 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
         claudeSettingsRefusal: preflight.claudeSettingsRefusal,
         claudeUsageDiagnostic: preflight.claudeUsageDiagnostic,
       });
-      if (preflight.kind === 'cap') await recordCap(account.id, preflight.capScope ?? capScope(account, route), attempt.reason, preflight.resetAt);
+      if (preflight.kind === 'cap') {
+        await recordCap(account.id, preflight.capScope ?? capScope(account, route), attempt.reason, preflight.resetAt);
+        if (index === 0) await adaptivePrimaryCapped(selected.name).catch(() => {});
+      }
       await recordProviderBlock(config, account, { ...preflight, reason: attempt.reason });
       finish();
       if (preflight.terminalPreflight) return unfinished();
@@ -442,6 +450,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       attempt.reason = blockedModel.reason;
       attempt.quotaSkipped = true;
       attempt.resetAt = blockedModel.resetAt;
+      if (index === 0) await adaptivePrimaryCapped(selected.name).catch(() => {});
       finish();
       continue;
     }
@@ -449,6 +458,19 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       attempt.reason = 'Switchboard run aborted';
       finish();
       return unfinished(attempt.reason);
+    }
+    // Adaptive Thinking may change only the thinking level of a direct primary. A state that can't be read
+    // or written leaves the saved route unchanged.
+    let runRoute = resolved;
+    if (index === 0 && !group && adaptiveCandidate(job)) {
+      const slot = await adaptiveDispatch(selected.name, {
+        provider: account.provider, route, preflight, job, run: log.run,
+      }).catch(() => undefined);
+      if (slot) {
+        attempt.adaptive = slot;
+        runRoute = { ...resolved, effort: slot.level };
+        if (slot.trial) log.trial = slot.trial;
+      }
     }
     const handoffUsed = [
       continuation,
@@ -506,10 +528,10 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       report({ type: 'host_tool_unavailable', ...tool, cause: 'sign-in required' });
     }
     let result: Attempt;
-    checkpointRoute(checkpoint, account.provider, resolved);
+    checkpointRoute(checkpoint, account.provider, runRoute);
     attempt.started = new Date().toISOString();
     try {
-      result = await adapter.run(account, resolved, {
+      result = await adapter.run(account, runRoute, {
         ...job, prompt, requiredHostTools,
         ...(oauth && job.mcpServers ? { mcpServers: oauth.servers, originalMcpServers: job.mcpServers } : {}),
       },
@@ -537,6 +559,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     Object.assign(attempt, {
       outcome: result.outcome, reason: sanitize(job.mcpServers?.length || log.tools?.class.length ? redactValue(result.reason) : result.reason, job.prompt),
       modelRan: result.modelRan, effortRan: result.effortRan ?? (route.effort === null ? 'default' : undefined),
+      modelConfirmed: result.modelConfirmed, effortConfirmed: result.effortConfirmed, usageSource: result.usage?.source,
       apiKeySource: result.apiKeySource, resetAt: failure?.outcome === 'cap' ? failure.resetAt : undefined, alarm: failure?.alarm,
       claudeRefusalKind: failure?.claudeRefusalKind,
       claudeSettingsRefusal: failure?.claudeSettingsRefusal,
@@ -553,6 +576,14 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     }
     if (failure) await recordProviderBlock(config, account, { ...failure, reason: attempt.reason });
     finish(result);
+    if (attempt.adaptive) {
+      await adaptiveFinished(selected.name, attempt).catch(() => {});
+      if (!failure && !job.signal?.aborted) {
+        const end = await snapshot(job.cwd);
+        log.changeSha = changeSha(start, end);
+        if (!log.changeSha && unchangedRun(start, end)) log.unchanged = true;
+      }
+    }
     if (!failure) {
       log.outcome = 'ok';
       return {

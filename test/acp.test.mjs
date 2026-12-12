@@ -1142,3 +1142,65 @@ test('acp (no class): reflects added and removed classes on the next session', a
 
   assert.equal((await acp.close()).code, 0);
 });
+
+test('acp: Adaptive Thinking keeps two jobs from one ACP host apart by local run ID, with no inferred task, agent or issue', async t => {
+  const { adaptiveConfig, requestedEfforts, seedTrial, firstPass } = await import('./adaptive-fixtures.mjs');
+  const { readAdaptive, recordEvidence, evidenceFor, adaptiveView } = await import('../dist/adaptive-state.js');
+  const { accounts, classes } = adaptiveConfig();
+  const env = setupEnv(t, accounts, classes);
+  // An open trial with no pairs yet, so both ACP jobs land in the first pair of their own group.
+  seedTrial(join(env.root, 'state'), { pairs: 0, closed: false });
+  // Host-style variables in the environment must not become a task, agent or issue for ACP jobs.
+  const acp = spawnAcp(env, 'coding', {
+    MULTICA_TASK_ID: 'task-from-env', MULTICA_AGENT_ID: 'agent-from-env', MULTICA_AGENT_NAME: 'Agent From Env',
+  });
+  await acp.request('initialize', { protocolVersion: 1, clientInfo: { name: 'openbot', title: 'OpenBot' } });
+
+  const sessions = [];
+  for (const text of ['first job', 'second job']) {
+    const created = await acp.request('session/new', { cwd: env.cwd, mcpServers: [] });
+    const reply = await sendPrompt(acp, created.result.sessionId, text);
+    assert.equal(reply.result?.stopReason, 'end_turn', JSON.stringify(reply.error));
+    sessions.push(created.result.sessionId);
+  }
+  assert.notEqual(sessions[0], sessions[1]);
+
+  const [second, first] = readRuns(2);
+  assert.notEqual(first.run, second.run, 'each job has its own local run ID');
+  for (const run of [first, second]) {
+    assert.equal(run.platform, 'acp');
+    assert.deepEqual(run.origin, { agentName: 'OpenBot' }, 'only the host name is recorded');
+    assert.equal(run.attempts[0].adaptive.kind, 'trial');
+    assert.equal(run.attempts[0].adaptive.root, undefined, 'neither job is treated as a rerun of the other');
+  }
+
+  const [pair, ...others] = readAdaptive().classes.coding.trial.pairs;
+  assert.equal(others.length, 0);
+  assert.equal(pair.group, 'acp||small', 'grouped by platform and size only, with no agent ID');
+  assert.deepEqual(pair.runs, [first.run, second.run]);
+  assert.deepEqual(pair.tasks, [null, null], 'no task key is inferred');
+  assert.deepEqual([first, second].map(run => run.attempts[0].adaptive.slot), [0, 1]);
+  assert.deepEqual([first, second].map(run => run.attempts[0].adaptive.level), pair.order);
+  assert.deepEqual(requestedEfforts(env.cwd), pair.order, 'each job ran once, at its own level');
+
+  // A follow-up turn in the first session resumes it, so it stays out of the trial.
+  const followUp = await sendPrompt(acp, sessions[0], 'follow-up');
+  assert.equal(followUp.result?.stopReason, 'end_turn');
+  const resumed = readRuns(1)[0];
+  assert.notEqual(resumed.run, first.run);
+  assert.equal(resumed.attempts[0].adaptive, undefined);
+  assert.equal(readAdaptive().classes.coding.trial.pairs.flatMap(entry => entry.runs).length, 2);
+  assert.equal(requestedEfforts(env.cwd).length, 3);
+  assert.equal((await acp.close()).code, 0);
+
+  // Feedback on one run counts for that run alone. The other stays unknown.
+  assert.deepEqual(await recordEvidence(firstPass(first.run, 'worked')), { changed: true });
+  assert.equal(evidenceFor(first.run).records.length, 1);
+  assert.equal(evidenceFor(second.run).records.length, 0);
+  const { result } = adaptiveView('coding');
+  const arms = [result.candidate, result.saved];
+  const firstArm = arms.find(arm => arm.level === first.attempts[0].adaptive.level);
+  const secondArm = arms.find(arm => arm.level === second.attempts[0].adaptive.level);
+  assert.deepEqual([firstArm.eligible, firstArm.evaluated, firstArm.firstPass, firstArm.unknown], [1, 1, 1, 0]);
+  assert.deepEqual([secondArm.eligible, secondArm.evaluated, secondArm.firstPass, secondArm.unknown], [1, 0, 0, 1]);
+});

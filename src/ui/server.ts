@@ -2,6 +2,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { analyticsHistory } from './analytics.js';
+import { evidenceSources, isLevel, verdicts, type Evidence } from '../adaptive.js';
+import {
+  AdaptiveConflict, AdaptiveInvalid, AdaptiveStateError, adaptiveAction, adaptiveView, evidenceFor, reconcileSavedRoutes, recordEvidence,
+  type Action,
+} from '../adaptive-state.js';
 import { detectCapabilities } from '../capabilities.js';
 import { classToolServer, classToolsView } from '../class-tools.js';
 import { cliVersions, type LatestLookup } from '../cli-versions.js';
@@ -19,7 +24,7 @@ import { SecretStoreError } from '../secret-store.js';
 import { applyToolAdd, checkToolAdd, chooseToolAdd, dismissToolAdd, listToolAdds, prepareToolAdd, setSavedToolKey,
   setToolAddKey, sweepStagedCredentials, ToolAddError } from '../tool-adds.js';
 import { toolChat } from '../tool-chat.js';
-import { keepParsedRuns, readClaudePreflights, withConfigWrite } from '../state.js';
+import { keepParsedRuns, readClaudePreflights, withConfigWrite, type RunLog } from '../state.js';
 import { hasProviderLog, readProviderLog, readTimeline, runIdPattern } from '../timeline.js';
 import type { UsageFailure } from '../types.js';
 import { usageCacheMs, usageConnection as connection } from '../usage.js';
@@ -118,6 +123,82 @@ async function body(request: IncomingMessage, limit = maxBody): Promise<Record<s
   }
 }
 
+const adaptiveBody = 16 * 1024;
+
+// The settings page never needs a hand-off text or where an API key came from.
+function listedRun(run: RunLog) {
+  return { ...run, attempts: run.attempts.map(({ handoffText: _handoffText, apiKeySource: _apiKeySource, ...attempt }) => attempt) };
+}
+
+function only(input: Record<string, unknown>, keys: string[]) {
+  const extra = Object.keys(input).find(key => !keys.includes(key));
+  if (extra) throw new HttpError(400, `Unexpected field: ${extra.slice(0, 40)}`);
+}
+
+function className(value: unknown): string {
+  if (typeof value !== 'string' || !value || value.length > 128) throw new HttpError(400, 'Expected a class name.');
+  return value;
+}
+
+function adaptiveRequest(input: Record<string, unknown>): { name: string; revision: number; configRevision: string; action: Action } {
+  only(input, ['class', 'revision', 'configRevision', 'action', 'mode', 'levels', 'evidence', 'confirm']);
+  const { revision, configRevision, action, mode, levels, evidence, confirm } = input;
+  if (!Number.isSafeInteger(revision) || (revision as number) < 0 || typeof configRevision !== 'string') {
+    throw new HttpError(400, 'Expected the class and config revisions.');
+  }
+  const base = { name: className(input.class), revision: revision as number, configRevision };
+  const evidenceId = () => {
+    if (typeof evidence !== 'string' || !/^[0-9a-f]{16}$/.test(evidence)) throw new HttpError(400, 'Expected an evidence revision.');
+    return evidence;
+  };
+  const confirmed = () => {
+    if (confirm !== true) throw new HttpError(400, 'This mode needs a separate confirmation.');
+    return true as const;
+  };
+  switch (action) {
+    case 'mode':
+      if (mode === 'recommend') return { ...base, action: { action, mode } };
+      if (mode === 'experiment') {
+        if (!Array.isArray(levels) || levels.length !== 2 || !levels.every(isLevel)) throw new HttpError(400, 'Choose both levels.');
+        return { ...base, action: { action, mode, levels, confirm: confirmed() } };
+      }
+      if (mode === 'automatic') return { ...base, action: { action, mode, evidence: evidenceId(), confirm: confirmed() } };
+      throw new HttpError(400, 'Unknown mode. Use Stop & revert to turn Adaptive Thinking off.');
+    case 'apply':
+    case 'dismiss':
+      return { ...base, action: { action, evidence: evidenceId() } };
+    case 'undo':
+    case 'stop':
+    case 'resume':
+      return { ...base, action: { action } };
+    default:
+      throw new HttpError(400, 'Unknown action.');
+  }
+}
+
+function evidenceRequest(input: Record<string, unknown>): Omit<Evidence, 'at'> {
+  only(input, ['run', 'source', 'id', 'revision', 'verdict', 'changeSha', 'rootRun', 'accepted', 'confirmed']);
+  const { run, source, id, revision, verdict, changeSha, rootRun, accepted, confirmed } = input;
+  if (typeof run !== 'string' || !runIdPattern.test(run)) throw new HttpError(400, 'Invalid run');
+  if (!evidenceSources.includes(source as Evidence['source'])) throw new HttpError(400, 'Invalid source');
+  if (id !== 'first-pass' && id !== 'check' && id !== 'fix') throw new HttpError(400, 'Invalid feedback ID');
+  if (!Number.isSafeInteger(revision) || (revision as number) < 1) throw new HttpError(400, 'Invalid revision');
+  if (verdict !== null && !verdicts.includes(verdict as Evidence['verdict'] & string)) throw new HttpError(400, 'Invalid result');
+  if (changeSha !== undefined && (typeof changeSha !== 'string' || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(changeSha))) {
+    throw new HttpError(400, 'Invalid change ID');
+  }
+  if (rootRun !== undefined && (typeof rootRun !== 'string' || !runIdPattern.test(rootRun))) throw new HttpError(400, 'Invalid run');
+  if (accepted !== undefined && typeof accepted !== 'boolean') throw new HttpError(400, 'Invalid acceptance');
+  if (confirmed !== undefined && confirmed !== true) throw new HttpError(400, 'Invalid confirmation');
+  return {
+    run, source: source as Evidence['source'], id, revision: revision as number, verdict: verdict as Evidence['verdict'],
+    ...(changeSha === undefined ? {} : { changeSha: changeSha as string }),
+    ...(rootRun === undefined ? {} : { rootRun: rootRun as string }),
+    ...(accepted === undefined ? {} : { accepted: accepted as boolean }),
+    ...(confirmed === undefined ? {} : { confirmed: true as const }),
+  };
+}
+
 function indexSavedTools() {
   return syncClassMcpServers(() => (loadConfig({ settingsDraft: true, readOnly: true })?.toolServers ?? []).map(classToolServer));
 }
@@ -203,6 +284,20 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
   let discovering = false;
   const probing = new Map<string, ReturnType<typeof listModels>>();
   const cli = cliVersions(latest);
+
+  // What the class's direct primary has left, as its route card shows it from the last account check.
+  function primaryCapacity(name: string): { remaining?: number } {
+    const { config } = configSnapshot();
+    const cls = config.classes.find(item => item.name === name);
+    const route = cls?.routes[0];
+    if (!cls || !route || !('account' in route) || !report) return {};
+    const account = config.accounts.find(item => item.id === route.account);
+    if (!account || !report.connections.has(connection(account))) return {};
+    const checked = { ...report.result, accounts: report.result.accounts.filter(row => row.id === account.id) };
+    const [status] = routeStatus({ ...cls, routes: [route] }, checked, config.accounts, undefined, config.groups ?? []);
+    if (status?.state === 'capped') return { remaining: 0 };
+    return status?.state === 'ready' && typeof status.percentLeft === 'number' ? { remaining: status.percentLeft } : {};
+  }
 
   function savedAccount(snapshot: ReturnType<typeof configSnapshot>, id: unknown, revision: unknown) {
     if (revision !== snapshot.revision) throw new HttpError(409, 'Save or reload this account before checking its sign-in.');
@@ -445,6 +540,25 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
       }
       case 'GET /api/config':
         return json(response, 200, configSnapshot());
+      case 'GET /api/adaptive': {
+        const name = className(url.searchParams.get('class'));
+        return json(response, 200, adaptiveView(name, primaryCapacity(name)));
+      }
+      case 'PUT /api/adaptive': {
+        const { name, revision, configRevision, action } = adaptiveRequest(await body(request, adaptiveBody));
+        await adaptiveAction(name, revision, configRevision, action, primaryCapacity(name));
+        return json(response, 200, adaptiveView(name, primaryCapacity(name)));
+      }
+      case 'GET /api/adaptive/evidence': {
+        const run = url.searchParams.get('run') ?? '';
+        if (!runIdPattern.test(run)) throw new HttpError(400, 'Invalid run');
+        return json(response, 200, evidenceFor(run));
+      }
+      case 'POST /api/adaptive/evidence': {
+        const input = evidenceRequest(await body(request, adaptiveBody));
+        const { changed } = await recordEvidence(input);
+        return json(response, 200, { changed, ...evidenceFor(input.run) });
+      }
       case 'POST /api/class-tools': {
         const { config } = await body(request);
         let draft: Config;
@@ -484,6 +598,8 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
             server.type === 'http' ? [[server.name, canonicalUrl(server.url)!]] : []));
           const nextHttp = new Map((validated.toolServers ?? []).flatMap(server =>
             server.type === 'http' ? [[server.name, canonicalUrl(server.url)!]] : []));
+          // A changed primary turns Adaptive Thinking off for good, before the new route can run.
+          await reconcileSavedRoutes(validated);
           saveConfig(validated);
           await indexSavedTools();
           for (const [name, oldUrl] of prevHttp) {
@@ -509,10 +625,15 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
         return json(response, 200, { revision, accounts: rows });
       }
       case 'GET /api/runs':
-        return json(response, 200, readRuns(200).map(run => ({
-          ...run,
-          attempts: run.attempts.map(({ handoffText: _handoffText, apiKeySource: _apiKeySource, ...attempt }) => attempt),
-        })));
+        return json(response, 200, readRuns(200).map(listedRun));
+      case 'GET /api/run': {
+        // One run of any age, so results can open evidence older than the latest 200.
+        const id = url.searchParams.get('run') ?? '';
+        if (!runIdPattern.test(id)) throw new HttpError(400, 'Invalid run');
+        const run = readRuns(Number.MAX_SAFE_INTEGER, { readOnly: true }).find(item => item.run === id);
+        if (!run) throw new HttpError(404, 'Run not found');
+        return json(response, 200, listedRun(run));
+      }
       case 'GET /api/timeline':
       case 'GET /api/log': {
         const run = url.searchParams.get('run') ?? '';
@@ -659,6 +780,9 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
       }
       if (error instanceof ToolAddError) return json(response, error.status, { error: error.code, ...error.details });
       if (error instanceof CredentialConflict) return json(response, 409, { error: error.message });
+      if (error instanceof AdaptiveConflict) return json(response, 409, { error: error.message });
+      if (error instanceof AdaptiveInvalid) return json(response, 400, { error: error.message });
+      if (error instanceof AdaptiveStateError) return json(response, 409, { error: 'Adaptive Thinking couldn’t read its saved state.' });
       if (error instanceof SecretStoreError) return json(response, 400, { error: error.code });
       if (error instanceof ConfigError) {
         return json(response, 422, { error: error.message, field: error.path, configPath: configPath() });
