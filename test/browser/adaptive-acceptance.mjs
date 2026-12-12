@@ -1,4 +1,4 @@
-// Save as test/browser/adaptive-acceptance.mjs. Uses the same setup as adaptive-link-conflicts.mjs.
+// Change the acceptance of each fix on a job stored earlier with two links. Uses the same setup as adaptive-link-conflicts.mjs.
 // Uses its two-link fixture with one accepted fix. Each case starts from the same state.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
