@@ -12419,10 +12419,11 @@ const adaptive = (() => {
     if (source === 'history') return view.history.suggested ? name(view.history.suggested) : 'Insufficient evidence';
     if (view.dismissed) return 'Dismissed';
     if (running(view)) return 'Trial in progress';
-    // The trial view shows only what the trial found, even when history suggests a level.
+    // The trial view shows only what the trial found, from its own result, even when history suggests a level
+    // or the class has since moved to Recommend. Only Classes and Apply act on it.
     if (source === 'trial') {
       if (!view.trial) return 'None';
-      return view.suggestedSource === 'trial' && view.suggested ? name(view.suggested) : 'Insufficient evidence';
+      return view.trial.closed && view.result?.gates.qualifies ? name(view.trial.candidate) : 'Insufficient evidence';
     }
     if (view.suggested) return name(view.suggested);
     return 'Insufficient evidence';
@@ -13074,6 +13075,8 @@ const adaptive = (() => {
     let data = evidence.get(run.run);
     let busy = false;
     let editing;
+    // The fix run chosen in the picker. Kept here so a redraw from another card's edit doesn't reset it.
+    let fixChoice;
     feedbackBoxes.set(run.run, () => draw());
     draw();
     if (!data) void fetchData();
@@ -13255,8 +13258,9 @@ const adaptive = (() => {
       const options = runs.filter(item => item.run !== run.run && item.class === run.class &&
         Date.parse(item.started) >= Date.parse(run.started) && !item.trial);
       if (!options.length) return el('p', { class: 'adp-minor' }, 'No later run of this class to link as a fix.');
-      const picker = el('select', { id: `${id}-fix-run`, 'aria-label': 'Local fix run' },
-        options.map(item => el('option', { value: item.run }, `${item.run} · ${item.class} · ${duration(item)}`)));
+      const chosen = options.some(item => item.run === fixChoice) ? fixChoice : options[0].run;
+      const picker = el('select', { id: `${id}-fix-run`, 'aria-label': 'Local fix run', onchange: event => { fixChoice = event.target.value; } },
+        options.map(item => el('option', { value: item.run, selected: item.run === chosen }, `${item.run} · ${item.class} · ${duration(item)}`)));
       return el('div', { class: 'row wrap' }, el('label', { class: 'adp-mini row' }, 'Local fix', picker),
         button('Link fix', () => {
           void linkFix(picker.value, id);
