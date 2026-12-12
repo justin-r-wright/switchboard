@@ -272,4 +272,3 @@ test('Past trial labels and immediate announcements when mode changes fail', asy
   assert.deepEqual(errors, []);
   assert.deepEqual(failures, []);
 });
-

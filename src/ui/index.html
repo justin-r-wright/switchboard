@@ -12987,6 +12987,10 @@ const adaptive = (() => {
 
   function historyCard(view) {
     const history = view.history;
+    if (!view.eligibility.ok) {
+      return el('section', { class: 'card adp adp-card' }, el('h2', {}, 'No comparison'),
+        el('p', { class: 'adp-minor' }, 'History compares High and XHigh on a direct Codex primary. This class’s primary isn’t one, so there’s nothing to compare. Your saved level still runs.'));
+    }
     if (!history.rows.some(row => row.eligible)) {
       return el('section', { class: 'card adp adp-card' }, el('h2', {}, 'No eligible runs yet'),
         el('p', { class: 'adp-minor' }, 'History counts finished primary runs on this class’s Codex route.'));
@@ -13038,9 +13042,11 @@ const adaptive = (() => {
       resultsClass = value;
       refresh('adaptive-class');
     }, 'adp-class');
-    // Trial evidence keeps the model it ran on. History and the summary follow the current primary.
-    const model = !historyOnly && view?.trial?.model || view?.model;
-    const scope = model && el('div', { class: 'row adp-minor' }, el('code', {}, cls), ' · Codex · ', el('code', {}, model));
+    // Trial evidence keeps the model it ran on, always Codex. History and the summary follow the current primary.
+    const trialScope = !historyOnly && view?.trial?.model;
+    const model = trialScope || view?.model;
+    const via = trialScope ? 'Codex' : view?.provider === 'group' ? 'Group' : providers[view?.provider] ?? view?.provider;
+    const scope = model && el('div', { class: 'row adp-minor' }, el('code', {}, cls), via ? ` · ${via} · ` : ' · ', el('code', {}, model));
     if (!view) {
       return el('div', attrs, el('section', { class: 'card adp adp-card', 'aria-labelledby': prefix + '-heading',
         'aria-busy': current.error ? undefined : 'true' },
@@ -13123,10 +13129,12 @@ const adaptive = (() => {
     if (!data) void fetchData();
     return box;
 
-    async function fetchData(focusId) {
+    // `notice` stays on the card over the fresh records, such as why an edit was refused.
+    async function fetchData(focusId, notice) {
       try {
-        data = await api('adaptive/evidence?' + new URLSearchParams({ run: run.run }));
-        evidence.set(run.run, data);
+        const fresh = await api('adaptive/evidence?' + new URLSearchParams({ run: run.run }));
+        evidence.set(run.run, fresh);
+        data = notice ? { ...fresh, notice } : fresh;
       } catch (error) {
         data = { error: error.message };
       }
@@ -13156,14 +13164,20 @@ const adaptive = (() => {
         const text = next ? `${message} ${next}` : message;
         if (latest()) {
           setRunNotice(run.class, edit, { run: run.run, text });
+          announce('', byId('alerter'));
           announce(text);
         }
       } catch (error) {
         if (error.status === 409) {
-          data = { ...data, notice: { text: error.message, error: true } };
-          if (latest()) announce(error.message);
+          // Another window saved first. Its feedback can change what runs next, so drop this window's decisions and
+          // confirmations, then show what was saved with the reason kept on the card. The alert region says it once.
+          feedbackChanged();
+          if (latest()) {
+            setRunNotice(run.class, edit);
+            announce(error.message, byId('alerter'));
+          }
           busy = false;
-          await fetchData(latest() ? focusId : undefined);
+          await fetchData(latest() ? focusId : undefined, { text: error.message, error: true, announced: true });
           return;
         }
         // The last saved value stays on screen. A failed request can be sent again as it was.
@@ -13209,7 +13223,7 @@ const adaptive = (() => {
       const shared = runNotices.get(run.class);
       const notice = data.notice ?? (shared?.run === run.run ? shared : undefined);
       return [
-        notice && el('div', { class: `adp-notice${notice.error ? ' err' : ''}`, role: notice.error ? 'alert' : undefined },
+        notice && el('div', { class: `adp-notice${notice.error ? ' err' : ''}`, role: notice.error && !notice.announced ? 'alert' : undefined },
           el('span', {}, notice.text),
           notice.retry && el('div', {}, button('Retry', () => void notice.retry(), { id: `${id}-feedback-save-retry`, disabled: busy }))),
         el('div', { class: 'between' },

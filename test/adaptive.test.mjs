@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { evaluateTrial, percent, wilson } from '../dist/adaptive.js';
 import {
   AdaptiveConflict, AdaptiveInvalid, AdaptiveStateError, adaptiveAction, adaptivePath, adaptiveView, groupKey, readAdaptive,
@@ -727,6 +728,25 @@ test('Recommend belongs to the primary saved when it was turned on, with or with
     await f.job();
     assert.equal(lastRun().attempts[0].adaptive, undefined);
     assert.equal(f.efforts().at(-1), 'xhigh');
+  }
+});
+
+test('the view names the current primary, while a past trial keeps its own model', t => {
+  const f = isolate(t);
+  for (const primary of [{ model: 'gpt-other', effort: 'medium' }, { account: 'claude', model: 'haiku', effort: 'high' }]) {
+    const config = adaptiveConfig();
+    config.accounts.push({ id: 'claude', provider: 'claude', home: 'usage-demo',
+      bin: fileURLToPath(new URL('./fake-cli/claude', import.meta.url)) });
+    f.save(config);
+    seedTrial(f.stateHome);
+    const trialModel = f.view().trial.model;
+    Object.assign(config.classes[0].routes[0], primary);
+    f.save(config);
+    const view = f.view();
+    // Before: an ineligible primary showed the trial's model, so History named a model the class no longer runs.
+    assert.deepEqual([view.model, view.provider], [primary.model, primary.account ?? 'codex']);
+    assert.equal(view.trial.model, trialModel);
+    assert.notEqual(trialModel, primary.model);
   }
 });
 

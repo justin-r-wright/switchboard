@@ -373,7 +373,9 @@ export type View = {
   /** The primary route's saved thinking level, whatever it is (`default` when the route uses the model's default). */
   saved?: string;
   candidate?: Level;
+  /** The current primary's model and provider (`group` for a group route). Trial evidence keeps its model in `trial.model`. */
   model?: string;
+  provider?: string;
   /** What the next eligible job runs. `random` while a trial assigns levels. Off or ineligible, the saved level. */
   next: string | 'random' | null;
   /** A qualifying closed trial's level, or in Recommend, the level comparable history suggests. Never changes what runs. */
@@ -422,6 +424,8 @@ export function adaptiveView(className: string, { now = Date.now(), remaining }:
   const result = trialResult(state, file, runs);
   // Saved and next always describe the current primary. A past trial keeps its own levels in `trial` and `result`.
   const primary = cls?.routes[0];
+  const provider = !primary ? undefined : 'group' in primary ? 'group'
+    : config.accounts.find(account => account.id === primary.account)?.provider;
   const saved = eligibility.ok ? eligibility.saved : primary ? primary.effort ?? 'default' : undefined;
   const qualifies = Boolean(result?.gates.qualifies && state.trial?.closed);
   const fromTrial = qualifies && result && state.mode !== 'off' && state.mode !== 'recommend' &&
@@ -438,7 +442,8 @@ export function adaptiveView(className: string, { now = Date.now(), remaining }:
   return {
     class: className, revision, configRevision, mode: state.mode, eligibility,
     saved, candidate: eligibility.ok ? eligibility.candidate : state.trial?.candidate,
-    model: eligibility.ok ? eligibility.route.model : state.trial?.model,
+    // History and the summary follow the current primary, eligible or not. A past trial keeps its own model in `trial`.
+    model: primary?.model, provider,
     next, suggested, suggestedSource: suggested ? state.mode === 'recommend' ? 'history' : 'trial' : null,
     applied: state.applied && { ...state.applied, runs: undefined, qualifies },
     paused: state.paused, disabled: state.disabled,
