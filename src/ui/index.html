@@ -12934,8 +12934,10 @@ const adaptive = (() => {
                 el('span', { class: 'row wrap' }, runLink(job.root),
                   el('span', {}, `${name(job.level)} · ${job.verdict === 'conflict' || !job.verdict ? 'Unknown' : verdictNames[job.verdict]}`)),
                 el('span', { class: 'adp-minor' }, sourceLabel(job))),
+              // While First pass is Unknown the job and its fix are left out of the totals, but the link stays.
               job.fixes.map(fix => el('div', { class: 'row wrap adp-mini' }, runLink(fix.run),
-                ` · Linked fix · ${seconds(fix.seconds)} · ${fix.accepted ? 'Accepted' : 'Acceptance unknown'}`)))),
+                ` · Linked fix · ${seconds(fix.seconds)} · ${job.verdict === 'conflict' || !job.verdict
+                  ? 'Excluded while First pass is Unknown' : fix.accepted ? 'Accepted' : 'Acceptance unknown'}`)))),
             fine.length > 0 && kept('adaptive-worked', { class: 'adp-worked' },
               el('summary', { class: 'adp-minor' }, `${plural(fine.length, 'job', 'jobs')} worked on the first pass`),
               el('ul', { class: 'adp-runs' }, fine.map(job => el('li', {}, runLink(job.root), ` · ${name(job.level)}`,
@@ -13079,7 +13081,14 @@ const adaptive = (() => {
     let editing;
     // The fix run chosen in the picker. Kept here so a redraw from another card's edit doesn't reset it.
     let fixChoice;
-    feedbackBoxes.set(run.run, () => draw());
+    // With a fix run, redraw only if this card's notice says that fix belongs to another job, and drop that notice.
+    feedbackBoxes.set(run.run, released => {
+      if (released !== undefined) {
+        if (data?.notice?.owned !== released) return;
+        data = { ...data, notice: undefined };
+      }
+      draw();
+    });
     draw();
     if (!data) void fetchData();
     return box;
@@ -13108,6 +13117,8 @@ const adaptive = (() => {
         evidence.set(run.run, data);
         feedbackChanged();
         editing = undefined;
+        // An unlinked fix is free again, so another card's "Unlink it there first" no longer holds.
+        if (record.id === 'fix' && !record.rootRun) for (const redraw of feedbackBoxes.values()) redraw(record.run);
         // What earlier feedback said runs next no longer holds, on this card or any other of the class.
         setRunNotice(run.class, edit);
         // Trial and adopted jobs can change what runs next. Say what runs now.
@@ -13139,7 +13150,8 @@ const adaptive = (() => {
       const id = `run-${run.run}`;
       const restore = focusId ?? (box.contains(document.activeElement) ? document.activeElement.id : undefined);
       box.replaceChildren(...content(id).flat(Infinity).filter(child => child !== null && child !== undefined && child !== false));
-      if (restore) byId(restore)?.focus({ preventScroll: !focusId });
+      // After Unlink under Worked, Clear or a conflict, Link fix isn't shown. Keep focus on this run.
+      if (restore) (byId(restore) ?? (focusId ? byId(`${id}-first-pass`) : null))?.focus({ preventScroll: !focusId });
     }
 
     function content(id) {
@@ -13188,8 +13200,9 @@ const adaptive = (() => {
           el('code', {}, check.changeSha ?? run.run))),
         checkEditor(id, checks),
         el('div', { class: 'between' }, el('h4', {}, 'Eventually accepted'), chip(accepted, accepted === 'Unknown' ? '' : 'ok')),
-        // A linked fix stays visible after Worked or Clear: it still counts toward time until it's unlinked.
-        (fix || (known && verdict !== 'worked')) && fixBlock(id, fix, known && verdict !== 'worked'),
+        // A linked fix stays visible after Worked, Clear or a conflict, so it can be inspected and unlinked.
+        // Under Worked it counts toward time. While First pass is Unknown it's excluded with its job.
+        (fix || (known && verdict !== 'worked')) && fixBlock(id, fix, known && verdict !== 'worked', !known),
         el('div', { class: 'between adp-foot' },
           el('span', { class: 'adp-minor' }, `Local evidence · ${run.trial ? 'Randomized trial' : 'Run detail'}`),
           run.trial && link('View results →', () => openResults(run.class, false), { id: `${id}-results` })),
@@ -13244,7 +13257,7 @@ const adaptive = (() => {
           button('Cancel', () => { editing = undefined; draw(`${id}-check-summary`); }, { id: `${id}-check-cancel` }))));
     }
 
-    function fixBlock(id, fix, needed) {
+    function fixBlock(id, fix, needed, unknown) {
       if (fix) {
         const fixRun = runs.find(item => item.run === fix.run);
         return el('div', { class: 'adp-box adp-stack' },
@@ -13257,7 +13270,8 @@ const adaptive = (() => {
             disabled: busy, onchange: event => void save({ run: fix.run, source: 'user', id: 'fix', revision: fix.revision + 1, verdict: null,
               rootRun: run.run, accepted: event.target.checked }, 'Feedback saved.', `${id}-fix-accepted`) }), 'I checked and accepted the fix'),
           el('p', { class: 'adp-minor' }, needed ? 'The fix adds to Accepted. First pass stays the same.'
-            : 'This fix still counts toward time per acceptance. Unlink it if the job didn’t need it.'));
+            : unknown ? 'This fix stays linked. Its time is excluded while First pass is Unknown.'
+              : 'This fix still counts toward time per acceptance. Unlink it if the job didn’t need it.'));
       }
       const options = runs.filter(item => item.run !== run.run && item.class === run.class &&
         Date.parse(item.started) >= Date.parse(run.started) && !item.trial);
@@ -13281,7 +13295,8 @@ const adaptive = (() => {
         const owner = current.fix?.rootRun;
         if (owner && owner !== run.run) {
           const text = `${fixRun} is already the fix for ${owner}. Unlink it there first.`;
-          data = { ...data, notice: { text, error: true } };
+          fixChoice = fixRun;
+          data = { ...data, notice: { text, error: true, owned: fixRun } };
           announce(text);
           draw(`${id}-fix-link`);
           return;
