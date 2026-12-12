@@ -12928,7 +12928,7 @@ const adaptive = (() => {
       el('p', { class: suggested ? 'adp-mini' : 'adp-warn' }, suggested
         ? `${name(suggested)} matched first-pass quality in similar past runs and used ${Math.round(saving * 100)}% less time.`
         : historyReason(view)),
-      el('p', { class: 'adp-minor' }, 'History isn’t randomized, so it can only suggest. Only a trial can apply a level.'),
+      el('p', { class: 'adp-minor' }, 'History isn’t randomized, so it can only suggest. To switch levels, run an experiment. Apply appears if the trial picks a winner.'),
       el('details', {}, el('summary', {}, 'How history is compared'),
         el('div', { class: 'adp-stack adp-mini' },
           el('p', {}, `Finished primary runs of this class on Codex ${view.model}, at the level Codex confirmed, in the last 30 days.`),

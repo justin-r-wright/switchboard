@@ -135,7 +135,7 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   assert.equal(readFileSync(configPath, 'utf8'), savedConfig);
   await analytics(page);
   await page.locator('#adaptive-results-history').click();
-  await ready(results(page), 'History isn’t randomized, so it can only suggest. Only a trial can apply a level.');
+  await ready(results(page), 'History isn’t randomized, so it can only suggest. To switch levels, run an experiment. Apply appears if the trial picks a winner.');
   await ready(results(page), 'Insufficient evidence');
   await classes(page);
   await page.locator('#adaptive-stop').click();
@@ -476,6 +476,7 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await analytics(narrow);
   await narrow.locator('#adaptive-results-history').click();
   await ready(results(narrow), 'Suggests High');
+  await ready(results(narrow), 'History isn’t randomized, so it can only suggest. To switch levels, run an experiment. Apply appears if the trial picks a winner.');
   assert.equal(await fits('#adaptive-results'), 0, 'History fits at 375px');
   await shot(narrow, '#adaptive-results', 'adaptive-history-375');
   assert.equal(await narrow.locator('.adp-transpose').first().isVisible(), true);
