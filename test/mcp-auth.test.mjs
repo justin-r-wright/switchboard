@@ -17,7 +17,7 @@ import {
 } from '../dist/mcp-auth.js';
 import { refreshTokens } from '../dist/mcp-oauth.js';
 import { runProxy } from '../dist/mcp-proxy.js';
-import { keychainStore, SecretStoreError } from '../dist/secret-store.js';
+import { keychainStore } from '../dist/secret-store.js';
 import { atomicJson } from '../dist/storage.js';
 import { createUiServer } from '../dist/ui/server.js';
 import { startOAuthMcpFixture } from './fixtures/oauth-mcp-server.mjs';
@@ -691,7 +691,7 @@ test('secret store isolates arguments, environment, stderr, and child lifetime',
   writeFileSync(helper, script, { mode: 0o700 });
   chmodSync(helper, 0o700);
   writeFileSync(join(dir, 'mode'), 'normal');
-  const store = keychainStore({ securityPath: helper, timeoutMs: 500 });
+  const store = keychainStore({ securityPath: helper });
   const id = sha256(f.resource);
   assert.equal(await store.getKey(id), undefined);
   await store.setKey(id, f.key());
@@ -700,12 +700,30 @@ test('secret store isolates arguments, environment, stderr, and child lifetime',
   assert.equal(await store.getKey(id), undefined);
   await store.setKey(id, f.key());
   writeFileSync(join(dir, 'mode'), 'hang');
-  const start = Date.now();
-  await assert.rejects(store.getKey(id), error => error instanceof SecretStoreError && error.message === 'keychain_unavailable');
-  assert.ok(Date.now() - start < 2000);
-  const pid = Number(readFileSync(join(dir, 'pid'), 'utf8'));
-  assert.ok(pid > 1);
+  const pidPath = join(dir, 'pid');
+  const timeoutMs = 500;
+  const timedStore = keychainStore({ securityPath: helper, timeoutMs });
+  const realTimeout = setTimeout;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const expired = assert.rejects(timedStore.getKey(id), { code: 'keychain_unavailable' });
+  const deadline = performance.now() + 15_000;
+  let pid;
+  try {
+    while (performance.now() < deadline) {
+      pid = existsSync(pidPath) && Number(readFileSync(pidPath, 'utf8'));
+      if (pid > 1) break;
+      await new Promise(resolve => realTimeout(resolve, 10));
+    }
+    t.mock.timers.tick(timeoutMs);
+    await expired;
+  } finally {
+    t.mock.timers.reset();
+  }
+  assert.ok(pid > 1, 'the fake Keychain helper reached its hang before the deadline');
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+
+  writeFileSync(join(dir, 'mode'), 'malformed');
+  await assert.rejects(store.getKey(id), { code: 'keychain_unavailable' });
   const proxy = launchProxy(t, f, { store });
   const result = await proxy.send('initialize');
   assert.equal(result.error.code, -32001);
@@ -713,8 +731,6 @@ test('secret store isolates arguments, environment, stderr, and child lifetime',
   assert.equal(authEntry(f.resource).status, 'signed-in');
   assert.ok(!proxy.output().includes(f.key().toString('hex')));
   assert.ok(!proxy.diagnostics().includes(f.key().toString('hex')));
-  writeFileSync(join(dir, 'mode'), 'malformed');
-  await assert.rejects(store.getKey(id), { code: 'keychain_unavailable' });
 });
 
 async function shimRun(f, routes, requiredHostTools) {

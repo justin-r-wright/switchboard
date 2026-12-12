@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { childPath, resolveExecutable } from '../executables.js';
 import type { Account, Failure, Provider } from '../types.js';
+import { stopRunTree } from './run-cleanup.js';
 
 const idleMs = 10 * 60 * 1000;
 const toolMaxMs = 60 * 60 * 1000;
@@ -70,6 +71,12 @@ export async function killTree(child: ChildProcess): Promise<void> {
   try { process.kill(group, 'SIGKILL'); } catch { /* group exited */ }
 }
 
+/** Stops the child's group and every group below it, falling back to `killTree` when the process table is unreadable. */
+async function stopHelperTree(child: ChildProcess): Promise<void> {
+  if (child.pid === undefined) return;
+  if (!(await stopRunTree(child.pid))) await killTree(child);
+}
+
 type Options = {
   cwd?: string;
   signal?: AbortSignal;
@@ -78,6 +85,8 @@ type Options = {
   maxOutputBytes?: number;
   env?: NodeJS.ProcessEnv;
   onStderr?: (line: string) => void;
+  /** Also stop helpers the child started in other process groups. */
+  stopHelpers?: boolean;
 };
 
 export type Exit = {
@@ -130,7 +139,7 @@ export function launch(account: RunAccount, args: string[], options: Options = {
     clearTimeout(timer);
     clearToolTimers();
     stopController.abort();
-    termination = killTree(child);
+    termination = options.stopHelpers ? stopHelperTree(child) : killTree(child);
   };
   const abort = () => {
     aborted = true;

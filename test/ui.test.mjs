@@ -4205,10 +4205,16 @@ test('Tool sets preview shared changes, preserve direct assignments and reuse si
   });
 
   let browserResponse;
+  let saveResponseGate;
   const authorization = [];
   const storage = [];
   const ui = connectUiHarness(t, {
-    mockClock: false, narrow: true, classToolsFetch: api,
+    mockClock: false, narrow: true,
+    classToolsFetch: async (path, options) => {
+      const response = await api(path, options);
+      if (path === '/api/config' && options?.method === 'PUT') await saveResponseGate;
+      return response;
+    },
     signInsFetch: async (path, options) => {
       const response = await api(path, options);
       if (path.endsWith('/sign-in') && response.ok) authorization.push((await response.clone().json()).authorizeUrl);
@@ -4344,8 +4350,18 @@ test('Tool sets preview shared changes, preserve direct assignments and reuse si
   assert.equal(readFileSync(configFile, 'utf8'), unchanged);
   assert.match(h.text(), /Leaves the set/);
   await ui.evaluate('persist()');
+  const { promise, resolve: releaseSaveResponse } = Promise.withResolvers();
+  saveResponseGate = promise;
   sheetClick('Save');
-  await waitFor(() => !panel.inert && config().toolSets[0].servers.length === 1);
+  try {
+    await waitFor(() => config().toolSets[0].servers.length === 1, 'Waiting for the updated tool set on disk');
+    assert.equal(panel.inert, true);
+    assert.match(h.text(), /Leaves the set/);
+  } finally {
+    releaseSaveResponse();
+    saveResponseGate = undefined;
+  }
+  await waitFor(() => !panel.inert, 'Waiting for Settings to finish saving the tool set');
   assert.match(nodeText(row('openseo')), /Direct/);
   assert.doesNotMatch(h.text(), /Leaves the set/);
 
