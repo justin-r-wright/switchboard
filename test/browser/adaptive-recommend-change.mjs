@@ -126,6 +126,8 @@ test('Recommend belongs to the current saved primary, with or without an earlier
     }
     async function setEffort(page, level) {
       await page.locator('#route-0-summary').press('Enter');
+      // The route redraws once its model scan settles, which can move focus between Space keydown and keyup.
+      await page.locator('#route-0-scan:enabled').waitFor({ state: 'attached' });
       await page.locator('#route-0-effort-' + level).press('Space');
       await ready(panel(page), 'Save or discard your changes to change Adaptive Thinking.');
       await page.locator('#save-config:enabled:not([aria-disabled=true])').waitFor();

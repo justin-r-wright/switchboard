@@ -13121,7 +13121,9 @@ const adaptive = (() => {
     const box = el('section', { class: 'adp adp-run', id: `run-${run.run}-feedback`, 'aria-labelledby': `run-${run.run}-first-pass` });
     // A refreshed run list rebuilds this card while an edit may still be saving. Both cards share one state, and every
     // draw goes to the card on screen, so a finished save shows its revision, notice and focus without a reload.
-    const state = feedbackStates.get(run.run) ?? { data: evidence.get(run.run), busy: false, editing: undefined };
+    // Reads are numbered in the order they start. `shown` is the newest read the card reflects; a finished save counts as
+    // newer than every read started before it. A slower earlier read or its error can't replace newer records.
+    const state = feedbackStates.get(run.run) ?? { data: evidence.get(run.run), busy: false, editing: undefined, reads: 0, shown: 0 };
     feedbackStates.set(run.run, state);
     // Read the job again if its records were dropped, such as after linking or unlinking its fix from another card.
     if (!state.busy && !evidence.has(run.run)) state.data = undefined;
@@ -13140,12 +13142,19 @@ const adaptive = (() => {
 
     // `notice` stays on the card over the fresh records, such as why an edit was refused.
     async function fetchData(focusId, notice) {
+      const read = ++state.reads;
+      let fresh, failed;
       try {
-        const fresh = await api('adaptive/evidence?' + new URLSearchParams({ run: run.run }));
+        fresh = await api('adaptive/evidence?' + new URLSearchParams({ run: run.run }));
+      } catch (error) {
+        failed = error;
+      }
+      if (read <= state.shown) return;
+      state.shown = read;
+      if (failed) state.data = { error: failed.message };
+      else {
         evidence.set(run.run, fresh);
         state.data = notice ? { ...fresh, notice } : fresh;
-      } catch (error) {
-        state.data = { error: error.message };
       }
       draw(focusId);
     }
@@ -13160,7 +13169,9 @@ const adaptive = (() => {
         const stored = await api('adaptive/evidence', { method: 'POST', data: record });
         // Fix links are stored on the fix run, so read this job's records again.
         evidence.delete(record.run);
-        state.data = record.run === run.run ? stored : await api('adaptive/evidence?' + new URLSearchParams({ run: run.run }));
+        const data = record.run === run.run ? stored : await api('adaptive/evidence?' + new URLSearchParams({ run: run.run }));
+        state.shown = state.reads;
+        state.data = data;
         evidence.set(run.run, state.data);
         feedbackChanged();
         state.editing = undefined;
@@ -13191,6 +13202,7 @@ const adaptive = (() => {
         }
         // The last saved value stays on screen. A failed request can be sent again as it was.
         const retry = error.status === undefined || error.status >= 500;
+        state.shown = state.reads;
         state.data = { ...state.data, notice: { text: `Couldn’t save feedback. ${error.message}`, error: true,
           retry: retry ? () => save(record, message, focusId) : undefined } };
       } finally {
