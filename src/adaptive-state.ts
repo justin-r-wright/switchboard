@@ -124,6 +124,16 @@ export function primaryEligibility(config: Config, cls: Class): Eligibility {
 
 export const fingerprint = (route: Route) => JSON.stringify(['codex', route.account, route.model, route.effort]);
 
+/**
+ * The class's current primary, in the form `ClassState.route` stores. Any primary has one, so Recommend binds to a Medium
+ * or non-Codex primary too. A direct Codex primary keys the same as `fingerprint`, which open trials already store.
+ */
+export function primaryKey(cls: Class): string | undefined {
+  const route = cls.routes[0];
+  if (!route) return;
+  return 'group' in route ? JSON.stringify(['group', route.group, route.model, route.effort]) : fingerprint(route);
+}
+
 function closeIfDone(trial: Trial | undefined, now = Date.now()) {
   if (!trial || trial.closed) return;
   if (now >= Date.parse(trial.ends)) trial.closed = { at: new Date(now).toISOString(), reason: 'time' };
@@ -132,10 +142,10 @@ function closeIfDone(trial: Trial | undefined, now = Date.now()) {
   }
 }
 
-/** Route edits win over any older decision. */
-function reconcileRoute(state: ClassState, eligibility: Eligibility, now = Date.now()): boolean {
+/** Route edits win over any older decision. Recommend only needs the same primary. Trials and adoption also need it eligible. */
+function reconcileRoute(state: ClassState, cls: Class | undefined, eligibility: Eligibility, now = Date.now()): boolean {
   if (state.mode === 'off' || !state.route) return false;
-  if (eligibility.ok && fingerprint(eligibility.route) === state.route) return false;
+  if (cls && primaryKey(cls) === state.route && (state.mode === 'recommend' || eligibility.ok)) return false;
   state.mode = 'off';
   state.disabled = { code: 'route_changed', at: new Date(now).toISOString() };
   delete state.applied;
@@ -162,7 +172,7 @@ export async function reconcileSavedRoutes(config: Config, now = Date.now()): Pr
     for (const [name, state] of Object.entries(file.classes)) {
       const cls = config.classes.find(candidate => candidate.name === name);
       const eligibility: Eligibility = cls ? primaryEligibility(config, cls) : { ok: false, reason: 'no_route' };
-      if (reconcileRoute(state, eligibility, now)) {
+      if (reconcileRoute(state, cls, eligibility, now)) {
         state.revision++;
         changed = true;
       }
@@ -253,7 +263,7 @@ export async function adaptiveDispatch(className: string, input: DispatchInput):
     const cls = config?.classes.find(candidate => candidate.name === className);
     if (!config || !cls) return;
     const eligibility = primaryEligibility(config, cls);
-    if (reconcileRoute(state, eligibility, now)) state.revision++;
+    if (reconcileRoute(state, cls, eligibility, now)) state.revision++;
     if (!eligibility.ok || state.mode === 'off' || input.provider !== 'codex' ||
         fingerprint(input.route) !== state.route) return;
     const { saved, candidate } = eligibility;
@@ -405,7 +415,7 @@ export function adaptiveView(className: string, { now = Date.now(), remaining }:
   }
   const state: ClassState = structuredClone(file.classes[className] ?? { mode: 'off', revision: 0 });
   const revision = state.revision;
-  if (cls) reconcileRoute(state, eligibility as Eligibility, now);
+  if (cls) reconcileRoute(state, cls, eligibility as Eligibility, now);
   closeIfDone(state.trial, now);
   const runs = runIndex();
   reconcileAutomatic(state, file, runs, now);
@@ -467,7 +477,7 @@ export async function adaptiveAction(className: string, revision: number, config
     if ((current?.revision ?? 0) !== revision) throw new AdaptiveConflict('Adaptive Thinking changed. Reload and try again.');
     const state: ClassState = current ?? { mode: 'off', revision: 0 };
     const eligibility = primaryEligibility(snapshot.config, cls);
-    reconcileRoute(state, eligibility, now);
+    reconcileRoute(state, cls, eligibility, now);
     closeIfDone(state.trial, now);
     reconcileAutomatic(state, file, runs, now);
     const at = new Date(now).toISOString();
@@ -483,7 +493,10 @@ export async function adaptiveAction(className: string, revision: number, config
       case 'mode':
         if (action.mode === 'recommend') {
           if (state.mode !== 'off') throw new AdaptiveConflict('Use Stop & revert before switching modes.');
+          // Recommend belongs to the primary saved now, never to an earlier trial's route, so a later primary edit turns it off.
           state.mode = 'recommend';
+          state.route = primaryKey(cls);
+          delete state.disabled;
         } else if (action.mode === 'experiment') {
           if (!eligibility.ok) throw new AdaptiveInvalid('Trials need a direct Codex primary that supports High and XHigh.');
           if (state.mode !== 'off' && state.mode !== 'recommend') throw new AdaptiveConflict('Use Stop & revert before switching modes.');

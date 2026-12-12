@@ -12705,9 +12705,14 @@ const adaptive = (() => {
       // What a run's feedback said runs next no longer holds.
       setRunNotice(cls, edit);
       Object.assign(stateFor(cls), { draft: undefined, levels: undefined });
+      // Confirm only the mode the server returned. Anything else would say a mode is on while the badge says Off.
+      const wanted = action.action === 'mode' ? action.mode : action.action === 'stop' ? 'off' : undefined;
+      const missed = wanted !== undefined && current.view.mode !== wanted;
+      if (missed) message = wanted === 'off' ? 'Adaptive Thinking is still on. Try again.'
+        : `${modeName(wanted)} didn’t turn on. Try again.`;
       if (latestEdit(cls, edit)) {
-        stateFor(cls).notice = { text: message, scope };
-        announce(message + (scope ? ' Eligible jobs only.' : ''));
+        stateFor(cls).notice = missed ? { text: message, error: true } : { text: message, scope };
+        announce(message + (scope && !missed ? ' Eligible jobs only.' : ''));
       }
     } catch (error) {
       stateFor(cls).notice = { text: error.message, error: true };
@@ -12720,7 +12725,7 @@ const adaptive = (() => {
     } finally {
       current.busy = false;
     }
-    if (action.action === 'mode' && action.mode === 'recommend') historyOnly = true;
+    if (action.action === 'mode' && action.mode === 'recommend' && current.view.mode === 'recommend') historyOnly = true;
     refresh(latestEdit(cls, edit) ? focusId : undefined);
   }
 

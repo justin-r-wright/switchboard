@@ -695,6 +695,41 @@ test('a primary saved in settings stays Off after the old primary returns, for A
   }
 });
 
+test('Recommend belongs to the primary saved when it was turned on, with or without an earlier trial', async t => {
+  const f = isolate(t);
+  const { call } = await startApi(t);
+  const putConfig = async config => {
+    const { revision } = await (await call('config')).json();
+    const response = await call('config', { method: 'PUT', data: { config, revision } });
+    assert.equal(response.status, 200, await response.text());
+  };
+  for (const [level, trial] of [['high', true], ['medium', true], ['high', false]]) {
+    f.save(adaptiveConfig());
+    if (trial) {
+      seedTrial(f.stateHome);
+      await f.act({ action: 'stop' });
+      await putConfig(adaptiveConfig({ effort: level }));
+    } else {
+      writeState(f.stateHome, [], { version: 1, classes: {}, evidence: {} });
+    }
+    // Before: with a trial, Recommend kept the trial's XHigh route and read back as Off. Without one, it had no route.
+    assert.equal((await f.act({ action: 'mode', mode: 'recommend' })).mode, 'recommend', `${level}, trial ${trial}`);
+    const on = f.view();
+    assert.deepEqual([on.mode, on.saved, on.next], ['recommend', trial ? level : 'xhigh', trial ? level : 'xhigh']);
+    const target = trial ? adaptiveConfig() : adaptiveConfig({ effort: level });
+    await putConfig(target);
+    const changed = f.view();
+    assert.deepEqual([changed.mode, changed.disabled?.code], ['off', 'route_changed'], `${level}, trial ${trial}`);
+    if (!trial) {
+      await putConfig(adaptiveConfig());
+      assert.equal(f.view().mode, 'off');
+    }
+    await f.job();
+    assert.equal(lastRun().attempts[0].adaptive, undefined);
+    assert.equal(f.efforts().at(-1), 'xhigh');
+  }
+});
+
 test('the settings API needs access, a matching origin, strict bodies and current revisions', async t => {
   const f = isolate(t);
   seedTrial(f.stateHome);
