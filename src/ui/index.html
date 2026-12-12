@@ -2586,7 +2586,11 @@ function acceptConfig(snapshot, keep = selected?.name) {
   if (removedRoute) hideToast();
   classTools.reset();
   configProblem = undefined;
+  const primaries = new Map((saved?.classes ?? []).map(cls => [cls.name, JSON.stringify(cls.routes[0] ?? null)]));
   saved = snapshot.config;
+  for (const cls of saved.classes) {
+    if (primaries.has(cls.name) && primaries.get(cls.name) !== JSON.stringify(cls.routes[0] ?? null)) adaptive.primaryChanged(cls.name);
+  }
   if (snapshot.revision !== revision) {
     checkErrors.clear();
     signInFeedback.clear();
@@ -12287,12 +12291,16 @@ const adaptive = (() => {
   const runNotices = new Map();
   // Redraws the open feedback block of each run, so a notice can leave a card that isn't being edited.
   const feedbackBoxes = new Map();
+  // The fix run chosen in each card's picker, by original run. Kept here so leaving Runs or a redraw doesn't reset it.
+  const fixChoices = new Map();
   // Edits per class, in the order they started. Only the latest may announce, publish a decision or move focus.
   const edits = new Map();
   let resultsClass;
   let historyOnly = false;
 
-  const name = level => level === 'xhigh' ? 'XHigh' : level === 'high' ? 'High' : '—';
+  // Trial levels, or any level a primary route saves, such as Medium after an edit turned Adaptive Thinking off.
+  const name = level => level === 'xhigh' ? 'XHigh' : typeof level === 'string' && level
+    ? level.charAt(0).toUpperCase() + level.slice(1) : '—';
   const modeName = mode => modeList.find(([key]) => key === mode)?.[1] ?? 'Off';
   const pts = value => value === null || value === undefined ? '—' : (value < 0 ? '−' : '') + Math.abs(value * 100).toFixed(2);
   const pct = value => value === null || value === undefined ? '—' : `${Math.round(value * 100)}%`;
@@ -12377,6 +12385,16 @@ const adaptive = (() => {
     if (notice) runNotices.set(cls, { ...notice, edit });
     else runNotices.delete(cls);
     if (before && before.run !== notice?.run) feedbackBoxes.get(before.run)?.();
+  }
+
+  // A saved primary edit turns Adaptive Thinking off for the class. Earlier confirmations, unconfirmed choices
+  // and the old view no longer hold, so drop them and read the class again.
+  function primaryChanged(cls) {
+    const current = views.get(cls);
+    if (current) current.token = undefined;
+    views.delete(cls);
+    Object.assign(stateFor(cls), { notice: undefined, draft: undefined, levels: undefined, autoOpen: undefined });
+    setRunNotice(cls, startEdit(cls));
   }
 
   // New feedback can change what runs next, so confirmations from earlier actions no longer hold.
@@ -12676,6 +12694,8 @@ const adaptive = (() => {
     const view = current?.view;
     if (!view || current.busy) return;
     current.busy = true;
+    // With an ineligible primary, such as Medium, every job runs the saved level, so the scope note doesn't apply.
+    scope &&= view.eligibility.ok;
     const edit = startEdit(cls);
     stateFor(cls).notice = undefined;
     refresh();
@@ -13079,8 +13099,6 @@ const adaptive = (() => {
     let data = evidence.get(run.run);
     let busy = false;
     let editing;
-    // The fix run chosen in the picker. Kept here so a redraw from another card's edit doesn't reset it.
-    let fixChoice;
     // With a fix run, redraw only if this card's notice says that fix belongs to another job, and drop that notice.
     feedbackBoxes.set(run.run, released => {
       if (released !== undefined) {
@@ -13276,8 +13294,9 @@ const adaptive = (() => {
       const options = runs.filter(item => item.run !== run.run && item.class === run.class &&
         Date.parse(item.started) >= Date.parse(run.started) && !item.trial);
       if (!options.length) return el('p', { class: 'adp-minor' }, 'No later run of this class to link as a fix.');
+      const fixChoice = fixChoices.get(run.run);
       const chosen = options.some(item => item.run === fixChoice) ? fixChoice : options[0].run;
-      const picker = el('select', { id: `${id}-fix-run`, 'aria-label': 'Local fix run', onchange: event => { fixChoice = event.target.value; } },
+      const picker = el('select', { id: `${id}-fix-run`, 'aria-label': 'Local fix run', onchange: event => { fixChoices.set(run.run, event.target.value); } },
         options.map(item => el('option', { value: item.run, selected: item.run === chosen }, `${item.run} · ${item.class} · ${duration(item)}`)));
       return el('div', { class: 'row wrap' }, el('label', { class: 'adp-mini row' }, 'Local fix', picker),
         button('Link fix', () => {
@@ -13295,7 +13314,7 @@ const adaptive = (() => {
         const owner = current.fix?.rootRun;
         if (owner && owner !== run.run) {
           const text = `${fixRun} is already the fix for ${owner}. Unlink it there first.`;
-          fixChoice = fixRun;
+          fixChoices.set(run.run, fixRun);
           data = { ...data, notice: { text, error: true, owned: fixRun } };
           announce(text);
           draw(`${id}-fix-link`);
@@ -13307,7 +13326,7 @@ const adaptive = (() => {
     }
   }
 
-  return { classPanel, results, runFeedback, invalidate, refreshPaused, reload: cls => load(cls) };
+  return { classPanel, results, runFeedback, invalidate, refreshPaused, primaryChanged, reload: cls => load(cls) };
 })();
 
 function analyticsPage() {

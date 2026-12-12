@@ -144,6 +144,33 @@ function reconcileRoute(state: ClassState, eligibility: Eligibility, now = Date.
   return true;
 }
 
+/**
+ * Persist route reconciliation for a config about to be saved. Without it, the read-only view and dispatch would only
+ * notice a primary edit until the next save, and saving the old primary back would restore Automatic or reopen a trial.
+ * The caller holds the config write lock, so this takes only the state lock. Unreadable state is left for the view to report.
+ */
+export async function reconcileSavedRoutes(config: Config, now = Date.now()): Promise<void> {
+  await withLock(adaptivePath(), () => {
+    let file: AdaptiveFile;
+    try {
+      file = readAdaptive({ readOnly: false });
+    } catch (error) {
+      if (error instanceof AdaptiveStateError) return;
+      throw error;
+    }
+    let changed = false;
+    for (const [name, state] of Object.entries(file.classes)) {
+      const cls = config.classes.find(candidate => candidate.name === name);
+      const eligibility: Eligibility = cls ? primaryEligibility(config, cls) : { ok: false, reason: 'no_route' };
+      if (reconcileRoute(state, eligibility, now)) {
+        state.revision++;
+        changed = true;
+      }
+    }
+    if (changed) atomicJson(adaptivePath(), file);
+  });
+}
+
 // ---------- Results ----------
 
 function runIndex(): Map<string, RunLog> {
@@ -333,11 +360,12 @@ export type View = {
   configRevision: string;
   mode: Mode;
   eligibility: Eligibility | { ok: false; reason: 'unknown_class' };
-  saved?: Level;
+  /** The primary route's saved thinking level, whatever it is (`default` when the route uses the model's default). */
+  saved?: string;
   candidate?: Level;
   model?: string;
-  /** What the next eligible job runs. `random` while a trial assigns levels. */
-  next: Level | 'random' | null;
+  /** What the next eligible job runs. `random` while a trial assigns levels. Off or ineligible, the saved level. */
+  next: string | 'random' | null;
   /** A qualifying closed trial's level, or in Recommend, the level comparable history suggests. Never changes what runs. */
   suggested: Level | null;
   /** Where `suggested` comes from. Only a trial suggestion can be applied or adopted. */
@@ -382,7 +410,9 @@ export function adaptiveView(className: string, { now = Date.now(), remaining }:
   const runs = runIndex();
   reconcileAutomatic(state, file, runs, now);
   const result = trialResult(state, file, runs);
-  const saved = eligibility.ok ? eligibility.saved : state.trial?.saved;
+  // Saved and next always describe the current primary. A past trial keeps its own levels in `trial` and `result`.
+  const primary = cls?.routes[0];
+  const saved = eligibility.ok ? eligibility.saved : primary ? primary.effort ?? 'default' : undefined;
   const qualifies = Boolean(result?.gates.qualifies && state.trial?.closed);
   const fromTrial = qualifies && result && state.mode !== 'off' && state.mode !== 'recommend' &&
     state.dismissed !== result.evidence ? state.trial!.candidate : null;
@@ -391,7 +421,7 @@ export function adaptiveView(className: string, { now = Date.now(), remaining }:
   // History is advisory: it shows only once a class opts in, and only Recommend puts it in the class summary.
   const fromHistory = state.mode !== 'off' ? history?.suggested ?? null : null;
   const suggested = state.mode === 'recommend' ? fromHistory : fromTrial;
-  const next: View['next'] = !eligibility.ok || state.mode === 'off' ? (eligibility.ok ? eligibility.saved : null)
+  const next: View['next'] = !eligibility.ok || state.mode === 'off' ? saved ?? null
     : state.applied && !state.paused ? state.applied.level
     : state.mode === 'experiment' && state.trial && !state.trial.closed && !state.paused ? 'random'
     : saved ?? null;

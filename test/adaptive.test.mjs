@@ -663,6 +663,38 @@ async function startApi(t) {
   return { origin, auth, call };
 }
 
+test('a primary saved in settings stays Off after the old primary returns, for Automatic and an open trial', async t => {
+  const f = isolate(t);
+  const { call } = await startApi(t);
+  const putConfig = async config => {
+    const { revision } = await (await call('config')).json();
+    const response = await call('config', { method: 'PUT', data: { config, revision } });
+    assert.equal(response.status, 200, await response.text());
+  };
+  for (const [level, open] of [['medium', false], ['high', false], ['high', true]]) {
+    f.save(adaptiveConfig());
+    seedTrial(f.stateHome, open ? { pairs: 2, closed: false } : {});
+    if (!open) {
+      const view = f.view();
+      assert.equal((await f.act({ action: 'mode', mode: 'automatic', evidence: view.result.evidence, confirm: true })).next, 'high');
+    }
+    await putConfig(adaptiveConfig({ effort: level }));
+    const changed = f.view();
+    assert.equal(changed.mode, 'off');
+    // Saved and next describe the current primary, even a level trials can't use. The trial keeps its own levels.
+    assert.deepEqual([changed.saved, changed.next, changed.trial.saved], [level, level, 'xhigh']);
+    const stored = readAdaptive().classes.coding;
+    assert.deepEqual([stored.mode, stored.disabled.code, stored.trial.closed.reason, stored.applied],
+      ['off', 'route_changed', open ? 'stopped' : 'pairs', undefined]);
+    await putConfig(adaptiveConfig());
+    const back = f.view();
+    assert.deepEqual([back.mode, back.saved, back.next], ['off', 'xhigh', 'xhigh'], `${level}, open trial ${open}`);
+    await f.job();
+    assert.equal(lastRun().attempts[0].adaptive, undefined);
+    assert.equal(f.efforts().at(-1), 'xhigh');
+  }
+});
+
 test('the settings API needs access, a matching origin, strict bodies and current revisions', async t => {
   const f = isolate(t);
   seedTrial(f.stateHome);

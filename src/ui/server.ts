@@ -4,7 +4,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { analyticsHistory } from './analytics.js';
 import { evidenceSources, isLevel, verdicts, type Evidence } from '../adaptive.js';
 import {
-  AdaptiveConflict, AdaptiveInvalid, AdaptiveStateError, adaptiveAction, adaptiveView, evidenceFor, recordEvidence, type Action,
+  AdaptiveConflict, AdaptiveInvalid, AdaptiveStateError, adaptiveAction, adaptiveView, evidenceFor, reconcileSavedRoutes, recordEvidence,
+  type Action,
 } from '../adaptive-state.js';
 import { detectCapabilities } from '../capabilities.js';
 import { classToolServer, classToolsView } from '../class-tools.js';
@@ -597,6 +598,8 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
             server.type === 'http' ? [[server.name, canonicalUrl(server.url)!]] : []));
           const nextHttp = new Map((validated.toolServers ?? []).flatMap(server =>
             server.type === 'http' ? [[server.name, canonicalUrl(server.url)!]] : []));
+          // A changed primary turns Adaptive Thinking off for good, before the new route can run.
+          await reconcileSavedRoutes(validated);
           saveConfig(validated);
           await indexSavedTools();
           for (const [name, oldUrl] of prevHttp) {

@@ -140,6 +140,28 @@ test('Correcting a verdict and reusing a fix must keep the visible evidence cons
       await press(page, control(id, 'fix-accepted'), 'Space');
       await ready(page.locator(feedback(id)), 'After a fix');
     };
+    {
+      // An unsaved fix run choice survives leaving Runs and coming back.
+      const fixes = [0, 1].map(index => seededRun({ run: 'r_keepfix-' + index, level: 'xhigh',
+        started: new Date(Date.now() - 3_600_000 + index * 60_000).toISOString(), seconds: 60, attempt: { adaptive: undefined } }));
+      seedTrial(stateHome, { extraRuns: fixes });
+      const page = await cleanPage();
+      await onRuns(page);
+      await show(page, b);
+      await press(page, control(b, 'verdict-fixes'));
+      await ready(page.locator(feedback(b)), 'Your feedback · Revision 2');
+      const picker = page.locator('#' + control(b, 'fix-run'));
+      const values = await picker.locator('option').evaluateAll(options => options.map(option => option.value));
+      const choice = values.at(-1);
+      await picker.selectOption(choice);
+      await analytics(page);
+      await onRuns(page);
+      await ready(page.locator(feedback(b)), 'Your feedback · Revision 2');
+      await shot(page, feedback(b), 'K1');
+      const kept = await picker.inputValue();
+      check('Leaving Runs keeps the chosen fix run', values.length > 1 && kept === choice, { values, choice, kept });
+      await page.context().close();
+    }
     for (const scenario of ['correct', 'reuse']) {
       const fix = seededRun({ run: 'r_localfix', level: 'xhigh', started: new Date(Date.now() - 3_600_000).toISOString(),
         seconds: 600, attempt: { adaptive: undefined } });
