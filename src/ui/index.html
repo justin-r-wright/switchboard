@@ -2149,6 +2149,7 @@ code.arg{display:inline-block;max-width:100%;overflow-wrap:anywhere;padding:0 5p
 <div class="save-area"><div id="tool-save-check"></div><footer id="savebar" class="savebar" hidden></footer></div>
 <div id="toast" class="toast" role="status" hidden></div>
 <div id="announcer" class="sr-only" role="status"></div>
+<div id="alerter" class="sr-only" role="alert"></div>
 <dialog id="dialog" class="card dialog-panel" aria-labelledby="dialog-title"></dialog>
 <script>
 'use strict';
@@ -12476,8 +12477,9 @@ const adaptive = (() => {
     return chip(modeName(view.mode), 'acc');
   }
 
+  // A pause belongs to the trial, so it names the trial's own levels, not the current primary's.
   function pauseReason(view, code) {
-    const candidate = name(view.candidate);
+    const candidate = name(view.trial?.candidate ?? view.candidate);
     return ({
       cap: 'Codex hit its usage limit',
       unknown_capacity: 'Codex didn’t report how much is left',
@@ -12492,9 +12494,10 @@ const adaptive = (() => {
     })[code] ?? `${candidate} fell below the quality limit`;
   }
 
+  // Explains the trial's own result. After a primary change the class's candidate can be the other level.
   function failureText(view) {
     const result = view.result;
-    const candidate = name(view.candidate);
+    const candidate = name(result.candidate.level);
     const failure = result.gates.failure;
     if (!failure) return `${candidate} matched first-pass quality and used ${Math.round(result.gates.timing.saving * 100)}% less time.`;
     if (failure === 'conflict') return 'Two checks disagree. The first pass is unknown.';
@@ -12712,11 +12715,13 @@ const adaptive = (() => {
         : `${modeName(wanted)} didn’t turn on. Try again.`;
       if (latestEdit(cls, edit)) {
         stateFor(cls).notice = missed ? { text: message, error: true } : { text: message, scope };
-        announce(message + (scope && !missed ? ' Eligible jobs only.' : ''));
+        // A rejected change is announced at once. Success stays polite and clears an earlier alert.
+        announce(missed ? message : '', byId('alerter'));
+        if (!missed) announce(message + (scope ? ' Eligible jobs only.' : ''));
       }
     } catch (error) {
       stateFor(cls).notice = { text: error.message, error: true };
-      if (latestEdit(cls, edit)) announce(error.message);
+      if (latestEdit(cls, edit)) announce(error.message, byId('alerter'));
       if (error.status === 409) {
         current.busy = false;
         await load(cls, latestEdit(cls, edit) ? focusId : undefined);
@@ -13033,7 +13038,9 @@ const adaptive = (() => {
       resultsClass = value;
       refresh('adaptive-class');
     }, 'adp-class');
-    const scope = view?.model && el('div', { class: 'row adp-minor' }, el('code', {}, cls), ' · Codex · ', el('code', {}, view.model));
+    // Trial evidence keeps the model it ran on. History and the summary follow the current primary.
+    const model = !historyOnly && view?.trial?.model || view?.model;
+    const scope = model && el('div', { class: 'row adp-minor' }, el('code', {}, cls), ' · Codex · ', el('code', {}, model));
     if (!view) {
       return el('div', attrs, el('section', { class: 'card adp adp-card', 'aria-labelledby': prefix + '-heading',
         'aria-busy': current.error ? undefined : 'true' },

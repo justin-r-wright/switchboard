@@ -157,6 +157,7 @@ test('Recommend belongs to the current saved primary, with or without an earlier
         stop:await where.locator('[id$="-stop"]').count(),
         banner:await where.locator('.adp-notice').allInnerTexts(),
         live:await page.locator('#announcer').textContent(),
+        alert:await page.locator('#alerter').textContent(),
         oldTrial:state.trial?.saved,
       };
       await capture(page, key, where);
@@ -220,7 +221,7 @@ test('Recommend belongs to the current saved primary, with or without an earlier
     const missed = await read(page,'F1');
     check('F1 A mode the server did not return is not confirmed',
       missed.choice==='off' && missed.stop===0 && missed.banner.join(' ')==='Recommend didn’t turn on. Try again.' &&
-      missed.live==='Recommend didn’t turn on. Try again.',missed);
+      missed.alert==='Recommend didn’t turn on. Try again.' && !missed.live.includes('Recommend'),missed);
     await page.context().close();
   }
   assert.deepEqual(errors, []);
