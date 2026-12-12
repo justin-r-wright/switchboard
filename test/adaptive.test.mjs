@@ -593,6 +593,25 @@ test('checks must match the recorded change and fixes cannot chain', async t => 
   assert.deepEqual(job.sources, ['test']);
 });
 
+test('a job saved earlier with two fixes can change each acceptance but not add a third', async t => {
+  const f = isolate(t);
+  const built = buildTrial({ pairs: 2, closed: false });
+  const root = built.runs[0].run;
+  const later = new Date(Date.now() - 60_000).toISOString();
+  const fixes = ['r_fix-a', 'r_fix-b', 'r_fix-c'].map(run => seededRun({ run, level: 'xhigh', started: later, attempt: { adaptive: undefined } }));
+  const at = new Date().toISOString();
+  const link = (run, accepted, revision = 1) => ({ run, source: 'user', id: 'fix', revision, verdict: null, rootRun: root, accepted });
+  for (const [run, accepted] of [['r_fix-a', true], ['r_fix-b', false]]) built.file.evidence[`${run}|user|fix`] = { ...link(run, accepted), at };
+  writeState(f.stateHome, [...built.runs, ...fixes], built.file);
+
+  assert.deepEqual(await recordEvidence(link('r_fix-a', false, 2)), { changed: true }, 'withdrawing a stored acceptance is a revision, not a new link');
+  assert.deepEqual(await recordEvidence(link('r_fix-b', true, 2)), { changed: true }, 'accepting the other stored fix is a revision too');
+  await assert.rejects(recordEvidence(link('r_fix-c', true)), err => err instanceof AdaptiveConflict &&
+    err.message === 'This run already has a linked fix. Review it before linking another.', 'a new link is still refused');
+  const job = f.view().result.jobs.find(entry => entry.root === root);
+  assert.deepEqual(job.fixes.map(fix => [fix.run, fix.accepted]).sort(), [['r_fix-a', false], ['r_fix-b', true]], 'both links are kept');
+});
+
 test('results come from every run, beyond the latest 200 and after timelines are gone', async t => {
   const f = isolate(t);
   const built = buildTrial();
