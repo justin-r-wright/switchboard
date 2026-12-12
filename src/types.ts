@@ -112,6 +112,8 @@ export type Job = {
   hostMcpSkipped?: string[];
   requiredHostTools?: string[];
   resume?: Session;
+  /** The host asked for a specific thinking level. Adaptive Thinking leaves such jobs alone. */
+  effortOverride?: true;
 };
 
 export type Preflight = (
@@ -122,6 +124,8 @@ export type Preflight = (
     /** The full meter if windows were filtered to the route's model. */
     accountWindows?: Window[];
     binding?: import('./adapters/claude.js').ClaudeBinding;
+    /** Thinking levels the provider's catalog lists for the route's model. */
+    efforts?: string[];
   }
   | ({ ok: false; kind: Failure['outcome']; subscription?: boolean; windows?: Window[] } & Omit<Failure, 'outcome'>)
 ) & { claudeAccountEmail?: string };
@@ -153,6 +157,9 @@ export type AttemptUsage = TokenCounts & {
 export type Attempt = (Failure | { outcome: 'ok'; reason: string }) & {
   modelRan?: string;
   effortRan?: string;
+  /** The provider reported these values for the turn, rather than Switchboard inferring them. */
+  modelConfirmed?: boolean;
+  effortConfirmed?: boolean;
   providerSession?: string;
   apiKeySource?: string;
   sideEffects: 'none' | 'local' | 'uncertain';

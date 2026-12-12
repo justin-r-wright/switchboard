@@ -4863,3 +4863,34 @@ test('Claude in a linked worktree refuses without Git and passes with trusted Gi
   assert.ok(gits.some(entry => entry.args.split(' ').includes('--git-common-dir')));
   assert.ok(gits.every(entry => entry.bin === join(ctx.install, 'git')));
 });
+
+test('Adaptive Thinking: both --effort forms keep the host level, plain shim and CLI jobs join the trial', async t => {
+  const { adaptiveConfig, requestedEfforts, seedTrial } = await import('./adaptive-fixtures.mjs');
+  const { readAdaptive } = await import('../dist/adaptive-state.js');
+  const { accounts, classes } = adaptiveConfig();
+  const f = fixture(t, accounts, classes);
+  seedTrial(join(f.root, 'state'), { pairs: 98, closed: false });
+  const taken = () => readAdaptive().classes.coding.trial.pairs.flatMap(pair => pair.runs).filter(Boolean).length;
+  for (const flags of [['--effort', 'high'], ['--effort=high']]) {
+    assert.equal((await f.shim(flags)).code, 0);
+    const [attempt] = f.log().attempts;
+    assert.equal(attempt.adaptive, undefined, `${flags.join(' ')} bypasses the trial`);
+    assert.equal(taken(), 196);
+  }
+  assert.deepEqual(requestedEfforts(f.cwd), ['xhigh', 'xhigh']);
+
+  assert.equal((await f.shim()).code, 0);
+  const shimRun = f.log();
+  assert.equal(shimRun.platform, 'multica');
+  assert.equal(shimRun.attempts[0].adaptive.kind, 'trial');
+  assert.equal(shimRun.attempts[0].effortConfirmed, true);
+  assert.equal(shimRun.attempts[0].modelConfirmed, true);
+  assert.equal((await f.run('coding')).code, 0);
+  const cliRun = f.log();
+  assert.equal(cliRun.platform, 'cli');
+  assert.equal(cliRun.origin, undefined, 'a CLI run carries no origin');
+  assert.equal(cliRun.attempts[0].adaptive.kind, 'trial');
+  assert.equal(taken(), 198);
+  assert.equal(new Set(readAdaptive().classes.coding.trial.pairs.slice(98).map(pair => pair.group)).size, 2,
+    'shim and CLI jobs are matched only within their own platform');
+});

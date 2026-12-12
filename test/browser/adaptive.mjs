@@ -1,0 +1,300 @@
+// Adaptive Thinking beta, steps 1–4, against the built settings server, the real router and the fake Codex CLI.
+// Every profile, run and verdict is synthetic and lives in a temporary folder. Nothing here calls a real provider.
+// Install Playwright separately, then run: node test/browser/adaptive.mjs
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+const root = mkdtempSync(join(tmpdir(), 'switchboard-adaptive-browser-'));
+const configHome = join(root, 'config');
+const stateHome = join(root, 'state');
+const cwd = join(root, 'work');
+mkdirSync(join(root, 'home'), { recursive: true });
+mkdirSync(cwd);
+Object.assign(process.env, { HOME: join(root, 'home'), XDG_CONFIG_HOME: configHome, XDG_STATE_HOME: stateHome,
+  XDG_CACHE_HOME: join(root, 'cache') });
+for (const name of ['CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY']) delete process.env[name];
+
+const { saveConfig } = await import('../../dist/config.js');
+const { adaptivePath } = await import('../../dist/adaptive-state.js');
+const { runClass } = await import('../../dist/router.js');
+const { readRuns } = await import('../../dist/state.js');
+const { uiAccess } = await import('../../dist/ui/access.js');
+const { createUiServer } = await import('../../dist/ui/server.js');
+const { uiHeaders } = await import('../ui-access.mjs');
+const { adaptiveConfig, makeCodexHomes, requestedEfforts, seedTrial } = await import('../adaptive-fixtures.mjs');
+const { chromium } = await import(process.env.SWITCHBOARD_PLAYWRIGHT_MODULE ?? 'playwright');
+
+const configPath = join(configHome, 'switchboard', 'config.json');
+const save = config => { saveConfig(config); makeCodexHomes(configHome, config); };
+const job = (taskId, className = 'coding') =>
+  runClass(className, { cwd, platform: 'multica', prompt: 'fixture prompt', origin: { agentId: 'agent-1', taskId } });
+const efforts = () => requestedEfforts(cwd);
+const latest = () => readRuns(1)[0];
+
+test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  save(adaptiveConfig());
+  const savedConfig = readFileSync(configPath, 'utf8');
+  const secret = 'f'.repeat(64);
+  const { server } = createUiServer({ secret, latest: async () => undefined });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const headers = await uiHeaders(url, uiAccess(secret).connectKey);
+  const post = (path, data) => fetch(url + '/api/' + path, {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  });
+
+  const browser = await chromium.launch({ executablePath: process.env.SWITCHBOARD_BROWSER_EXECUTABLE || undefined });
+  t.after(() => browser.close());
+  const errors = [];
+  const open = async (width = 1280) => {
+    const context = await browser.newContext({ viewport: { width, height: 960 } });
+    const [name, value] = headers.Cookie.split('=');
+    await context.addCookies([{ name, value, url }]);
+    await context.addInitScript(proof => {
+      if (location.hostname === '127.0.0.1') localStorage.setItem('switchboard-browser-proof', proof);
+    }, headers['Switchboard-Browser-Proof']);
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(url);
+    return page;
+  };
+  const shot = async (page, locator, name) => {
+    if (!process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) return;
+    const path = join(process.env.SWITCHBOARD_BROWSER_SCREENSHOTS, name + '.png');
+    // Results redraw when their data arrives, so a node can be replaced mid-capture. Wait and capture the new node.
+    await page.waitForLoadState('networkidle');
+    await page.locator(locator).screenshot({ path, animations: 'disabled' })
+      .catch(() => page.locator(locator).screenshot({ path, animations: 'disabled' }));
+  };
+  const panel = page => page.locator('#adaptive-panel');
+  const results = page => page.locator('#adaptive-results');
+  const ready = async (where, text) => {
+    try {
+      await where.getByText(text, { exact: true }).first().waitFor();
+    } catch (error) {
+      error.message += '\nShown: ' + (await where.innerText().catch(() => '(missing)'));
+      throw error;
+    }
+  };
+  const trio = async where => (await where.locator('.adp-trio dd:not(.adp-eligible)').allInnerTexts()).map(text => text.trim());
+  const focusedId = page => page.evaluate(() => document.activeElement?.id);
+  const classes = async page => {
+    await page.locator('#tab-classes').click();
+    await panel(page).locator('.adp-trio').waitFor();
+  };
+  const analytics = async page => {
+    await page.locator('#tab-analytics').click();
+    await results(page).locator('.adp-trio').waitFor();
+  };
+  const openRun = async (page, run) => {
+    await page.locator('#tab-runs').click();
+    const toggle = page.locator(`#run-${run}-toggle`);
+    if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+    await page.locator(`#run-${run}-feedback h3`).waitFor();
+    return page.locator(`#run-${run}-feedback`);
+  };
+
+  // Step 1: a clean profile starts Off, explains each mode and writes nothing on load.
+  let page = await open();
+  await panel(page).locator('.adp-trio').waitFor();
+  await ready(panel(page), 'Beta');
+  await ready(panel(page), 'Off');
+  assert.deepEqual(await trio(panel(page)), ['XHigh', 'XHigh', 'None']);
+  await ready(panel(page), 'No trial is running. Your saved level applies.');
+  for (const text of ['Saved thinking runs. Nothing changes.', 'Suggests a level from past runs. Never changes what runs.',
+    'Runs each eligible job once, at one of your two levels, picked at random.',
+    'Uses the trial’s winner. Goes back to saved thinking if quality drops.']) await ready(panel(page), text);
+  assert.equal(await page.locator('#adaptive-mode-off').isChecked(), true);
+  assert.equal(await page.locator('#adaptive-mode-automatic').isDisabled(), true, 'Automatic needs a qualifying trial');
+  assert.equal(existsSync(adaptivePath()), false, 'loading the page enrolls nothing');
+  await analytics(page);
+  await ready(results(page), 'No trial yet');
+  await page.locator('#adaptive-results-history').click();
+  await ready(results(page), 'No matching runs');
+  assert.equal(await results(page).getByText(/\d+\/\d+/).count(), 0, 'an empty profile shows no sample figures');
+
+  // Off and Recommend send the same request and leave saved settings alone.
+  await job('off-1');
+  await classes(page);
+  await page.locator('#adaptive-mode-recommend').check();
+  await panel(page).getByText(/Awaiting confirmation/).waitFor();
+  await page.locator('#adaptive-recommend').click();
+  await ready(panel(page), 'Recommend is on. XHigh still runs next.');
+  assert.equal(await focusedId(page), 'adaptive-heading');
+  await ready(panel(page), 'Recommend reads local history. Your saved level still runs.');
+  await job('recommend-1');
+  assert.deepEqual(efforts(), ['xhigh', 'xhigh']);
+  assert.equal(readFileSync(configPath, 'utf8'), savedConfig);
+  await page.locator('#adaptive-stop').click();
+  await ready(panel(page), 'Adaptive Thinking is off. XHigh runs next.');
+
+  // Step 2: Experiment needs both levels and its own confirmation.
+  await page.locator('#adaptive-mode-experiment').check();
+  assert.equal(await page.locator('#adaptive-start').isDisabled(), true);
+  await page.locator('input[name=adaptive-levels][value=high]').check();
+  assert.equal(await page.locator('#adaptive-start').isDisabled(), true, 'one level is not enough');
+  await page.locator('input[name=adaptive-levels][value=xhigh]').check();
+  await page.locator('#adaptive-start').click();
+  await ready(panel(page), 'Experiment started. Each eligible job runs once.');
+  assert.deepEqual(await trio(panel(page)), ['XHigh', 'High or XHigh at random', 'Trial in progress']);
+  await ready(panel(page), '0/100 pairs');
+  assert.equal(await page.locator('#adaptive-mode-off').isDisabled(), true, 'a running trial changes mode only through Stop & revert');
+  await shot(page, '#adaptive-panel', 'adaptive-experiment');
+
+  // 99 seeded pairs, then the last two jobs go through the real router and close the trial at 100 pairs.
+  seedTrial(stateHome, { pairs: 99, closed: false });
+  const before = efforts().length;
+  await job('final-1');
+  const finalA = latest();
+  await job('final-2');
+  const finalB = latest();
+  assert.deepEqual(efforts().slice(before).sort(), ['high', 'xhigh'], 'one turn each, one at each level');
+  assert.deepEqual([finalA, finalB].map(run => run.attempts.length), [1, 1]);
+  await job('after-close');
+  const later = latest();
+  assert.equal(efforts().at(-1), 'xhigh', 'a closed trial assigns nothing more');
+  await page.reload();
+  await panel(page).locator('.adp-trio').waitFor();
+  await ready(panel(page), 'Trial complete · XHigh');
+  await ready(panel(page), 'Missing feedback. The worst-case quality check failed.');
+  assert.deepEqual(await trio(panel(page)), ['XHigh', 'XHigh', 'Insufficient evidence']);
+
+  // Step 3: mark, clear and correct outcomes in Runs. The last word per source counts.
+  let box = await openRun(page, finalA.run);
+  await ready(box, 'Finishing doesn’t mean it worked. Mark how it went.');
+  await ready(box, 'No exact change recorded. Use First pass to leave feedback.');
+  await box.locator(`#run-${finalA.run}-verdict-failed`).click();
+  await ready(box, 'Your feedback · Revision 1');
+  await box.locator(`#run-${finalA.run}-verdict-clear`).click();
+  await ready(box, 'No feedback');
+  await box.locator(`#run-${finalA.run}-verdict-fixes`).click();
+  await ready(box, 'Your feedback · Revision 3');
+  await box.locator(`#run-${finalA.run}-verdict-worked`).click();
+  await ready(box, 'Your feedback · Revision 4');
+  assert.equal(await box.locator(`#run-${finalA.run}-verdict-worked`).getAttribute('aria-pressed'), 'true');
+  await ready(box, 'Eventually accepted');
+  await ready(box, 'First pass');
+  box = await openRun(page, finalB.run);
+  await box.locator(`#run-${finalB.run}-verdict-worked`).click();
+  await ready(box, 'Your feedback · Revision 1');
+  await shot(page, `#run-${finalB.run}-feedback`, 'adaptive-run');
+
+  // Step 4: a qualifying trial suggests High. Apply changes only what eligible jobs run.
+  await analytics(page);
+  await ready(results(page), 'High matched first-pass quality and used 20% less time.');
+  assert.deepEqual(await trio(results(page)), ['XHigh', 'XHigh', 'High']);
+  await ready(results(page), 'Meets quality checks');
+  await ready(results(page).locator('.adp-breaks').first(), '96.30–100%');
+  await shot(page, '#adaptive-results', 'adaptive-results');
+  await page.locator('#adaptive-results-apply').click();
+  await ready(results(page), 'High runs next.');
+  assert.deepEqual(await trio(results(page)), ['XHigh', 'High', 'High']);
+  await job('applied-1');
+  assert.equal(efforts().at(-1), 'high');
+  await job('applied-review', 'review');
+  assert.equal(latest().attempts[0].adaptive, undefined, 'other classes keep their saved route');
+  assert.equal(readFileSync(configPath, 'utf8'), savedConfig, 'Apply never rewrites saved settings');
+
+  // The worked correction: one High job needed fixes, and a linked fix was accepted. The manual choice stays, flagged.
+  const corrected = [finalA, finalB].find(run => run.attempts[0].adaptive.level === 'high');
+  box = await openRun(page, corrected.run);
+  await box.locator(`#run-${corrected.run}-verdict-fixes`).click();
+  await ready(box, 'Needed fixes');
+  await box.locator(`#run-${corrected.run}-fix-run`).selectOption(later.run);
+  await box.locator(`#run-${corrected.run}-fix-link`).click();
+  await ready(box, 'The fix adds to Accepted. First pass stays the same.');
+  await box.locator(`#run-${corrected.run}-fix-accepted`).check();
+  await ready(box, 'After a fix');
+  await classes(page);
+  await ready(panel(page), 'You chose High, so High still runs next. New feedback means it no longer qualifies.');
+  await ready(panel(page), 'Manual choice · High');
+  assert.equal(await panel(page).locator('.chip.warn', { hasText: 'Manual choice · High' }).count(), 1);
+  await ready(panel(page), 'Quality check failed');
+  await shot(page, '#adaptive-panel', 'adaptive-manual-warning');
+  await page.locator('#adaptive-undo').click();
+  await ready(panel(page), 'XHigh runs next. Adaptive Thinking is still on.');
+  assert.deepEqual(await trio(panel(page)), ['XHigh', 'XHigh', 'Insufficient evidence']);
+  await job('undone-1');
+  assert.equal(efforts().at(-1), 'xhigh');
+  await page.locator('#adaptive-stop').click();
+  await ready(panel(page), 'Adaptive Thinking is off. XHigh runs next.');
+  await page.reload();
+  await panel(page).locator('.adp-trio').waitFor();
+  await ready(panel(page), 'Off');
+  assert.equal(JSON.parse(readFileSync(adaptivePath(), 'utf8')).classes.coding.mode, 'off', 'Stop persists Off');
+
+  // Dismiss survives a reload. A stale Apply is refused once the results change.
+  const seeded = seedTrial(stateHome);
+  await page.reload();
+  await analytics(page);
+  await page.locator('#adaptive-results-dismiss').click();
+  await ready(results(page), 'Suggestion dismissed for these results.');
+  await page.reload();
+  await analytics(page);
+  assert.deepEqual(await trio(results(page)), ['XHigh', 'XHigh', 'Dismissed']);
+  assert.equal(await page.locator('#adaptive-results-apply').count(), 0);
+  seedTrial(stateHome);
+  await page.reload();
+  await analytics(page);
+  const high = seeded.runs.find(run => run.attempts[0].adaptive.level === 'high');
+  assert.equal((await post('adaptive/evidence', { run: high.run, source: 'user', id: 'first-pass', revision: 2, verdict: 'fixes' })).status, 200);
+  await page.locator('#adaptive-results-apply').click();
+  await ready(results(page), "Results changed, so High wasn't applied. XHigh still runs next.");
+  assert.equal(await page.locator('#adaptive-results-apply').count(), 0, 'the stale suggestion is withdrawn');
+
+  // Automatic is its own opt-in and pauses on the correction, restoring XHigh for the next job.
+  seedTrial(stateHome);
+  await page.reload();
+  await classes(page);
+  await page.locator('#adaptive-auto-summary').click();
+  await page.locator('#adaptive-enable').click();
+  await ready(panel(page), 'Automatic is on. High runs next.');
+  await ready(panel(page), 'Automatic · High');
+  await job('automatic-1');
+  assert.equal(efforts().at(-1), 'high');
+  assert.equal((await post('adaptive/evidence', { run: high.run, source: 'user', id: 'first-pass', revision: 2, verdict: 'fixes' })).status, 200);
+  await page.reload();
+  await panel(page).locator('.adp-trio').waitFor();
+  await ready(panel(page), 'Automatic · Paused');
+  await ready(panel(page), 'Automatic paused because High fell below the quality limit. XHigh runs next.');
+  await shot(page, '#adaptive-panel', 'adaptive-automatic-paused');
+  await job('automatic-2');
+  assert.equal(efforts().at(-1), 'xhigh');
+
+  // A route edit wins over any older decision.
+  const edited = adaptiveConfig({ effort: 'high' });
+  save(edited);
+  await page.reload();
+  await panel(page).locator('.adp-trio').waitFor();
+  await ready(panel(page), 'Turned off because the primary route changed.');
+  await ready(panel(page), 'Off');
+
+  // Narrow screens keep everything inside the card.
+  seedTrial(stateHome);
+  save(adaptiveConfig());
+  const narrow = await open(375);
+  await narrow.getByRole('button', { name: /coding/ }).first().click();
+  await panel(narrow).locator('.adp-trio').waitFor();
+  const fits = selector => narrow.locator(selector).evaluate(node =>
+    [...node.querySelectorAll('*')].filter(child => child.getBoundingClientRect().right > window.innerWidth + 1).length);
+  assert.equal(await fits('#adaptive-panel'), 0, 'the Classes panel fits at 375px');
+  await analytics(narrow);
+  for (const selector of ['#adaptive-results']) {
+    const overflow = await narrow.locator(selector).evaluate(node =>
+      [...node.querySelectorAll('*')].filter(child => child.getBoundingClientRect().right > window.innerWidth + 1).length);
+    assert.equal(overflow, 0, `${selector} fits at 375px`);
+  }
+  await shot(narrow, '#adaptive-results', 'adaptive-results-375');
+  assert.equal(await narrow.locator('.adp-transpose').first().isVisible(), true);
+  assert.equal(await narrow.locator('.adp-breaks').first().isVisible(), false);
+
+  assert.deepEqual(errors, []);
+});

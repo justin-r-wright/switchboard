@@ -2,6 +2,10 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { analyticsHistory } from './analytics.js';
+import { evidenceSources, isLevel, verdicts, type Evidence } from '../adaptive.js';
+import {
+  AdaptiveConflict, AdaptiveInvalid, AdaptiveStateError, adaptiveAction, adaptiveView, evidenceFor, recordEvidence, type Action,
+} from '../adaptive-state.js';
 import { detectCapabilities } from '../capabilities.js';
 import { classToolServer, classToolsView } from '../class-tools.js';
 import { cliVersions, type LatestLookup } from '../cli-versions.js';
@@ -116,6 +120,77 @@ async function body(request: IncomingMessage, limit = maxBody): Promise<Record<s
   } catch {
     throw new HttpError(400, 'Invalid JSON');
   }
+}
+
+const adaptiveBody = 16 * 1024;
+
+function only(input: Record<string, unknown>, keys: string[]) {
+  const extra = Object.keys(input).find(key => !keys.includes(key));
+  if (extra) throw new HttpError(400, `Unexpected field: ${extra.slice(0, 40)}`);
+}
+
+function className(value: unknown): string {
+  if (typeof value !== 'string' || !value || value.length > 128) throw new HttpError(400, 'Expected a class name.');
+  return value;
+}
+
+function adaptiveRequest(input: Record<string, unknown>): { name: string; revision: number; configRevision: string; action: Action } {
+  only(input, ['class', 'revision', 'configRevision', 'action', 'mode', 'levels', 'evidence', 'confirm']);
+  const { revision, configRevision, action, mode, levels, evidence, confirm } = input;
+  if (!Number.isSafeInteger(revision) || (revision as number) < 0 || typeof configRevision !== 'string') {
+    throw new HttpError(400, 'Expected the class and config revisions.');
+  }
+  const base = { name: className(input.class), revision: revision as number, configRevision };
+  const evidenceId = () => {
+    if (typeof evidence !== 'string' || !/^[0-9a-f]{16}$/.test(evidence)) throw new HttpError(400, 'Expected an evidence revision.');
+    return evidence;
+  };
+  const confirmed = () => {
+    if (confirm !== true) throw new HttpError(400, 'This mode needs a separate confirmation.');
+    return true as const;
+  };
+  switch (action) {
+    case 'mode':
+      if (mode === 'recommend') return { ...base, action: { action, mode } };
+      if (mode === 'experiment') {
+        if (!Array.isArray(levels) || levels.length !== 2 || !levels.every(isLevel)) throw new HttpError(400, 'Choose both levels.');
+        return { ...base, action: { action, mode, levels, confirm: confirmed() } };
+      }
+      if (mode === 'automatic') return { ...base, action: { action, mode, evidence: evidenceId(), confirm: confirmed() } };
+      throw new HttpError(400, 'Unknown mode. Use Stop & revert to turn Adaptive Thinking off.');
+    case 'apply':
+    case 'dismiss':
+      return { ...base, action: { action, evidence: evidenceId() } };
+    case 'undo':
+    case 'stop':
+    case 'resume':
+      return { ...base, action: { action } };
+    default:
+      throw new HttpError(400, 'Unknown action.');
+  }
+}
+
+function evidenceRequest(input: Record<string, unknown>): Omit<Evidence, 'at'> {
+  only(input, ['run', 'source', 'id', 'revision', 'verdict', 'changeSha', 'rootRun', 'accepted', 'confirmed']);
+  const { run, source, id, revision, verdict, changeSha, rootRun, accepted, confirmed } = input;
+  if (typeof run !== 'string' || !runIdPattern.test(run)) throw new HttpError(400, 'Invalid run');
+  if (!evidenceSources.includes(source as Evidence['source'])) throw new HttpError(400, 'Invalid source');
+  if (id !== 'first-pass' && id !== 'check' && id !== 'fix') throw new HttpError(400, 'Invalid feedback ID');
+  if (!Number.isSafeInteger(revision) || (revision as number) < 1) throw new HttpError(400, 'Invalid revision');
+  if (verdict !== null && !verdicts.includes(verdict as Evidence['verdict'] & string)) throw new HttpError(400, 'Invalid result');
+  if (changeSha !== undefined && (typeof changeSha !== 'string' || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(changeSha))) {
+    throw new HttpError(400, 'Invalid change ID');
+  }
+  if (rootRun !== undefined && (typeof rootRun !== 'string' || !runIdPattern.test(rootRun))) throw new HttpError(400, 'Invalid run');
+  if (accepted !== undefined && typeof accepted !== 'boolean') throw new HttpError(400, 'Invalid acceptance');
+  if (confirmed !== undefined && confirmed !== true) throw new HttpError(400, 'Invalid confirmation');
+  return {
+    run, source: source as Evidence['source'], id, revision: revision as number, verdict: verdict as Evidence['verdict'],
+    ...(changeSha === undefined ? {} : { changeSha: changeSha as string }),
+    ...(rootRun === undefined ? {} : { rootRun: rootRun as string }),
+    ...(accepted === undefined ? {} : { accepted: accepted as boolean }),
+    ...(confirmed === undefined ? {} : { confirmed: true as const }),
+  };
 }
 
 function indexSavedTools() {
@@ -445,6 +520,23 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
       }
       case 'GET /api/config':
         return json(response, 200, configSnapshot());
+      case 'GET /api/adaptive':
+        return json(response, 200, adaptiveView(className(url.searchParams.get('class'))));
+      case 'PUT /api/adaptive': {
+        const { name, revision, configRevision, action } = adaptiveRequest(await body(request, adaptiveBody));
+        await adaptiveAction(name, revision, configRevision, action);
+        return json(response, 200, adaptiveView(name));
+      }
+      case 'GET /api/adaptive/evidence': {
+        const run = url.searchParams.get('run') ?? '';
+        if (!runIdPattern.test(run)) throw new HttpError(400, 'Invalid run');
+        return json(response, 200, evidenceFor(run));
+      }
+      case 'POST /api/adaptive/evidence': {
+        const input = evidenceRequest(await body(request, adaptiveBody));
+        const { changed } = await recordEvidence(input);
+        return json(response, 200, { changed, ...evidenceFor(input.run) });
+      }
       case 'POST /api/class-tools': {
         const { config } = await body(request);
         let draft: Config;
@@ -659,6 +751,9 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
       }
       if (error instanceof ToolAddError) return json(response, error.status, { error: error.code, ...error.details });
       if (error instanceof CredentialConflict) return json(response, 409, { error: error.message });
+      if (error instanceof AdaptiveConflict) return json(response, 409, { error: error.message });
+      if (error instanceof AdaptiveInvalid) return json(response, 400, { error: error.message });
+      if (error instanceof AdaptiveStateError) return json(response, 409, { error: 'Adaptive Thinking couldn’t read its saved state.' });
       if (error instanceof SecretStoreError) return json(response, 400, { error: error.code });
       if (error instanceof ConfigError) {
         return json(response, 422, { error: error.message, field: error.path, configPath: configPath() });

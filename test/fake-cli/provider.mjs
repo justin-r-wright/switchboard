@@ -700,6 +700,13 @@ child.unref();`;
           respond(request, JSON.parse(readFileSync(join(account, 'config.json'), 'utf8')));
           break;
         }
+        if (mode.startsWith('adaptive')) {
+          // Adaptive fixtures: `adaptive-low` leaves 10% of the window, `adaptive-unknown` reports no windows.
+          const used = mode === 'adaptive-low' ? 90 : 5;
+          respond(request, { ordinaryUsageAllowed: true, rateLimits: mode === 'adaptive-unknown' ? { limitId: 'codex' }
+            : { limitId: 'codex', primary: { usedPercent: used, resetsAt: reset } } });
+          break;
+        }
         respond(request, {
           ordinaryUsageAllowed: true,
           rateLimits: {
@@ -711,6 +718,12 @@ child.unref();`;
         });
         break;
       case 'model/list':
+        if (mode.startsWith('adaptive')) {
+          const efforts = mode === 'adaptive-xhigh-only' ? ['xhigh'] : ['low', 'medium', 'high', 'xhigh'];
+          respond(request, { data: [{ model: 'gpt-6.2-sol', displayName: 'Sol',
+            supportedReasoningEfforts: efforts.map(reasoningEffort => ({ reasoningEffort })) }] });
+          break;
+        }
         respond(request, { data: [{ model: 'gpt-6.2-sol', displayName: 'Sol', supportedReasoningEfforts: [{ reasoningEffort: 'xhigh' }] }] });
         break;
       case 'thread/resume':
@@ -751,6 +764,14 @@ child.unref();`;
         }
         model = request.params.model;
         resumed = request.params.threadId;
+        if (mode.startsWith('adaptive')) {
+          // Echo the requested level, and record it so tests can count requests per level.
+          const effort = request.params.config?.model_reasoning_effort ?? null;
+          appendFileSync('codex-efforts.jsonl', JSON.stringify({ mode, model, effort }) + '\n');
+          respond(request, { thread: { id: threadId }, model, modelProvider: 'openai',
+            reasoningEffort: mode === 'adaptive-mismatch' ? 'medium' : effort });
+          break;
+        }
         respond(request, { thread: { id: threadId }, model, modelProvider: 'openai',
           reasoningEffort: unknownTurnError || mode === 'turn-no-error' ? 'fixture-xhigh' : 'xhigh' });
         if (resumed && mode === 'usage') notify('thread/tokenUsage/updated', { turnId: 't0',
@@ -817,6 +838,10 @@ child.unref();`;
           notify('item/agentMessage/delta', { itemId: 'm1', delta: echoed });
           notify('turn/completed', { turn: { id: 't1', status: 'failed',
             error: { codexErrorInfo: 'other', message: 'Startup diagnostic ' + echoed } } });
+        } else if (mode === 'adaptive-cap') {
+          const error = { codexErrorInfo: 'usageLimitExceeded' };
+          notify('error', { error, willRetry: false });
+          notify('turn/completed', { turn: { id: 't1', status: 'failed', error } });
         } else if (['cap', 'inspect-cap', 'preprocessor-cap', 'outage'].includes(mode)) {
           const error = { codexErrorInfo: mode === 'outage' ? 'serverOverloaded' : 'usageLimitExceeded' };
           notify('error', { error, willRetry: false });

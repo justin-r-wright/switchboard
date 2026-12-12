@@ -137,6 +137,23 @@ Google can suspend accounts for this use.
 
 Antigravity is opt-in. If Antigravity reports a Terms of Service suspension, Switchboard blocks all Antigravity routes, including accounts added later.
 
+## Adaptive Thinking (beta)
+
+Adaptive Thinking compares two thinking levels on one class and tells you whether the lower level does the same work in less time. Every class starts **Off**, including after an upgrade. Each mode beyond Off is a separate opt-in on the class's primary route card in **Classes**:
+
+- **Off** runs the saved level.
+- **Recommend** shows a suggestion when finished results qualify. It never changes what runs.
+- **Experiment** runs a trial. Eligible jobs alternate between the saved level and the trial level in matched pairs.
+- **Automatic** runs the qualifying level when the class has a qualifying suggestion, and checks every job afterwards.
+
+Trials need a direct Codex primary route whose model supports both High and XHigh. The exact model, route order, per-run overrides and fallbacks stay as saved. Jobs that pass `--effort`, resume a session, or run without tools keep their own level and stay out of the trial. A trial stops at 100 pairs or 30 days, whichever comes first.
+
+Mark each finished run in **Runs**: **Worked**, **Needed fixes** (link and accept the later fix run), or **Failed**. **Analytics → Adaptive Thinking** shows the result. A level qualifies only when feedback covers at least 90% of both levels, coverage differs by 5 points or less, first-pass quality matches in every platform and size group, the worst-case 95% gap stays above −5 points, and time per accepted job falls by at least 15%. Sparse evidence gives no winner.
+
+A later correction that disqualifies the result withdraws the suggestion. A level you applied by hand stays with a warning and **Undo**. Automatic pauses and goes back to the saved level. It also pauses on a usage cap, on unknown or low remaining capacity (20% or less), on a model or level mismatch, and when the latest 10 evaluated jobs fall 10 points below the saved level's trial result. **Undo** goes back to the saved level and keeps the results. **Stop & revert** turns the class Off. Changing the primary route turns the class Off.
+
+Adaptive state lives in the private state directory as `adaptive.json`, beside `runs.jsonl`. It never changes `config.json`.
+
 ## CLI updates
 
 Switchboard checks the installed Claude, Codex, OpenCode, and Antigravity CLI

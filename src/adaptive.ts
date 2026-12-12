@@ -1,0 +1,386 @@
+import { createHash } from 'node:crypto';
+import type { RouteLog, RunLog } from './state.js';
+
+// Adaptive Thinking results. Everything here is a pure function of the trial record, the local run
+// summaries and the locally recorded verdicts, so a correction recomputes every number the same way.
+
+export const levels = ['high', 'xhigh'] as const;
+export type Level = typeof levels[number];
+export const isLevel = (value: unknown): value is Level => levels.includes(value as Level);
+export const verdicts = ['worked', 'fixes', 'failed'] as const;
+export type Verdict = typeof verdicts[number];
+export const evidenceSources = ['user', 'test', 'verifier', 'task'] as const;
+export type EvidenceSource = typeof evidenceSources[number];
+
+/** One locally recorded judgment. `id` is `first-pass`, `check` or `fix`. A `fix` record links `run` to `rootRun`. */
+export type Evidence = {
+  run: string;
+  source: EvidenceSource;
+  id: 'first-pass' | 'check' | 'fix';
+  revision: number;
+  verdict: Verdict | null;
+  changeSha?: string;
+  rootRun?: string;
+  accepted?: boolean;
+  confirmed?: true;
+  at: string;
+};
+
+export type Pair = {
+  group: string;
+  order: [Level, Level];
+  runs: [string | null, string | null];
+  /** `platform:task` of the job that took each slot, so a rerun of that task reuses the level. */
+  tasks?: [string | null, string | null];
+};
+
+export type Trial = {
+  id: string;
+  started: string;
+  ends: string;
+  saved: Level;
+  candidate: Level;
+  model: string;
+  pairs: Pair[];
+  closed?: { at: string; reason: 'pairs' | 'time' | 'stopped' };
+};
+
+export const trialPairs = 100;
+export const trialDays = 30;
+const minimumCoverage = 0.9;
+const maximumCoverageGap = 0.05;
+const qualityLimit = -0.05;
+const requiredSaving = 0.15;
+const declineAfter = 10;
+const declinePoints = 0.1;
+
+export function wilson(successes: number, total: number, z = 1.96): [number, number] | undefined {
+  if (!total) return;
+  const p = successes / total;
+  const z2 = z * z;
+  const denominator = 1 + z2 / total;
+  const center = (p + z2 / (2 * total)) / denominator;
+  const half = z * Math.sqrt(p * (1 - p) / total + z2 / (4 * total * total)) / denominator;
+  return [Math.max(0, center - half), Math.min(1, center + half)];
+}
+
+const points = (value: number) => Math.round(value * 10000) / 100;
+
+export type Category = 'eligible' | 'pending' | 'cancelled' | 'error' | 'review' | 'quota' | 'fallback' | 'mismatch' | 'ambiguous';
+export type JobResult = {
+  root: string;
+  level: Level;
+  group: string;
+  pair: number;
+  slot: 0 | 1;
+  runs: string[];
+  category: Category;
+  verdict: Verdict | 'conflict' | null;
+  sources: EvidenceSource[];
+  accepted: 'first' | 'fix' | null;
+  fixes: { run: string; seconds?: number; accepted: boolean }[];
+  seconds?: number;
+  tokens?: { input: number; output: number; partial: boolean };
+  retries: number;
+  changeSha?: string;
+};
+
+export type Arm = {
+  level: Level;
+  assigned: number;
+  eligible: number;
+  evaluated: number;
+  unknown: number;
+  conflicts: number;
+  firstPass: number;
+  fixes: number;
+  failed: number;
+  accepted: number;
+  interval?: [number, number];
+  seconds: number;
+  timingComplete: boolean;
+  secondsPerAcceptance?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  tokensPartial: boolean;
+  retries: number;
+  linkedFixes: number;
+  excluded: Record<Exclude<Category, 'eligible'>, number>;
+};
+
+export type FailureCode = 'sparse' | 'coverage' | 'groups' | 'first_pass' | 'quality' | 'worst_case' | 'conflict' | 'timing';
+export type Gates = {
+  qualifies: boolean;
+  /** The first failing check, in the order the rules list them. */
+  failure?: FailureCode;
+  coverage: { ok: boolean; coverage: [number | null, number | null]; gap: number | null; groups: GroupRow[] };
+  quality: { ok: boolean; difference: number | null; gap: number | null; worstGap: number | null };
+  timing: { ok: boolean; saving: number | null };
+};
+export type GroupRow = { group: string; candidate: [number, number]; saved: [number, number]; ok: boolean };
+
+export type TrialResult = {
+  jobs: JobResult[];
+  candidate: Arm;
+  saved: Arm;
+  pairs: { total: number; complete: number; incomplete: number };
+  gates: Gates;
+  decline: boolean;
+  evidence: string;
+};
+
+function runSeconds(run: RunLog | undefined): number | undefined {
+  if (!run) return;
+  const seconds = (Date.parse(run.ended) - Date.parse(run.started)) / 1000;
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
+}
+
+function category(run: RunLog | undefined, level: Level): Category {
+  if (!run) return 'pending';
+  if (run.cancelled) return 'cancelled';
+  if (run.outcome === 'review') return 'review';
+  const [first] = run.attempts as (RouteLog | undefined)[];
+  if (!first) return 'error';
+  if (first.quotaSkipped || first.outcome === 'cap') return 'quota';
+  if (run.attempts.length > 1) return 'fallback';
+  if (first.outcome !== 'ok' || run.outcome !== 'ok') return 'error';
+  if (first.adaptive?.level !== level || first.effortRan !== level || first.effortConfirmed !== true ||
+      first.modelConfirmed !== true || first.modelRan !== first.model) return 'mismatch';
+  return 'eligible';
+}
+
+/** Keep the newest record for each run, source and ID. Cleared verdicts and unlinked fixes drop out. */
+export function activeEvidence(records: Iterable<Evidence>) {
+  const verdicts = new Map<string, Evidence[]>();
+  const fixes = new Map<string, Evidence[]>();
+  for (const record of records) {
+    if (record.id === 'fix') {
+      if (record.rootRun) (fixes.get(record.rootRun) ?? fixes.set(record.rootRun, []).get(record.rootRun)!).push(record);
+    } else if (record.verdict) {
+      (verdicts.get(record.run) ?? verdicts.set(record.run, []).get(record.run)!).push(record);
+    }
+  }
+  return { verdicts, fixes };
+}
+
+function combine(records: Evidence[]): { verdict: JobResult['verdict']; sources: EvidenceSource[] } {
+  const values = new Set(records.map(record => record.verdict));
+  const sources = [...new Set(records.map(record => record.source))];
+  if (!values.size) return { verdict: null, sources };
+  return { verdict: values.size === 1 ? [...values][0] : 'conflict', sources };
+}
+
+function tokenTotal(runs: (RunLog | undefined)[]): JobResult['tokens'] {
+  let input = 0;
+  let output = 0;
+  let partial = false;
+  for (const run of runs) {
+    if (!run) return;
+    for (const attempt of run.attempts) {
+      if (!attempt.started) continue;
+      if (attempt.tokens?.input === undefined || attempt.tokens.output === undefined) return;
+      input += attempt.tokens.input;
+      output += attempt.tokens.output;
+      if (attempt.usageSource !== 'final') partial = true;
+    }
+  }
+  return { input, output, partial };
+}
+
+/** Runs that joined a slot later: reruns of the same task carry their first run's ID as `root`. */
+export function rerunIndex(runs: Iterable<RunLog>) {
+  const reruns = new Map<string, RunLog[]>();
+  for (const run of runs) {
+    const root = run.attempts[0]?.adaptive?.root;
+    if (root && root !== run.run) (reruns.get(root) ?? reruns.set(root, []).get(root)!).push(run);
+  }
+  return reruns;
+}
+
+export function jobResult(root: string, level: Level, runs: Map<string, RunLog>, reruns: Map<string, RunLog[]>,
+  evidence: ReturnType<typeof activeEvidence>, place: Pick<JobResult, 'group' | 'pair' | 'slot'>): JobResult {
+  const first = runs.get(root);
+  const chain = [first, ...(reruns.get(root) ?? [])].filter((run): run is RunLog => Boolean(run))
+    .sort((a, b) => Date.parse(a.started) - Date.parse(b.started));
+  const last = chain.at(-1);
+  const agents = new Set(chain.map(run => run.origin?.agentId ?? ''));
+  const jobCategory = agents.size > 1 ? 'ambiguous' as const : category(last, level);
+  const records = chain.flatMap(run => evidence.verdicts.get(run.run) ?? []);
+  const { verdict, sources } = combine(records);
+  const fixRecords = chain.flatMap(run => evidence.fixes.get(run.run) ?? []);
+  const fixes = fixRecords.map(record => ({
+    run: record.run, seconds: runSeconds(runs.get(record.run)), accepted: record.accepted === true,
+  }));
+  const accepted = verdict === 'worked' ? 'first' as const
+    : (verdict === 'fixes' || verdict === 'failed') && fixes.some(fix => fix.accepted) ? 'fix' as const : null;
+  const durations = [...chain.map(runSeconds), ...fixes.map(fix => fix.seconds)];
+  const seconds = chain.length && durations.every(value => value !== undefined)
+    ? durations.reduce<number>((sum, value) => sum + value!, 0) : undefined;
+  return {
+    root, level, ...place, runs: chain.map(run => run.run), category: jobCategory, verdict, sources, accepted, fixes, seconds,
+    tokens: tokenTotal([...chain, ...fixRecords.map(record => runs.get(record.run))]),
+    retries: Math.max(0, chain.length - 1),
+    changeSha: last?.changeSha,
+  };
+}
+
+function emptyExcluded(): Arm['excluded'] {
+  return { pending: 0, cancelled: 0, error: 0, review: 0, quota: 0, fallback: 0, mismatch: 0, ambiguous: 0 };
+}
+
+export function arm(level: Level, jobs: JobResult[]): Arm {
+  const mine = jobs.filter(job => job.level === level);
+  const eligible = mine.filter(job => job.category === 'eligible');
+  const evaluated = eligible.filter(job => job.verdict !== null && job.verdict !== 'conflict');
+  const excluded = emptyExcluded();
+  for (const job of mine) if (job.category !== 'eligible') excluded[job.category]++;
+  const firstPass = evaluated.filter(job => job.verdict === 'worked').length;
+  const accepted = evaluated.filter(job => job.accepted).length;
+  const timingComplete = evaluated.length > 0 && evaluated.every(job => job.seconds !== undefined);
+  const seconds = evaluated.reduce((sum, job) => sum + (job.seconds ?? 0), 0);
+  const tokens = evaluated.every(job => job.tokens) && evaluated.length ? evaluated.map(job => job.tokens!) : undefined;
+  return {
+    level,
+    assigned: mine.length,
+    eligible: eligible.length,
+    evaluated: evaluated.length,
+    unknown: eligible.length - evaluated.length,
+    conflicts: eligible.filter(job => job.verdict === 'conflict').length,
+    firstPass,
+    fixes: evaluated.filter(job => job.verdict === 'fixes').length,
+    failed: evaluated.filter(job => job.verdict === 'failed').length,
+    accepted,
+    interval: wilson(firstPass, evaluated.length),
+    seconds,
+    timingComplete,
+    secondsPerAcceptance: timingComplete && accepted ? seconds / accepted : undefined,
+    inputTokens: tokens?.reduce((sum, value) => sum + value.input, 0),
+    outputTokens: tokens?.reduce((sum, value) => sum + value.output, 0),
+    tokensPartial: Boolean(tokens?.some(value => value.partial)),
+    retries: mine.reduce((sum, job) => sum + job.retries, 0),
+    linkedFixes: evaluated.reduce((sum, job) => sum + job.fixes.length, 0),
+    excluded,
+  };
+}
+
+const rate = (arm: Pick<Arm, 'firstPass' | 'evaluated'>) => arm.evaluated ? arm.firstPass / arm.evaluated : undefined;
+
+export function gates(candidate: Arm, saved: Arm, jobs: JobResult[]): Gates {
+  const coverage: [number | null, number | null] = [
+    candidate.eligible ? candidate.evaluated / candidate.eligible : null,
+    saved.eligible ? saved.evaluated / saved.eligible : null,
+  ];
+  const coverageGap = coverage[0] === null || coverage[1] === null ? null : Math.abs(coverage[0] - coverage[1]);
+  const groupNames = [...new Set(jobs.filter(job => job.category === 'eligible').map(job => job.group))].sort();
+  const groups = groupNames.map(group => {
+    const tally = (level: Level): [number, number] => {
+      const evaluated = jobs.filter(job => job.group === group && job.level === level && job.category === 'eligible' &&
+        job.verdict !== null && job.verdict !== 'conflict');
+      return [evaluated.filter(job => job.verdict === 'worked').length, evaluated.length];
+    };
+    const mine = tally(candidate.level);
+    const theirs = tally(saved.level);
+    return { group, candidate: mine, saved: theirs,
+      ok: mine[1] > 0 && theirs[1] > 0 && mine[0] / mine[1] >= theirs[0] / theirs[1] };
+  });
+  const sparse = candidate.assigned < trialPairs || saved.assigned < trialPairs;
+  const covered = !sparse && coverage.every(value => value !== null && value >= minimumCoverage) &&
+    coverageGap !== null && coverageGap <= maximumCoverageGap;
+  const groupsOk = groups.length > 0 && groups.every(group => group.ok);
+  const candidateRate = rate(candidate);
+  const savedRate = rate(saved);
+  const difference = candidateRate === undefined || savedRate === undefined ? null : candidateRate - savedRate;
+  const gap = candidate.interval && saved.interval ? candidate.interval[0] - saved.interval[1] : null;
+  // Worst case: every eligible job without a verdict is a miss for the candidate and a pass for the saved level.
+  const worstCandidate = wilson(candidate.firstPass, candidate.eligible);
+  const worstSaved = wilson(saved.firstPass + saved.unknown, saved.eligible);
+  const worstGap = worstCandidate && worstSaved ? worstCandidate[0] - worstSaved[1] : null;
+  const qualityOk = difference !== null && difference >= 0 && gap !== null && gap >= qualityLimit &&
+    worstGap !== null && worstGap >= qualityLimit;
+  const saving = candidate.secondsPerAcceptance !== undefined && saved.secondsPerAcceptance
+    ? 1 - candidate.secondsPerAcceptance / saved.secondsPerAcceptance : null;
+  const timingOk = candidate.timingComplete && saved.timingComplete && saving !== null && saving >= requiredSaving - 1e-9;
+  const conflicts = candidate.conflicts + saved.conflicts > 0;
+  const failure: FailureCode | undefined = sparse ? 'sparse'
+    : conflicts && !(covered && groupsOk && qualityOk) ? 'conflict'
+    : !covered ? 'coverage'
+    : difference === null || difference < 0 ? 'first_pass'
+    : !groupsOk ? 'groups'
+    : gap === null || gap < qualityLimit ? 'quality'
+    : worstGap === null || worstGap < qualityLimit ? 'worst_case'
+    : !timingOk ? 'timing' : undefined;
+  return {
+    qualifies: !failure,
+    failure,
+    coverage: { ok: covered && groupsOk, coverage, gap: coverageGap, groups },
+    quality: { ok: qualityOk, difference, gap, worstGap },
+    timing: { ok: timingOk, saving },
+  };
+}
+
+export function declined(candidate: Arm, saved: Arm): boolean {
+  const mine = rate(candidate);
+  const theirs = rate(saved);
+  return candidate.evaluated >= declineAfter && saved.evaluated >= declineAfter && mine !== undefined &&
+    theirs !== undefined && theirs - mine >= declinePoints - 1e-9;
+}
+
+export function evaluateTrial(trial: Trial, runs: Map<string, RunLog>, records: Iterable<Evidence>): TrialResult {
+  const evidence = activeEvidence(records);
+  const reruns = rerunIndex(runs.values());
+  const jobs: JobResult[] = [];
+  trial.pairs.forEach((pair, index) => {
+    pair.runs.forEach((root, slot) => {
+      if (root) jobs.push(jobResult(root, pair.order[slot], runs, reruns, evidence, { group: pair.group, pair: index, slot: slot as 0 | 1 }));
+    });
+  });
+  const candidate = arm(trial.candidate, jobs);
+  const saved = arm(trial.saved, jobs);
+  const complete = trial.pairs.filter(pair => pair.runs.every(Boolean)).length;
+  const digest = createHash('sha256').update(JSON.stringify([trial.id, jobs.map(job =>
+    [job.root, job.category, job.verdict, job.accepted, job.seconds, job.fixes.length])])).digest('hex').slice(0, 16);
+  return {
+    jobs, candidate, saved,
+    pairs: { total: trial.pairs.length, complete, incomplete: trial.pairs.length - complete },
+    gates: gates(candidate, saved, jobs),
+    decline: declined(candidate, saved),
+    evidence: digest,
+  };
+}
+
+/** Post-adoption check: the latest 10 evaluated jobs at the adopted level against the saved level's trial rate. */
+export function recentDrop(adopted: JobResult[], saved: Arm): boolean {
+  const evaluated = adopted.filter(job => job.category === 'eligible' && job.verdict !== null && job.verdict !== 'conflict')
+    .slice(-declineAfter);
+  const theirs = rate(saved);
+  if (evaluated.length < declineAfter || theirs === undefined) return false;
+  const mine = evaluated.filter(job => job.verdict === 'worked').length / evaluated.length;
+  return theirs - mine >= declinePoints - 1e-9;
+}
+
+export type HistoryRow = { level: Level; eligible: number; evaluated: number; unknown: number; firstPass: number;
+  interval?: [number, number] };
+
+/** Observational history for Recommend: completed primary runs of the class, grouped by the level that ran. */
+export function historyRows(className: string, runs: Iterable<RunLog>, records: Iterable<Evidence>, since: number): HistoryRow[] {
+  const evidence = activeEvidence(records);
+  const list = [...runs];
+  return levels.map(level => {
+    let eligible = 0;
+    let firstPass = 0;
+    let evaluated = 0;
+    for (const run of list) {
+      const [first] = run.attempts;
+      if (run.class !== className || Date.parse(run.started) < since || run.outcome !== 'ok' || run.attempts.length !== 1 ||
+          first?.provider !== 'codex' || first.outcome !== 'ok' || first.effortRan !== level || first.adaptive?.root) continue;
+      eligible++;
+      const { verdict } = combine(evidence.verdicts.get(run.run) ?? []);
+      if (verdict === null || verdict === 'conflict') continue;
+      evaluated++;
+      if (verdict === 'worked') firstPass++;
+    }
+    return { level, eligible, evaluated, unknown: eligible - evaluated, firstPass, interval: wilson(firstPass, evaluated) };
+  });
+}
+
+export const percent = points;

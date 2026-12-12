@@ -1,0 +1,99 @@
+// Synthetic Adaptive Thinking fixtures. Every run, verdict and timing here is made up for tests.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const model = 'gpt-6.2-sol';
+export const codexBin = fileURLToPath(new URL('./fake-cli/codex', import.meta.url));
+export const group = 'multica|agent-1|small';
+export const trialId = 't_seed';
+const dayMs = 24 * 60 * 60 * 1000;
+
+/** A config whose `coding` primary is a direct Codex route. `home` picks the fake Codex mode. */
+export function adaptiveConfig({ home = 'adaptive', effort = 'xhigh', backup = false } = {}) {
+  const accounts = [{ id: 'codex', provider: 'codex', home, bin: codexBin }];
+  const routes = [{ account: 'codex', model, effort }];
+  if (backup) {
+    accounts.push({ id: 'backup', provider: 'codex', home: 'adaptive-backup', bin: codexBin });
+    routes.push({ account: 'backup', model, effort: 'medium' });
+  }
+  return { version: 1, accounts, classes: [
+    { name: 'coding', routes },
+    { name: 'review', routes: [{ account: 'codex', model, effort: 'high' }] },
+  ] };
+}
+
+export function makeCodexHomes(configHome, config) {
+  for (const account of config.accounts) mkdirSync(join(configHome, 'switchboard', account.home), { recursive: true });
+}
+
+/** Levels the fake Codex was asked for in `cwd`, in order, for one fake home. */
+export function requestedEfforts(cwd, home = 'adaptive') {
+  const path = join(cwd, 'codex-efforts.jsonl');
+  return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    .filter(entry => entry.mode === home).map(entry => entry.effort) : [];
+}
+
+export function seededRun({ run, level, saved = 'xhigh', trial, pair, slot, started, seconds = 100,
+  agentId = 'agent-1', taskId = run, className = 'coding', attempt = {}, extra = {} }) {
+  const ended = new Date(Date.parse(started) + seconds * 1000).toISOString();
+  return {
+    run, class: className, platform: 'multica', started, ended, outcome: 'ok', origin: { agentId, taskId }, trial,
+    attempts: [{
+      provider: 'codex', account: 'codex', model, effort: saved, outcome: 'ok', reason: 'ok', started, ended,
+      modelRan: model, effortRan: level, modelConfirmed: true, effortConfirmed: true, usageSource: 'final',
+      tokens: { input: 1000, output: 200 }, adaptive: { kind: 'trial', level, saved, trial, pair, slot }, ...attempt,
+    }],
+    ...extra,
+  };
+}
+
+export const firstPass = (run, verdict, revision = 1, source = 'user') =>
+  ({ run, source, id: 'first-pass', revision, verdict, at: new Date().toISOString() });
+
+/**
+ * Seeds a trial straight into private state. `verdict(level, pair, slot)` returns a verdict or null.
+ * `start` defaults to two days ago so an open trial is still inside its 30 days.
+ */
+export function buildTrial({
+  pairs = 100, saved = 'xhigh', candidate = 'high', seconds = { high: 80, xhigh: 100 }, verdict = () => 'worked',
+  closed = true, start = Date.now() - 2 * dayMs, groupOf = () => group, mode = 'experiment', runPatch = () => ({}),
+  extraRuns = [], classState = {},
+} = {}) {
+  const runs = [];
+  const evidence = {};
+  const list = [];
+  for (let index = 0; index < pairs; index++) {
+    const order = index % 2 ? [saved, candidate] : [candidate, saved];
+    const ids = [0, 1].map(slot => `r_seed-${index}-${slot}`);
+    ids.forEach((run, slot) => {
+      const level = order[slot];
+      const started = new Date(start + (index * 2 + slot) * 60_000).toISOString();
+      runs.push(seededRun({ run, level, saved, trial: trialId, pair: index, slot, started, seconds: seconds[level], ...runPatch(level, index, slot) }));
+      const value = verdict(level, index, slot);
+      if (value) evidence[`${run}|user|first-pass`] = firstPass(run, value);
+    });
+    list.push({ group: groupOf(index), order, runs: ids, tasks: ids.map(id => `multica:${id}`) });
+  }
+  const trial = {
+    id: trialId, started: new Date(start).toISOString(), ends: new Date(start + 30 * dayMs).toISOString(),
+    saved, candidate, model, pairs: list,
+    ...(closed ? { closed: { at: new Date(start + 2 * dayMs).toISOString(), reason: 'pairs' } } : {}),
+  };
+  const state = { mode, revision: 1, route: JSON.stringify(['codex', 'codex', model, saved]), trial, ...classState };
+  const file = { version: 1, classes: { coding: state }, evidence };
+  return { runs: [...runs, ...extraRuns], file, trial };
+}
+
+export function seedTrial(stateHome, options) {
+  const built = buildTrial(options);
+  writeState(stateHome, built.runs, built.file);
+  return built;
+}
+
+export function writeState(stateHome, runs, file) {
+  const dir = join(stateHome, 'switchboard');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(dir, 'runs.jsonl'), runs.map(run => JSON.stringify(run) + '\n').join(''), { mode: 0o600 });
+  if (file) writeFileSync(join(dir, 'adaptive.json'), JSON.stringify(file), { mode: 0o600 });
+}

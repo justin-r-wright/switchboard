@@ -1,0 +1,596 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { evaluateTrial, percent, wilson } from '../dist/adaptive.js';
+import {
+  AdaptiveConflict, AdaptiveInvalid, AdaptiveStateError, adaptiveAction, adaptivePath, adaptiveView, groupKey, readAdaptive,
+  changeSha, recordEvidence, unchangedRun,
+} from '../dist/adaptive-state.js';
+import { saveConfig, settingsSnapshot } from '../dist/config.js';
+import { runClass } from '../dist/router.js';
+import { readRuns } from '../dist/state.js';
+import { uiAccess } from '../dist/ui/access.js';
+import { createUiServer } from '../dist/ui/server.js';
+import {
+  adaptiveConfig, buildTrial, group, makeCodexHomes, requestedEfforts, seedTrial, seededRun, trialId, writeState,
+} from './adaptive-fixtures.mjs';
+import { uiHeaders } from './ui-access.mjs';
+
+const dayMs = 24 * 60 * 60 * 1000;
+
+function isolate(t, config = adaptiveConfig()) {
+  const root = mkdtempSync(join(tmpdir(), 'switchboard-adaptive-'));
+  const previous = { config: process.env.XDG_CONFIG_HOME, state: process.env.XDG_STATE_HOME };
+  const configHome = join(root, 'config');
+  const stateHome = join(root, 'state');
+  process.env.XDG_CONFIG_HOME = configHome;
+  process.env.XDG_STATE_HOME = stateHome;
+  const cwd = join(root, 'work');
+  mkdirSync(cwd);
+  t.after(() => {
+    for (const [name, value] of [['XDG_CONFIG_HOME', previous.config], ['XDG_STATE_HOME', previous.state]]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const save = next => { saveConfig(next); makeCodexHomes(configHome, next); };
+  if (config) save(config);
+  const job = ({ className = 'coding', taskId = `task-${randomUUID()}`, agentId = 'agent-1', ...extra } = {}) =>
+    runClass(className, { cwd, platform: 'multica', prompt: 'fixture prompt', origin: { agentId, taskId }, ...extra });
+  return {
+    root, cwd, configHome, stateHome, save, job,
+    efforts: home => requestedEfforts(cwd, home),
+    view: (name = 'coding') => adaptiveView(name),
+    act: async (action, name = 'coding') => {
+      const view = adaptiveView(name);
+      await adaptiveAction(name, view.revision, view.configRevision, action);
+      return adaptiveView(name);
+    },
+    configText: () => readFileSync(join(configHome, 'switchboard', 'config.json'), 'utf8'),
+  };
+}
+
+const lastRun = () => readRuns(1)[0];
+const runMap = runs => new Map(runs.map(run => [run.run, run]));
+const evaluate = built => evaluateTrial(built.trial, runMap(built.runs), Object.values(built.file.evidence));
+const highRuns = runs => runs.filter(run => run.attempts[0].adaptive?.level === 'high');
+
+/** The worked correction: one High job moves from Worked to Needed fixes, with a linked 60-second accepted fix. */
+function correction(runs) {
+  const corrected = highRuns(runs)[0];
+  const fix = seededRun({
+    run: 'r_fix-1', level: 'xhigh', started: new Date(Date.now() - 60 * 60_000).toISOString(), seconds: 60,
+    attempt: { adaptive: undefined },
+  });
+  return {
+    corrected, fix,
+    feedback: { run: corrected.run, source: 'user', id: 'first-pass', revision: 2, verdict: 'fixes' },
+    link: { run: fix.run, source: 'user', id: 'fix', revision: 1, verdict: null, rootRun: corrected.run, accepted: true },
+  };
+}
+
+// ---------- Metrics ----------
+
+test('Wilson intervals match the published worked values', () => {
+  const [low] = wilson(100, 100);
+  assert.equal(percent(low), 96.3);
+  const [lower, upper] = wilson(99, 100);
+  assert.equal(percent(lower), 94.55);
+  assert.equal(percent(upper), 99.82);
+  assert.equal(wilson(0, 0), undefined);
+});
+
+test('the worked correction withdraws High despite the time saving', () => {
+  const built = buildTrial();
+  const before = evaluate(built);
+  assert.equal(before.gates.qualifies, true);
+  assert.equal(percent(before.gates.quality.gap), -3.7);
+  assert.equal(before.candidate.secondsPerAcceptance, 80);
+  assert.equal(before.saved.secondsPerAcceptance, 100);
+  assert.equal(percent(before.gates.timing.saving), 20);
+
+  const { corrected, fix, feedback, link } = correction(built.runs);
+  const at = new Date().toISOString();
+  const records = [...Object.values(built.file.evidence).filter(entry => entry.run !== corrected.run),
+    { ...feedback, at }, { ...link, at }];
+  const after = evaluateTrial(built.trial, runMap([...built.runs, fix]), records);
+  assert.equal(after.gates.qualifies, false);
+  assert.equal(after.gates.failure, 'first_pass');
+  assert.equal(after.candidate.firstPass, 99);
+  assert.equal(after.candidate.fixes, 1);
+  assert.equal(after.candidate.accepted, 100);
+  assert.equal(after.candidate.evaluated, 100);
+  assert.equal(after.candidate.seconds, 8060);
+  assert.equal(after.candidate.secondsPerAcceptance, 80.6);
+  assert.equal(percent(after.gates.quality.gap), -5.45);
+  assert.equal(percent(after.gates.timing.saving), 19.4);
+  assert.notEqual(after.evidence, before.evidence);
+});
+
+test('sparse, mixed-difficulty, other-model, faster-but-worse and thin-feedback trials name no winner', () => {
+  const failure = options => evaluate(buildTrial(options)).gates.failure;
+  assert.equal(failure({ pairs: 99 }), 'sparse');
+  assert.equal(failure({ verdict: (level, pair) => level === 'high' && pair < 5 ? 'failed' : 'worked' }), 'first_pass');
+  // High is ahead overall (97 against 95) but behind on the larger prompts.
+  assert.equal(failure({
+    groupOf: pair => pair < 50 ? group : 'multica|agent-1|large',
+    verdict: (level, pair) => (level === 'xhigh' && pair < 5) || (level === 'high' && pair >= 50 && pair < 53) ? 'fixes' : 'worked',
+  }), 'groups');
+  const otherModel = evaluate(buildTrial({ runPatch: level => level === 'high' ? { attempt: { modelRan: 'gpt-other' } } : {} }));
+  assert.equal(otherModel.gates.failure, 'coverage');
+  assert.equal(otherModel.candidate.excluded.mismatch, 100);
+  assert.equal(otherModel.candidate.eligible, 0);
+  assert.equal(failure({ verdict: (level, pair) => level === 'high' && pair < 30 && pair % 2 === 0 ? null : 'worked' }), 'coverage');
+  assert.equal(failure({ seconds: { high: 90, xhigh: 100 } }), 'timing');
+  // 10 unscored jobs per level: fine as observed, but not when every unknown is a High miss and an XHigh pass.
+  assert.equal(failure({ verdict: (_, pair) => pair >= 90 ? null : 'worked' }), 'worst_case');
+});
+
+test('exclusions, conflicts, reruns and agent ambiguity count once per root', () => {
+  const built = buildTrial({ pairs: 6 });
+  const [cancelled, review, quota, fallback] = highRuns(built.runs);
+  cancelled.cancelled = true;
+  review.outcome = 'review';
+  quota.attempts[0].outcome = 'cap';
+  fallback.attempts.push({ ...fallback.attempts[0], account: 'backup', adaptive: undefined });
+  const [conflicted, ambiguousRoot, rerunRoot] = built.runs.filter(run => run.attempts[0].adaptive.level === 'xhigh');
+  built.file.evidence[`${conflicted.run}|test|check`] = { run: conflicted.run, source: 'test', id: 'check', revision: 1,
+    verdict: 'failed', at: new Date().toISOString() };
+  const later = run => new Date(Date.parse(run.started) + 3600_000).toISOString();
+  const rerun = (root, run, agentId) => seededRun({ run, level: 'xhigh', trial: trialId, started: later(root), seconds: 30,
+    agentId, attempt: { adaptive: { ...root.attempts[0].adaptive, root: root.run } } });
+  built.runs.push(rerun(rerunRoot, 'r_rerun-1', 'agent-1'), rerun(ambiguousRoot, 'r_rerun-2', 'agent-2'));
+  const result = evaluate(built);
+  const { excluded } = result.candidate;
+  assert.deepEqual([excluded.cancelled, excluded.review, excluded.quota, excluded.fallback], [1, 1, 1, 1]);
+  assert.equal(result.candidate.eligible, 2);
+  const job = root => result.jobs.find(entry => entry.root === root.run);
+  assert.equal(job(conflicted).verdict, 'conflict');
+  assert.deepEqual(job(conflicted).sources.sort(), ['test', 'user']);
+  assert.equal(result.saved.conflicts, 1);
+  assert.equal(job(ambiguousRoot).category, 'ambiguous');
+  assert.deepEqual(job(rerunRoot).runs, [rerunRoot.run, 'r_rerun-1']);
+  assert.equal(job(rerunRoot).retries, 1);
+  assert.equal(job(rerunRoot).seconds, 130);
+  assert.equal(result.jobs.length, 12);
+});
+
+test('a 10-point first-pass drop after 10 evaluations each pauses the trial', () => {
+  const declined = buildTrial({ pairs: 10, closed: false, verdict: (level, pair) => level === 'high' && pair === 0 ? 'failed' : 'worked' });
+  assert.equal(evaluate(declined).decline, true);
+  const steady = buildTrial({ pairs: 20, closed: false, verdict: (level, pair) => level === 'high' && pair === 0 ? 'failed' : 'worked' });
+  assert.equal(evaluate(steady).decline, false);
+});
+
+// ---------- Routing ----------
+
+test('Off and Recommend send identical requests and leave config untouched', async t => {
+  const f = isolate(t);
+  const config = f.configText();
+  const view = f.view();
+  assert.equal(view.mode, 'off');
+  assert.equal(view.next, 'xhigh');
+  assert.equal(view.result, undefined);
+  assert.deepEqual(view.history.rows.map(row => row.eligible), [0, 0]);
+  assert.equal(existsSync(adaptivePath()), false, 'reading never enrolls');
+  await f.job();
+  assert.equal(lastRun().attempts[0].adaptive, undefined);
+  const recommend = await f.act({ action: 'mode', mode: 'recommend' });
+  assert.equal(recommend.mode, 'recommend');
+  assert.equal(recommend.suggested, null);
+  await f.job();
+  assert.equal(lastRun().attempts[0].adaptive, undefined);
+  assert.deepEqual(f.efforts(), ['xhigh', 'xhigh']);
+  assert.equal(f.configText(), config);
+  assert.equal(statSync(adaptivePath()).mode & 0o777, 0o600);
+  // History is observational: the Recommend run shows up, and a verdict for it scores it.
+  await recordEvidence({ run: lastRun().run, source: 'user', id: 'first-pass', revision: 1, verdict: 'worked' });
+  const [, xhigh] = f.view().history.rows;
+  assert.deepEqual([xhigh.level, xhigh.eligible, xhigh.evaluated, xhigh.firstPass], ['xhigh', 2, 1, 1]);
+});
+
+test('Experiment fills the last pair through the router, then closes at 100 pairs', async t => {
+  const f = isolate(t);
+  seedTrial(f.stateHome, { pairs: 99, closed: false });
+  assert.equal(f.view().next, 'random');
+  await f.job();
+  const first = lastRun();
+  await f.job();
+  const second = lastRun();
+  assert.deepEqual([first, second].map(run => run.attempts.length), [1, 1]);
+  assert.deepEqual(f.efforts().sort(), ['high', 'xhigh']);
+  for (const run of [first, second]) {
+    const [attempt] = run.attempts;
+    assert.equal(run.trial, trialId);
+    assert.equal(attempt.effort, 'xhigh', 'the log keeps the saved level');
+    assert.equal(attempt.effortRan, attempt.adaptive.level);
+    assert.equal(attempt.effortConfirmed, true);
+    assert.equal(attempt.modelConfirmed, true);
+    assert.equal(attempt.adaptive.pair, 99);
+  }
+  const state = readAdaptive().classes.coding;
+  assert.equal(state.trial.pairs.length, 100);
+  assert.equal(state.trial.closed.reason, 'pairs');
+  assert.equal(f.view().result.gates.failure, 'worst_case', 'the two new jobs have no feedback yet');
+  await f.job();
+  assert.equal(lastRun().attempts[0].adaptive, undefined);
+  await f.job({ className: 'review' });
+  assert.equal(lastRun().attempts[0].adaptive, undefined);
+  assert.deepEqual(f.efforts().slice(2), ['xhigh', 'high']);
+});
+
+test('concurrent jobs never take more than the last two slots', async t => {
+  const f = isolate(t);
+  seedTrial(f.stateHome, { pairs: 99, closed: false });
+  await Promise.all([1, 2, 3, 4].map(() => f.job()));
+  const runs = readRuns(4);
+  assert.equal(runs.filter(run => run.attempts[0].adaptive).length, 2);
+  const { trial } = readAdaptive().classes.coding;
+  assert.equal(trial.pairs.length, 100);
+  assert.ok(trial.pairs.every(pair => pair.runs.every(Boolean)));
+});
+
+test('a rerun of the same task reuses its level without taking a new slot', async t => {
+  const f = isolate(t);
+  seedTrial(f.stateHome, { pairs: 99, closed: false });
+  await f.job({ taskId: 'task-same' });
+  const first = lastRun();
+  await f.job({ taskId: 'task-same' });
+  const rerun = lastRun();
+  assert.equal(rerun.attempts[0].adaptive.level, first.attempts[0].adaptive.level);
+  assert.equal(rerun.attempts[0].adaptive.root, first.run);
+  const pair = readAdaptive().classes.coding.trial.pairs[99];
+  assert.deepEqual(pair.runs.filter(Boolean), [first.run]);
+  const job = f.view().result.jobs.find(entry => entry.root === first.run);
+  assert.deepEqual(job.runs, [first.run, rerun.run]);
+});
+
+test('host overrides, unsupported levels, capacity, caps and mismatches leave the saved route in charge', async t => {
+  await t.test('override', async t => {
+    const f = isolate(t);
+    seedTrial(f.stateHome, { pairs: 99, closed: false });
+    await f.job({ effortOverride: true });
+    assert.equal(lastRun().attempts[0].adaptive, undefined);
+    assert.deepEqual(f.efforts(), ['xhigh']);
+    assert.equal(readAdaptive().classes.coding.trial.pairs.length, 99);
+  });
+  const paused = [
+    ['adaptive-xhigh-only', 'unsupported'],
+    ['adaptive-low', 'low_capacity', 10],
+    ['adaptive-unknown', 'unknown_capacity'],
+  ];
+  for (const [home, code, remaining] of paused) {
+    await t.test(code, async t => {
+      const f = isolate(t, adaptiveConfig({ home }));
+      seedTrial(f.stateHome, { pairs: 99, closed: false });
+      await f.job();
+      assert.equal(lastRun().attempts[0].adaptive, undefined);
+      assert.deepEqual(f.efforts(home), ['xhigh']);
+      const state = readAdaptive().classes.coding;
+      assert.equal(state.paused.code, code);
+      assert.equal(state.paused.remaining, remaining);
+      assert.equal(f.view().next, 'xhigh');
+    });
+  }
+  await t.test('cap', async t => {
+    const f = isolate(t, adaptiveConfig({ home: 'adaptive-cap', backup: true }));
+    seedTrial(f.stateHome, { pairs: 99, closed: false });
+    await f.job();
+    const run = lastRun();
+    assert.deepEqual(run.attempts.map(attempt => [attempt.account, attempt.outcome]), [['codex', 'cap'], ['backup', 'ok']]);
+    assert.equal(run.attempts[1].adaptive, undefined, 'fallbacks keep their saved level');
+    assert.equal(readAdaptive().classes.coding.paused.code, 'cap');
+    assert.equal(f.view().result.jobs.find(job => job.root === run.run).category, 'quota');
+  });
+  await t.test('mismatch', async t => {
+    const f = isolate(t, adaptiveConfig({ home: 'adaptive-mismatch' }));
+    seedTrial(f.stateHome, { pairs: 99, closed: false });
+    await f.job();
+    assert.equal(readAdaptive().classes.coding.paused.code, 'mismatch');
+    assert.equal(f.view().result.jobs.find(job => job.root === lastRun().run).category, 'mismatch');
+    const resumed = await f.act({ action: 'resume' });
+    assert.equal(resumed.paused, undefined);
+    assert.equal(resumed.next, 'random');
+  });
+});
+
+test('editing the primary route turns Adaptive Thinking off before the next job', async t => {
+  const f = isolate(t);
+  seedTrial(f.stateHome, { pairs: 99, closed: false });
+  const view = f.view();
+  f.save(adaptiveConfig({ effort: 'high' }));
+  assert.equal(f.view().mode, 'off');
+  await f.job();
+  assert.equal(lastRun().attempts[0].adaptive, undefined);
+  assert.deepEqual(f.efforts(), ['high']);
+  const state = readAdaptive().classes.coding;
+  assert.equal(state.mode, 'off');
+  assert.equal(state.disabled.code, 'route_changed');
+  assert.equal(state.trial.closed.reason, 'stopped');
+  // A decision made against the old settings is refused.
+  await assert.rejects(adaptiveAction('coding', view.revision, view.configRevision, { action: 'stop' }), AdaptiveConflict);
+});
+
+// ---------- Decisions ----------
+
+async function seedCorrection(f) {
+  const built = seedTrial(f.stateHome);
+  const steps = correction(built.runs);
+  writeState(f.stateHome, [...built.runs, steps.fix]);
+  return steps;
+}
+
+test('manual Apply keeps High with a warning after the correction, and Undo restores XHigh', async t => {
+  const f = isolate(t);
+  const { feedback, link } = await seedCorrection(f);
+  const view = f.view();
+  assert.equal(view.suggested, 'high');
+  assert.equal(view.next, 'xhigh');
+  const applied = await f.act({ action: 'apply', evidence: view.result.evidence });
+  assert.equal(applied.applied.level, 'high');
+  assert.equal(applied.applied.source, 'manual');
+  assert.equal(applied.next, 'high');
+  await f.job();
+  assert.equal(lastRun().attempts[0].adaptive.kind, 'manual');
+  assert.equal(f.efforts().at(-1), 'high');
+
+  assert.deepEqual(await recordEvidence(feedback), { changed: true });
+  assert.deepEqual(await recordEvidence(link), { changed: true });
+  assert.deepEqual(await recordEvidence(feedback), { changed: false }, 'replaying the correction changes nothing');
+  await assert.rejects(recordEvidence({ ...feedback, verdict: 'worked' }), AdaptiveConflict);
+  const warned = f.view();
+  assert.equal(warned.applied.level, 'high');
+  assert.equal(warned.applied.qualifies, false);
+  assert.equal(warned.suggested, null);
+  assert.equal(warned.next, 'high');
+  assert.equal(warned.result.gates.failure, 'first_pass');
+
+  const undone = await f.act({ action: 'undo' });
+  assert.equal(undone.applied, undefined);
+  assert.equal(undone.undone, true);
+  assert.equal(undone.next, 'xhigh');
+  assert.ok(undone.result, 'Undo keeps the results');
+  await f.job();
+  assert.equal(lastRun().attempts[0].adaptive, undefined);
+  assert.equal(f.efforts().at(-1), 'xhigh');
+
+  const stopped = await f.act({ action: 'stop' });
+  assert.equal(stopped.mode, 'off');
+  assert.equal(readAdaptive().classes.coding.mode, 'off');
+});
+
+test('Automatic needs its own opt-in and pauses on the correction, restoring XHigh', async t => {
+  const f = isolate(t);
+  const { feedback, link } = await seedCorrection(f);
+  const view = f.view();
+  const automatic = await f.act({ action: 'mode', mode: 'automatic', evidence: view.result.evidence, confirm: true });
+  assert.equal(automatic.mode, 'automatic');
+  assert.equal(automatic.applied.source, 'automatic');
+  await f.job();
+  assert.equal(f.efforts().at(-1), 'high');
+  await recordEvidence(feedback);
+  await recordEvidence(link);
+  const state = readAdaptive().classes.coding;
+  assert.equal(state.applied, undefined);
+  assert.equal(state.paused.code, 'first_pass');
+  const paused = f.view();
+  assert.equal(paused.mode, 'automatic');
+  assert.equal(paused.next, 'xhigh');
+  await f.job();
+  assert.equal(lastRun().attempts[0].adaptive, undefined);
+  assert.equal(f.efforts().at(-1), 'xhigh');
+  const undone = await f.act({ action: 'undo' });
+  assert.equal(undone.mode, 'experiment');
+  assert.ok(undone.result);
+});
+
+test('a stale Apply is refused once the results change, and Dismiss is scoped to its evidence', async t => {
+  const f = isolate(t);
+  const { feedback, link } = await seedCorrection(f);
+  const view = f.view();
+  const dismissed = await f.act({ action: 'dismiss', evidence: view.result.evidence });
+  assert.equal(dismissed.dismissed, true);
+  assert.equal(dismissed.suggested, null);
+  assert.equal(f.view().dismissed, true, 'Dismiss survives a reload');
+  await recordEvidence(feedback);
+  await recordEvidence(link);
+  const current = f.view();
+  await assert.rejects(adaptiveAction('coding', current.revision, current.configRevision,
+    { action: 'apply', evidence: view.result.evidence }), /Results changed, so High wasn't applied\. XHigh still runs next\./);
+  assert.equal(current.dismissed, false, 'new evidence clears an older dismissal');
+});
+
+test('Experiment and Recommend are separate opt-ins that start only from Off', async t => {
+  const f = isolate(t);
+  await assert.rejects(f.act({ action: 'mode', mode: 'experiment', levels: ['high'], confirm: true }), AdaptiveInvalid);
+  const started = await f.act({ action: 'mode', mode: 'experiment', levels: ['xhigh', 'high'], confirm: true });
+  assert.equal(started.mode, 'experiment');
+  assert.equal(started.trial.pairs.total, 0);
+  assert.equal(Date.parse(started.trial.ends) - Date.parse(started.trial.started), 30 * dayMs);
+  await assert.rejects(f.act({ action: 'mode', mode: 'recommend' }), /Stop & revert/);
+  await assert.rejects(f.act({ action: 'mode', mode: 'automatic', evidence: '0'.repeat(16), confirm: true }), AdaptiveConflict);
+  const off = await f.act({ action: 'stop' });
+  assert.equal(off.mode, 'off');
+  assert.equal(off.trial.closed.reason, 'stopped');
+});
+
+test('trials need a direct Codex primary saved at High or XHigh', async t => {
+  const f = isolate(t, { ...adaptiveConfig(), classes: [{ name: 'coding', routes: [{ account: 'codex', model: 'gpt-6.2-sol', effort: 'medium' }] }] });
+  assert.deepEqual(f.view().eligibility, { ok: false, reason: 'level' });
+  await assert.rejects(f.act({ action: 'mode', mode: 'experiment', levels: ['high', 'xhigh'], confirm: true }), AdaptiveInvalid);
+  assert.equal(f.view().mode, 'off');
+});
+
+test('a trial past 30 days closes on read and assigns nothing more', async t => {
+  const f = isolate(t);
+  seedTrial(f.stateHome, { pairs: 10, closed: false, start: Date.now() - 31 * dayMs });
+  const view = f.view();
+  assert.equal(view.trial.closed.reason, 'time');
+  assert.equal(view.result.gates.failure, 'sparse');
+  await f.job();
+  assert.equal(lastRun().attempts[0].adaptive, undefined);
+  assert.equal(readAdaptive().classes.coding.trial.closed.reason, 'time');
+});
+
+// ---------- Evidence ----------
+
+test('checks must match the recorded change and fixes cannot chain', async t => {
+  const f = isolate(t);
+  const sha = 'a'.repeat(40);
+  const built = buildTrial({ pairs: 2, closed: false });
+  built.runs[0].changeSha = sha;
+  built.runs[2].unchanged = true;
+  const later = new Date(Date.now() - 60_000).toISOString();
+  const plain = (run, started = later) => seededRun({ run, level: 'xhigh', started, attempt: { adaptive: undefined } });
+  const fixA = plain('r_fix-a');
+  const fixB = plain('r_fix-b');
+  const early = plain('r_fix-early', new Date(Date.parse(built.runs[0].started) - 60_000).toISOString());
+  writeState(f.stateHome, [...built.runs, fixA, fixB, early], built.file);
+  const root = built.runs[0].run;
+  const check = { run: root, source: 'test', id: 'check', revision: 1, verdict: 'worked', confirmed: true };
+  await assert.rejects(recordEvidence({ ...check, changeSha: 'b'.repeat(40) }), /exact change/);
+  await assert.rejects(recordEvidence({ ...check, changeSha: sha, confirmed: undefined }), /exact change/);
+  assert.deepEqual(await recordEvidence({ ...check, changeSha: sha }), { changed: true });
+  await assert.rejects(recordEvidence({ run: built.runs[1].run, source: 'verifier', id: 'check', revision: 1, verdict: 'failed', confirmed: true }),
+    /exact change/, 'a run without a recorded change cannot take an exact check');
+  const task = { run: built.runs[2].run, source: 'task', id: 'check', revision: 1, verdict: 'worked', confirmed: true };
+  await assert.rejects(recordEvidence({ ...task, run: built.runs[1].run }), /belongs to this run/,
+    'a checked task needs a run that left its repository unchanged');
+  await assert.rejects(recordEvidence({ ...task, confirmed: undefined }), /belongs to this run/);
+  assert.deepEqual(await recordEvidence(task), { changed: true });
+  await assert.rejects(recordEvidence({ run: 'r_missing', source: 'user', id: 'first-pass', revision: 1, verdict: 'worked' }), AdaptiveInvalid);
+
+  const link = (run, rootRun) => ({ run, source: 'user', id: 'fix', revision: 1, verdict: null, rootRun, accepted: true });
+  assert.deepEqual(await recordEvidence(link('r_fix-a', root)), { changed: true });
+  await assert.rejects(recordEvidence(link('r_fix-b', 'r_fix-a')), /another fix/);
+  await assert.rejects(recordEvidence(link(built.runs[1].run, root)), /trial job/);
+  await assert.rejects(recordEvidence(link('r_fix-early', root)), /later run/);
+  await assert.rejects(recordEvidence({ ...link('r_fix-a', 'r_fix-a'), revision: 2 }), /different run/);
+
+  // Clearing a verdict removes it without reviving the older one.
+  await recordEvidence({ run: root, source: 'user', id: 'first-pass', revision: 2, verdict: 'failed' });
+  await recordEvidence({ run: root, source: 'user', id: 'first-pass', revision: 3, verdict: null });
+  const job = f.view().result.jobs.find(entry => entry.root === root);
+  assert.equal(job.verdict, 'worked', 'only the matching test check remains');
+  assert.deepEqual(job.sources, ['test']);
+});
+
+test('results come from every run, beyond the latest 200 and after timelines are gone', async t => {
+  const f = isolate(t);
+  const built = buildTrial();
+  const newer = Array.from({ length: 300 }, (_, index) => seededRun({
+    run: `r_newer-${index}`, level: 'high', className: 'review',
+    started: new Date(Date.now() - (300 - index) * 1000).toISOString(), attempt: { adaptive: undefined },
+  }));
+  writeState(f.stateHome, [...built.runs, ...newer], built.file);
+  rmSync(join(f.stateHome, 'switchboard', 'timelines'), { recursive: true, force: true });
+  const view = f.view();
+  assert.equal(view.result.candidate.assigned, 100);
+  assert.equal(view.result.saved.evaluated, 100);
+  assert.equal(view.result.gates.qualifies, true);
+  assert.equal(view.suggested, 'high');
+});
+
+test('only one clean repository binds a change or an unchanged run', () => {
+  const head = 'c'.repeat(40);
+  const repo = (patch = {}) => ({ cwd: '/w', head, status: '', ...patch });
+  assert.equal(changeSha([repo()], [repo({ head: 'd'.repeat(40) })]), 'd'.repeat(40));
+  assert.equal(changeSha([repo()], [repo({ head: 'd'.repeat(40), status: ' M a' })]), undefined, 'dirty after');
+  assert.equal(changeSha([repo(), repo({ cwd: '/x' })], [repo(), repo({ cwd: '/x' })]), undefined, 'two repositories');
+  assert.equal(changeSha([repo()], [repo()]), undefined, 'nothing moved');
+  assert.equal(unchangedRun([repo()], [repo()]), true);
+  assert.equal(unchangedRun([repo({ status: ' M a' })], [repo({ status: ' M a' })]), false, 'dirty tree');
+  assert.equal(unchangedRun([repo()], [repo({ unknown: true })]), false);
+  assert.equal(unchangedRun([], []), false, 'no repository');
+});
+
+// ---------- Safety ----------
+
+test('state is private, refuses symbolic links and keeps no prompts or paths', async t => {
+  const f = isolate(t);
+  seedTrial(f.stateHome, { pairs: 99, closed: false });
+  await f.job({ prompt: 'secret-prompt-text sk-fixture-000 <script>alert(1)</script>' });
+  const text = readFileSync(adaptivePath(), 'utf8');
+  for (const leaked of ['secret-prompt-text', 'sk-fixture', '<script>', f.root]) assert.ok(!text.includes(leaked), leaked);
+  assert.equal(statSync(adaptivePath()).mode & 0o777, 0o600);
+  assert.ok(!JSON.stringify(f.view()).includes('secret-prompt-text'));
+
+  const real = join(f.root, 'elsewhere.json');
+  writeFileSync(real, text, { mode: 0o600 });
+  rmSync(adaptivePath());
+  symlinkSync(real, adaptivePath());
+  assert.throws(() => readAdaptive(), AdaptiveStateError);
+  assert.equal(f.view().error, 'state');
+  await f.job();
+  assert.equal(lastRun().outcome, 'ok', 'unreadable state leaves routing alone');
+  assert.equal(lastRun().attempts[0].adaptive, undefined);
+  await assert.rejects(adaptiveAction('coding', 1, settingsSnapshot().revision, { action: 'stop' }), AdaptiveStateError);
+  assert.equal(readFileSync(real, 'utf8'), text, 'the link target is never written');
+});
+
+test('the group key keeps only platform, agent and a size band', () => {
+  assert.equal(groupKey({ platform: 'multica', origin: { agentId: 'a1', taskId: 't' }, prompt: 'x' }), 'multica|a1|small');
+  assert.equal(groupKey({ platform: 'acp', prompt: 'x'.repeat(4096) }), 'acp||large');
+  assert.equal(groupKey({ platform: 'cli', prompt: '' }), 'cli||small');
+});
+
+async function startApi(t) {
+  const secret = 'e'.repeat(64);
+  const { server } = createUiServer({ secret });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const auth = await uiHeaders(origin, uiAccess(secret).connectKey);
+  const call = (path, { method = 'GET', data, headers = { Origin: origin, ...auth } } = {}) => fetch(origin + '/api/' + path, {
+    method, headers: { Connection: 'close', ...headers, ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    body: data === undefined ? undefined : typeof data === 'string' ? data : JSON.stringify(data),
+  });
+  return { origin, auth, call };
+}
+
+test('the settings API needs access, a matching origin, strict bodies and current revisions', async t => {
+  const f = isolate(t);
+  seedTrial(f.stateHome);
+  const { origin, auth, call } = await startApi(t);
+  const status = async request => { const response = await request; await response.arrayBuffer(); return response.status; };
+  assert.equal(await status(call('adaptive?class=coding', { headers: { Origin: origin } })), 401);
+  assert.equal(await status(call('adaptive', { method: 'PUT', data: {}, headers: { ...auth, Origin: 'http://evil.example' } })), 403);
+  assert.equal(await status(call('adaptive?class=' + 'x'.repeat(200))), 400);
+  const view = await (await call('adaptive?class=coding')).json();
+  assert.equal(view.mode, 'experiment');
+  assert.equal(view.suggested, 'high');
+  const base = { class: 'coding', revision: view.revision, configRevision: view.configRevision };
+  const put = data => status(call('adaptive', { method: 'PUT', data }));
+  assert.equal(await put({ ...base, action: 'apply', evidence: view.result.evidence, extra: 1 }), 400);
+  assert.equal(await put({ ...base, action: 'mode', mode: 'automatic', evidence: view.result.evidence }), 400);
+  assert.equal(await put({ ...base, action: 'mode', mode: 'off' }), 400);
+  assert.equal(await put({ ...base, action: 'apply', evidence: 'not-hex' }), 400);
+  assert.equal(await put({ ...base, revision: view.revision + 1, action: 'apply', evidence: view.result.evidence }), 409);
+  assert.equal(await put({ ...base, configRevision: 'stale', action: 'apply', evidence: view.result.evidence }), 409);
+  assert.equal(await status(call('adaptive', { method: 'PUT', data: JSON.stringify({ ...base, pad: 'x'.repeat(17 * 1024) }) })), 413);
+  const applied = await call('adaptive', { method: 'PUT', data: { ...base, action: 'apply', evidence: view.result.evidence } });
+  assert.equal(applied.status, 200);
+  assert.equal((await applied.json()).applied.level, 'high');
+
+  const run = view.result.jobs[0].root;
+  const post = data => call('adaptive/evidence', { method: 'POST', data });
+  assert.equal(await status(post({ run, source: 'user', id: 'first-pass', revision: 2, verdict: 'great' })), 400);
+  assert.equal(await status(post({ run, source: 'user', id: 'first-pass', revision: 2, verdict: 'fixes', note: '<b>' })), 400);
+  assert.equal(await status(post({ run, source: 'user', id: 'first-pass', revision: 1, verdict: 'fixes' })), 409);
+  const saved = await post({ run, source: 'user', id: 'first-pass', revision: 2, verdict: 'fixes' });
+  assert.equal(saved.status, 200);
+  const evidence = await saved.json();
+  assert.equal(evidence.changed, true);
+  assert.equal(evidence.records[0].verdict, 'fixes');
+  const read = await (await call('adaptive/evidence?run=' + run)).json();
+  assert.deepEqual(read.records.map(entry => entry.verdict), ['fixes']);
+  assert.equal(await status(call('adaptive/evidence?run=../etc')), 400);
+  const after = await (await call('adaptive?class=coding')).json();
+  assert.equal(after.applied.qualifies, false, 'a manual choice stays, flagged');
+});
