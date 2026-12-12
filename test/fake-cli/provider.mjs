@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const provider = basename(process.argv[1]);
@@ -82,21 +82,9 @@ const output = 'hello output\nAuthorization: Bearer fixture-secret\n'
   + 'AWS_SECRET_ACCESS_KEY=synthetic-aws-secret-value\n'
   + 'aws_access_key_id="synthetic-aws-id-value"\n'
   + 'x'.repeat(8000);
-function observeStream() {
-  return new Promise(resolve => {
-    const watcher = watch('.', check);
-    const timer = setTimeout(() => finish(false), 1800);
-    function finish(observed) {
-      clearTimeout(timer);
-      watcher.close();
-      if (observed) writeFileSync('stream-acknowledged', '');
-      resolve(observed);
-    }
-    function check() {
-      if (existsSync('stream-observed')) finish(true);
-    }
-    check();
-  });
+async function observeStream() {
+  await waitForRelease('stream-observed');
+  writeFileSync('stream-acknowledged', '');
 }
 function inspectFile(path) {
   try {
@@ -122,8 +110,8 @@ async function gateTurn() {
   await waitForRelease(join(gate, 'release'));
 }
 
-async function waitForRelease(path) {
-  const deadline = Date.now() + 15_000;
+async function waitForRelease(path, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
   while (!existsSync(path)) {
     if (Date.now() >= deadline) process.exit(97);
     await delay(10);
@@ -452,7 +440,7 @@ if (provider === 'claude') {
         appendFileSync('gateway-starts.jsonl', JSON.stringify({ turn, resumed, pid: process.pid }) + '\n');
         const session_id = resumed ?? `fixture-session-${turn}`;
         send({ type: 'system', subtype: 'init', session_id, apiKeySource: 'none', model, tools: [] });
-        if (turn.endsWith('-held')) await waitForRelease(`release-${turn}`);
+        if (turn.endsWith('-held')) await waitForRelease(`release-${turn}`, 120_000);
         const tool = mcpState.mcpMap.mcpServers.receipt;
         if (tool) {
           send({ type: 'assistant', session_id, message: { model, content: [
@@ -466,7 +454,7 @@ if (provider === 'claude') {
             { type: 'tool_result', tool_use_id: turn, content: await response.text() },
           ] } });
         }
-        if (turn === 'interrupted') await waitForRelease(`release-${turn}`);
+        if (turn === 'interrupted') await waitForRelease(`release-${turn}`, 120_000);
         send({ type: 'assistant', session_id, message: { model, content: [{ type: 'text', text: `done-${turn}` }] } });
         send({ type: 'result', session_id, is_error: false, subtype: 'success', result: `done-${turn}` });
         break;
@@ -648,10 +636,47 @@ if (provider === 'claude') {
       notify('mcpServer/startupStatus/updated', params);
     }
   }
+  // Imitates Codex helpers that outlive the app-server's own process group.
+  function startHelpers() {
+    const script = join(account, 'packages', 'app-server-daemon', 'releases', '0.0.0-test', 'bin', 'daemon.mjs');
+    mkdirSync(dirname(script), { recursive: true });
+    // Like the managed daemon, it keeps recreating its home after a delete.
+    writeFileSync(script, `import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const home = process.argv[2];
+setInterval(() => {
+  try {
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, 'logs_2.sqlite'), String(Date.now()));
+  } catch {}
+}, 100);
+`);
+    const pidFile = join(account, 'daemon.pid');
+    const launcher = `const { spawn } = require('node:child_process');
+const { writeFileSync } = require('node:fs');
+const [script, home, pidFile] = process.argv.slice(1);
+const child = spawn(process.execPath, [script, home], { detached: true, stdio: 'ignore' });
+writeFileSync(pidFile, String(child.pid));
+child.unref();`;
+    const launched = spawnSync(process.execPath, ['-e', launcher, script, account, pidFile]);
+    if (launched.status !== 0) process.exit(95);
+    const daemon = Number(readFileSync(pidFile, 'utf8'));
+    const tool = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+    tool.unref();
+    const record = process.env.MULTICA_TEST_HELPERS;
+    if (record) {
+      const value = JSON.stringify({ root: dirname(account), daemon, tool: tool.pid });
+      writeFileSync(`${record}.${process.pid}.tmp`, value);
+      renameSync(`${record}.${process.pid}.tmp`, record);
+      // A run starts a probe session before its turn; keep every session's helpers.
+      appendFileSync(`${record}.all`, value + '\n');
+    }
+  }
   for await (const line of createInterface({ input: process.stdin })) {
     const request = JSON.parse(line);
     switch (request.method) {
       case 'initialize':
+        if (mode.startsWith('helper-')) startHelpers();
         if (mode === 'mcp-capture') appendFileSync('codex-argv.jsonl', JSON.stringify(process.argv) + '\n');
         if (mode === 'turn-replay') {
           const { stderr } = JSON.parse(readFileSync(join(account, 'config.json'), 'utf8'));
@@ -733,6 +758,7 @@ if (provider === 'claude') {
         break;
       case 'turn/start': {
         await gateTurn();
+        if (mode === 'helper-exit') process.exit(42);
         if (mode === 'check-read-context') {
           const prompt = request.params.input[0].text;
           checkReadContext(prompt);
@@ -810,6 +836,11 @@ if (provider === 'claude') {
           if (via === 'retried') notify('error', { error: { message: 'Reconnecting... 1/5', additionalDetails: error.message }, willRetry: true });
           if (via === 'notification') notify('error', { error, willRetry: false });
           notify('turn/completed', { turn: { id: 't1', status: 'failed', error } });
+        } else if (mode === 'helper-fail') {
+          notify('turn/completed', { turn: { id: 't1', status: 'failed',
+            error: { codexErrorInfo: 'other', message: 'helper fixture failure' } } });
+        } else if (mode === 'helper-timeout') {
+          notify('item/started', { item: { type: 'commandExecution', id: 'c1', command: 'sleep 999' } });
         } else if (mode === 'turn-no-error') {
           notify('turn/completed', { turn: { id: 't1', status: 'failed' } });
         } else if (mode === 'usage-private') {

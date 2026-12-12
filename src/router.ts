@@ -17,7 +17,7 @@ import { applyMcpSignIns, canonicalUrl, keySignInAgain, readMcpAuthIndex, record
 import { mcpRedactor, redact } from './redact.js';
 import { reviewAction, sideEffect } from './sidefx.js';
 import {
-  activeCaps, appendRun, checkpointRoute, clearRunActive, liftRecoveredCaps, markAttempt, markRunActive, recordCap,
+  activeCaps, appendRun, checkpointRoute, clearRunActive, markAttempt, markRunActive, reconcileCaps, recordCap,
   recordClaudePreflight, retireCheckpoint, startCapRecheck, startCheckpoint, updatingProvider,
   type ActiveRun, type Cap, type RouteLog, type RunLog,
 } from './state.js';
@@ -88,12 +88,12 @@ async function recheckCap(config: Config, account: Account, configured: Account,
   const meterRoute = recheck.multipleScopes ? { ...route, model: '', effort: null } : route;
   const live = await preflightRoute(account, meterRoute, job);
   if (!account.bin) return live;
+  const lifted = await reconcileCaps(account, recheck, live);
   if (!live.ok) {
     // A ToS suspension seen on recheck must still block the provider (JRWP-411 follow-up).
     await recordProviderBlock(config, account, { ...live, reason: sanitize(live.reason, job.prompt) });
     return;
   }
-  const lifted = await liftRecoveredCaps(account.id, recheck.checkedAt, live.accountWindows ?? live.windows);
   if (!lifted.includes(restriction.cap.scope)) return;
   return recheck.multipleScopes ? preflightRoute(account, route, job) : live;
 }
@@ -114,11 +114,6 @@ function sanitize(message: string, prompt: string): string {
 function routeLine(attempt: RouteLog): string {
   const reset = attempt.outcome === 'cap' || attempt.quotaSkipped ? ` — resets ${attempt.resetAt ?? 'unknown'}` : '';
   return `${attempt.provider}/${attempt.account}/${attempt.model} — ${attempt.reason}${reset}`;
-}
-
-function mcpUnsupported(account: Account, job: Job) {
-  // agy loads MCP from the account's persistent mcp_config.json.
-  return job.platform === 'acp' && Boolean((job.hostMcpServers ?? job.mcpServers)?.length) && account.provider === 'agy';
 }
 
 function prepareDefaultToolCwd(dir: string, workspace: string) {
@@ -249,12 +244,16 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
   let continuation: string | undefined;
   let pendingHandoff = false;
   const readContext: Array<{ action: string; output: string }> = [];
-  const unverifiedCommands: string[] = [];
   const cliPath = process.env.MULTICA_CLI_PATH ?? '';
   const multicaCli = job.platform === 'multica' && isAbsolute(cliPath) && ['multica', 'multica.exe'].includes(basename(cliPath));
   const routes = expandRoutes(config, selected);
   const autoGroups = new Set(config.groups?.filter(group => group.mode === 'auto').map(group => group.name));
-  const requiredClassTools = log.tools?.class.some(required);
+  // agy uses its own MCP config. ACP skips it for any host server. Multica can omit optional ones.
+  // The host inventory includes entries that could not be normalized for non-Claude providers.
+  const needsHostTools = job.platform === 'acp' ? Boolean((job.hostMcpServers ?? job.mcpServers)?.length)
+    : job.platform === 'multica' && log.tools?.host.some(required);
+  const agySkipReason = needsHostTools ? 'host tools unsupported by this provider'
+    : log.tools?.class.some(required) ? 'required tools unsupported by this provider' : undefined;
   function stopForReview(actions: string[], message: string) {
     log.outcome = 'review';
     log.cwd = job.cwd;
@@ -274,8 +273,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     const { group, slot } = routes[i];
     let probe: Preflight | undefined;
     if (group && autoGroups.has(group) && slot !== routes[i - 1]?.slot &&
-        !mcpUnsupported(accounts.get(routes[i].account)!, job) &&
-        !(requiredClassTools && accounts.get(routes[i].account)!.provider === 'agy') &&
+        !(agySkipReason && accounts.get(routes[i].account)!.provider === 'agy') &&
         (!job.noTools || accounts.get(routes[i].account)!.provider === 'claude')) {
       // Auto groups probe all members before choosing a route. Members share a provider.
       const first = accounts.get(routes[i].account)!;
@@ -328,7 +326,8 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     const attempt: RouteLog = { provider: account.provider, account: account.id, model: route.model, effort: route.effort, outcome: 'skipped', reason: '' };
     if (account.provider !== 'claude') {
       const skipped = [...job.hostMcpSkipped ?? []];
-      if (account.provider === 'agy' && job.platform === 'multica') {
+      const multicaAgy = account.provider === 'agy' && job.platform === 'multica';
+      if (multicaAgy) {
         skipped.push(...(job.hostMcpServers ?? job.mcpServers)?.map(server => server.name) ?? []);
       }
       const withheld = oauth?.withheld ?? [];
@@ -336,7 +335,8 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
         attempt.hostTools = {
           forwarded: withheld.map(tool => tool.name),
           unavailable: [
-            ...skipped.map(name => ({ name, cause: 'unsupported by this provider' as const })),
+            ...skipped.map(name => ({ name, cause: 'unsupported by this provider' as const,
+              ...(multicaAgy && required(name) ? { required: true as const } : {}) })),
             ...withheld.map(({ name }) => ({ name, cause: 'sign-in required' as const })),
           ],
         };
@@ -370,13 +370,8 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       timeline.record({ type: 'attempt_end', attempt: index, outcome, reason, phase, resetAt, modelRan, effortRan, sideEffects, alarm });
       hooks.complete?.(attempt);
     }
-    if (mcpUnsupported(account, job)) {
-      attempt.reason = 'host tools unsupported by this provider';
-      finish();
-      continue;
-    }
-    if (account.provider === 'agy' && requiredClassTools) {
-      attempt.reason = 'required tools unsupported by this provider';
+    if (account.provider === 'agy' && agySkipReason) {
+      attempt.reason = agySkipReason;
       finish();
       continue;
     }
@@ -440,7 +435,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     const resolvedScope = capScope(account, resolved);
     let blockedModel = activeCaps().find(cap => cap.account === account.id && cap.scope === resolvedScope);
     if (blockedModel && resolved.model !== route.model && account.provider !== 'agy') {
-      const lifted = await liftRecoveredCaps(account.id, Date.parse(log.started), preflight.accountWindows ?? preflight.windows);
+      const lifted = await reconcileCaps(account, { checkedAt: Date.parse(log.started) }, preflight);
       if (lifted.includes(resolvedScope)) blockedModel = undefined;
     }
     if (blockedModel) {
@@ -494,11 +489,6 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
         } else if (effect === 'uncertain') {
           const label = reviewAction(event.tool);
           if (!uncertainActions.includes(label)) uncertainActions.push(label);
-          const shown = sanitize(redactValue(action), job.prompt).replace(/[\r\n]+/g, ' ').slice(0, 350);
-          if (!unverifiedCommands.includes(shown)) {
-            if (unverifiedCommands.length === 20) unverifiedCommands.shift();
-            unverifiedCommands.push(shown);
-          }
         } else if (effect === 'local') {
           const display = sanitize(action, job.prompt).replace(/[\r\n]+/g, ' ').slice(0, 350);
           if (!commands.includes(display)) {
@@ -571,30 +561,22 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
         claudeResult: result.claudeResult,
       };
     }
-    // Router-added uncertainty means the provider or workspace could not be verified.
-    const handOff = !failure.watchdogTimeout && gitCwd && !job.signal?.aborted && actions.length === uncertainActions.length &&
-      (actions.length > 0 || local);
-    if (actions.length && !handOff) {
+    // Git can confirm local edits but cannot rule out external effects.
+    if (actions.length) {
       if (pendingHandoff) return unfinished();
       const reason = { cap: 'Subscription usage cap', outage: 'Temporary provider outage', other: 'Provider execution failed' }[failure.outcome];
       const detail = failure.watchdogTimeout || attempt.reason === 'Claude usage window rejected' ? `${attempt.reason}.` : `${reason}.`;
       return stopForReview(actions, `Switchboard stopped this run for review. ${detail} Actions with unknown effects: ${actions.join(', ')}. Nothing was retried. Inspect the original tool results and worktree for run ${log.run}, confirm any external changes, then resume with only the unfinished steps.`);
     }
+    const handOff = local && gitCwd && !failure.watchdogTimeout && !job.signal?.aborted;
     if (result.outcome === 'other' && !handOff) return unfinished();
     if (handOff) pendingHandoff = true;
-    if (!job.signal?.aborted && (local || handOff)) {
-      continuation = await handoff(job.cwd, start, current, attempt, commands, result.finalText ?? lastMessage, unverifiedCommands);
+    if (!job.signal?.aborted && local) {
+      continuation = await handoff(job.cwd, start, current, attempt, commands, result.finalText ?? lastMessage);
     }
     previous = current;
   }
   return unfinished();
 }
 
-export function runSignal() {
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  process.once('SIGINT', abort);
-  process.once('SIGTERM', abort);
-  process.once('SIGHUP', abort);
-  return controller.signal;
-}
+export { runSignal } from './gateway.js';

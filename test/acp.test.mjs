@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { readRuns, saveConfig } from '../dist/index.js';
 import { readTimeline } from '../dist/timeline.js';
-import { assertDiagnostic, assertPrivateDiagnostic, assertSavedDiagnostic, diagnostics, prepareDiagnostic } from './codex-diagnostics-fixtures.mjs';
+import { assertDiagnostic, assertPrivateDiagnostic, assertSavedDiagnostic, diagnosticNodeArgs, diagnostics, prepareDiagnostic } from './codex-diagnostics-fixtures.mjs';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const goUsageStub = fileURLToPath(new URL('./go-usage-stub.mjs', import.meta.url));
@@ -215,7 +215,7 @@ for (const entry of diagnostics) {
     const env = setupEnv(t, [account('codex', 'codex', entry.mode)],
       [{ name: 'coding', routes: [{ account: 'codex', model: 'gpt-6.2-sol', effort: 'xhigh' }] }]);
     prepareDiagnostic(join(env.root, 'config', 'switchboard', entry.mode), entry);
-    const acp = spawnAcp(env, 'coding');
+    const acp = spawnAcp(env, 'coding', {}, diagnosticNodeArgs);
     await acp.request('initialize', { protocolVersion: 1, clientInfo: { name: 'fixture' } });
     const created = await acp.request('session/new', { cwd: env.cwd, mcpServers: [] });
     const sessionId = created.result.sessionId;
@@ -674,6 +674,45 @@ test('acp: falls back to clientInfo.name when title is absent and resumes on sec
 
   assert.equal((await acp.close()).code, 0);
 });
+
+for (const cancel of [true, false]) {
+  test(`acp: Claude retry wait ${cancel ? 'cancels without a second probe' : 'recovers after three seconds'}`, async t => {
+    const env = setupEnv(t, [account('first', 'claude', 'policy-ok'), account('backup', 'claude', 'marker')],
+      [{ name: 'coding', routes: ['first', 'backup'].map(account => ({ account, model: 'haiku', effort: 'low' })) }]);
+    const home = join(env.root, 'config', 'switchboard', 'policy-ok');
+    const temp = join(env.root, 'tmp');
+    mkdirSync(home, { recursive: true });
+    mkdirSync(temp);
+    const recovery = join(home, 'usage-recovery');
+    const reads = join(home, 'usage-reads');
+    writeFileSync(recovery, 'no-allowance');
+    const acp = spawnAcp(env, 'coding', { TMPDIR: temp });
+    await acp.request('initialize', { protocolVersion: 1 });
+    const { result: { sessionId } } = await acp.request('session/new', { cwd: env.cwd, mcpServers: [] });
+    const start = performance.now();
+    const turn = sendPrompt(acp, sessionId);
+    // Wait for the failed probe's private directory to be removed before cancelling.
+    while (!existsSync(reads) || readdirSync(temp).some(name => name.startsWith('switchboard-claude-'))) {
+      assert.ok(performance.now() - start < 10_000, 'first probe did not finish');
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    writeFileSync(recovery, '80');
+    const stop = performance.now();
+    if (cancel) acp.notify('session/cancel', { sessionId });
+    const response = await turn;
+    assert.equal(response.result.stopReason, cancel ? 'cancelled' : 'end_turn');
+    assert.equal((await acp.close()).code, 0);
+    assert.deepEqual(readRuns(1)[0].attempts.map(a => a.account), ['first']);
+    assert.equal(readFileSync(reads, 'utf8'), 'read\n'.repeat(cancel ? 1 : 3));
+    assert.equal(existsSync(join(home, 'usage-sent-a-turn')), !cancel);
+    if (cancel) {
+      assert.equal(readFileSync(join(home, 'launches'), 'utf8').trim().split('\n').length, 3);
+      assert.ok(performance.now() - stop < 2_000, 'cancellation waited for the retry timer');
+    } else {
+      assert.ok(performance.now() - start >= 3_000, 'normal retry skipped the pause');
+    }
+  });
+}
 
 test('acp: session/cancel during active prompt returns cancelled and rejects concurrent prompt', async t => {
   const env = setupEnv(
