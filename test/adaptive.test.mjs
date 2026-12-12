@@ -45,11 +45,11 @@ function isolate(t, config = adaptiveConfig()) {
   return {
     root, cwd, configHome, stateHome, save, job,
     efforts: home => requestedEfforts(cwd, home),
-    view: (name = 'coding') => adaptiveView(name),
-    act: async (action, name = 'coding') => {
+    view: (name = 'coding', capacity) => adaptiveView(name, capacity),
+    act: async (action, name = 'coding', capacity) => {
       const view = adaptiveView(name);
-      await adaptiveAction(name, view.revision, view.configRevision, action);
-      return adaptiveView(name);
+      await adaptiveAction(name, view.revision, view.configRevision, action, capacity);
+      return adaptiveView(name, capacity);
     },
     configText: () => readFileSync(join(configHome, 'switchboard', 'config.json'), 'utf8'),
   };
@@ -275,6 +275,16 @@ test('host overrides, unsupported levels, capacity, caps and mismatches leave th
       assert.equal(state.paused.code, code);
       assert.equal(state.paused.remaining, remaining);
       assert.equal(f.view().next, 'xhigh');
+      // Resume needs Codex to report more than 20% left, the same limit that paused it.
+      for (const left of [undefined, 10, 20]) {
+        assert.deepEqual(f.view('coding', { remaining: left }).resume, { allowed: false, ...(left === undefined ? {} : { remaining: left }) });
+        await assert.rejects(f.act({ action: 'resume' }, 'coding', { remaining: left }), /resume/);
+      }
+      assert.equal(readAdaptive().classes.coding.paused.code, code);
+      assert.equal(f.view('coding', { remaining: 50 }).resume.allowed, true);
+      const resumed = await f.act({ action: 'resume' }, 'coding', { remaining: 50 });
+      assert.equal(resumed.paused, undefined);
+      assert.equal(resumed.resume, undefined);
     });
   }
   await t.test('cap', async t => {
@@ -293,7 +303,7 @@ test('host overrides, unsupported levels, capacity, caps and mismatches leave th
     await f.job();
     assert.equal(readAdaptive().classes.coding.paused.code, 'mismatch');
     assert.equal(f.view().result.jobs.find(job => job.root === lastRun().run).category, 'mismatch');
-    const resumed = await f.act({ action: 'resume' });
+    const resumed = await f.act({ action: 'resume' }, 'coding', { remaining: 50 });
     assert.equal(resumed.paused, undefined);
     assert.equal(resumed.next, 'random');
   });

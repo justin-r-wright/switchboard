@@ -23,7 +23,7 @@ import { SecretStoreError } from '../secret-store.js';
 import { applyToolAdd, checkToolAdd, chooseToolAdd, dismissToolAdd, listToolAdds, prepareToolAdd, setSavedToolKey,
   setToolAddKey, sweepStagedCredentials, ToolAddError } from '../tool-adds.js';
 import { toolChat } from '../tool-chat.js';
-import { keepParsedRuns, readClaudePreflights, withConfigWrite } from '../state.js';
+import { keepParsedRuns, readClaudePreflights, withConfigWrite, type RunLog } from '../state.js';
 import { hasProviderLog, readProviderLog, readTimeline, runIdPattern } from '../timeline.js';
 import type { UsageFailure } from '../types.js';
 import { usageCacheMs, usageConnection as connection } from '../usage.js';
@@ -123,6 +123,11 @@ async function body(request: IncomingMessage, limit = maxBody): Promise<Record<s
 }
 
 const adaptiveBody = 16 * 1024;
+
+// The settings page never needs a hand-off text or where an API key came from.
+function listedRun(run: RunLog) {
+  return { ...run, attempts: run.attempts.map(({ handoffText: _handoffText, apiKeySource: _apiKeySource, ...attempt }) => attempt) };
+}
 
 function only(input: Record<string, unknown>, keys: string[]) {
   const extra = Object.keys(input).find(key => !keys.includes(key));
@@ -278,6 +283,20 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
   let discovering = false;
   const probing = new Map<string, ReturnType<typeof listModels>>();
   const cli = cliVersions(latest);
+
+  // What the class's direct primary has left, as its route card shows it from the last account check.
+  function primaryCapacity(name: string): { remaining?: number } {
+    const { config } = configSnapshot();
+    const cls = config.classes.find(item => item.name === name);
+    const route = cls?.routes[0];
+    if (!cls || !route || !('account' in route) || !report) return {};
+    const account = config.accounts.find(item => item.id === route.account);
+    if (!account || !report.connections.has(connection(account))) return {};
+    const checked = { ...report.result, accounts: report.result.accounts.filter(row => row.id === account.id) };
+    const [status] = routeStatus({ ...cls, routes: [route] }, checked, config.accounts, undefined, config.groups ?? []);
+    if (status?.state === 'capped') return { remaining: 0 };
+    return status?.state === 'ready' && typeof status.percentLeft === 'number' ? { remaining: status.percentLeft } : {};
+  }
 
   function savedAccount(snapshot: ReturnType<typeof configSnapshot>, id: unknown, revision: unknown) {
     if (revision !== snapshot.revision) throw new HttpError(409, 'Save or reload this account before checking its sign-in.');
@@ -520,12 +539,14 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
       }
       case 'GET /api/config':
         return json(response, 200, configSnapshot());
-      case 'GET /api/adaptive':
-        return json(response, 200, adaptiveView(className(url.searchParams.get('class'))));
+      case 'GET /api/adaptive': {
+        const name = className(url.searchParams.get('class'));
+        return json(response, 200, adaptiveView(name, primaryCapacity(name)));
+      }
       case 'PUT /api/adaptive': {
         const { name, revision, configRevision, action } = adaptiveRequest(await body(request, adaptiveBody));
-        await adaptiveAction(name, revision, configRevision, action);
-        return json(response, 200, adaptiveView(name));
+        await adaptiveAction(name, revision, configRevision, action, primaryCapacity(name));
+        return json(response, 200, adaptiveView(name, primaryCapacity(name)));
       }
       case 'GET /api/adaptive/evidence': {
         const run = url.searchParams.get('run') ?? '';
@@ -601,10 +622,15 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
         return json(response, 200, { revision, accounts: rows });
       }
       case 'GET /api/runs':
-        return json(response, 200, readRuns(200).map(run => ({
-          ...run,
-          attempts: run.attempts.map(({ handoffText: _handoffText, apiKeySource: _apiKeySource, ...attempt }) => attempt),
-        })));
+        return json(response, 200, readRuns(200).map(listedRun));
+      case 'GET /api/run': {
+        // One run of any age, so results can open evidence older than the latest 200.
+        const id = url.searchParams.get('run') ?? '';
+        if (!runIdPattern.test(id)) throw new HttpError(400, 'Invalid run');
+        const run = readRuns(Number.MAX_SAFE_INTEGER, { readOnly: true }).find(item => item.run === id);
+        if (!run) throw new HttpError(404, 'Run not found');
+        return json(response, 200, listedRun(run));
+      }
       case 'GET /api/timeline':
       case 'GET /api/log': {
         const run = url.searchParams.get('run') ?? '';

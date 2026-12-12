@@ -348,13 +348,20 @@ export type View = {
   dismissed: boolean;
   undone: boolean;
   trial?: Omit<Trial, 'pairs'> & { pairs: { total: number; complete: number; incomplete: number; jobs: number } };
+  /** For a paused trial: Resume needs the primary's last checked capacity above 20%. */
+  resume?: { allowed: boolean; remaining?: number };
   result?: Omit<TrialResult, 'jobs'> & { jobs: TrialResult['jobs'] };
   history: { since: string; rows: HistoryResult['rows']; suggested: Level | null } &
     Partial<Pick<HistoryResult, 'candidate' | 'saved' | 'gates'>>;
   error?: string;
 };
 
-export function adaptiveView(className: string, { now = Date.now() } = {}): View {
+/** `remaining` is the primary route's lowest window from the last account check, when one reported it. */
+export type Capacity = { now?: number; remaining?: number };
+
+const canResume = (remaining?: number) => typeof remaining === 'number' && Number.isFinite(remaining) && remaining > lowCapacity;
+
+export function adaptiveView(className: string, { now = Date.now(), remaining }: Capacity = {}): View {
   const { config, revision: configRevision } = settingsSnapshot({ readOnly: true });
   const cls = config.classes.find(candidate => candidate.name === className);
   const eligibility = cls ? primaryEligibility(config, cls) : { ok: false as const, reason: 'unknown_class' as const };
@@ -404,6 +411,8 @@ export function adaptiveView(className: string, { now = Date.now() } = {}): View
       jobs: state.trial.pairs.reduce((sum, pair) => sum + pair.runs.filter(Boolean).length, 0),
     } },
     result,
+    ...(state.mode === 'experiment' && state.paused && state.trial && !state.trial.closed
+      ? { resume: { allowed: canResume(remaining), ...(remaining === undefined ? {} : { remaining }) } } : {}),
     history: { since: new Date(since).toISOString(), rows: history?.rows ?? [], suggested: fromHistory,
       candidate: history?.candidate, saved: history?.saved, gates: history?.gates },
   };
@@ -417,7 +426,7 @@ export type Action =
   | { action: 'undo' | 'stop' | 'resume' };
 
 export async function adaptiveAction(className: string, revision: number, configRevision: string, action: Action,
-  now = Date.now()): Promise<void> {
+  { now = Date.now(), remaining }: Capacity = {}): Promise<void> {
   const runs = runIndex();
   await updateAdaptive(file => {
     const snapshot = settingsSnapshot();
@@ -491,6 +500,12 @@ export async function adaptiveAction(className: string, revision: number, config
       case 'resume':
         if (state.mode !== 'experiment' || !state.paused || !state.trial || state.trial.closed) {
           throw new AdaptiveConflict('Nothing to resume.');
+        }
+        // A trial would pause again at the next job, so Resume waits for a confirmed reading above the limit.
+        if (!canResume(remaining)) {
+          throw new AdaptiveConflict(remaining === undefined
+            ? 'Codex hasn’t reported how much is left. Check the Codex account, then resume.'
+            : `Codex has ${Math.round(remaining)}% left. You can resume above 20%.`);
         }
         delete state.paused;
         break;

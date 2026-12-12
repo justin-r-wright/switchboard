@@ -2047,6 +2047,12 @@ code.arg{display:inline-block;max-width:100%;overflow-wrap:anywhere;padding:0 5p
 .adp-strip{background:var(--surface-2);border-radius:var(--r1);padding:var(--s2) var(--s3)}
 .adp-box{border:1px solid var(--line);border-radius:var(--r1);padding:var(--s2) var(--s3)}
 .adp-evidence{border-top:1px solid var(--line);padding-top:var(--s2)}
+.older-runs{margin-top:var(--s4)}
+.adp-check-head{flex-wrap:nowrap}
+.older-runs h3{margin:0 0 var(--s1)}
+.adp-runs{display:flex;flex-wrap:wrap;gap:0 var(--s3);margin:0;padding:0;list-style:none;font-size:var(--fs-2)}
+.adp-link.mono{overflow-wrap:anywhere}
+.adp-notice .btn{margin-top:var(--s2)}
 .adp details>summary{cursor:pointer;font-size:var(--fs-2);font-weight:500;min-height:32px;align-content:center}
 .adp details[open]>summary{margin-bottom:var(--s2)}
 .adp-check-title{font-weight:600}
@@ -2193,6 +2199,8 @@ let mobileList = true, setup, templates = [];
 let openRoute, changingAccount = false;
 let runs = [], runError;
 const expandedRuns = new Set();
+// Runs older than the latest 200, opened from Adaptive Thinking evidence.
+const olderRuns = new Map();
 const runDetails = new Map();
 const defaultRunFilters = { class: '', agent: '', result: 'all', failover: false };
 const runFilters = { ...defaultRunFilters };
@@ -2683,6 +2691,7 @@ async function checkAccounts(account, manual = Boolean(account)) {
         draft.accounts.filter(savedCardAccount).map(item => `${item.id} · ${accountCheckAnnouncement(item)}`).join(' '));
       updateAges();
       void checkRoutes();
+      adaptive.refreshPaused();
       if (pane === 'classes' && selectedGroup && !openMenu) render();
     }
   }
@@ -5440,8 +5449,14 @@ function runsPage() {
   const content = el('div');
   const rows = new Map();
   update();
+  // Runs opened from Adaptive Thinking evidence that are older than the latest 200.
+  const older = [...olderRuns.values()].filter(run => !runs.some(recent => recent.run === run.run));
   return el('div', {}, header, el('div', { class: 'rf', role: 'search', 'aria-label': 'Filter runs' },
-    classes, agents, results, failover, count, clear), content);
+    classes, agents, results, failover, count, clear), content,
+  older.length && el('section', { class: 'older-runs', 'aria-labelledby': 'older-runs-heading' },
+    el('h3', { id: 'older-runs-heading' }, 'Older runs'),
+    el('p', { class: 'muted small' }, 'Opened from Adaptive Thinking evidence. These aren’t in the last 200.'),
+    el('div', { class: 'card runs', role: 'list', 'aria-label': 'Older runs' }, older.map(runRow))));
 
   function clearFilters() {
     Object.assign(runFilters, defaultRunFilters);
@@ -12283,6 +12298,10 @@ const adaptive = (() => {
   const stateFor = cls => local.get(cls) ?? local.set(cls, {}).get(cls);
   const link = (text, action, attrs = {}) => button(text, action, { class: 'adp-link', ...attrs });
   const beta = () => chip('Beta', 'tag nodot');
+  // Disclosures that stay open when the results redraw with new data.
+  const opened = new Set();
+  const kept = (id, attrs, ...children) => el('details', { ...attrs, id, open: opened.has(id),
+    ontoggle: event => { if (event.target.open) opened.add(id); else opened.delete(id); } }, ...children);
 
   function savedClasses() { return saved?.classes ?? []; }
 
@@ -12335,6 +12354,26 @@ const adaptive = (() => {
   function invalidate() {
     for (const current of views.values()) current.token = undefined;
     views.clear();
+  }
+
+  // New feedback can change what runs next, so confirmations from earlier actions no longer hold.
+  function feedbackChanged() {
+    invalidate();
+    for (const state of local.values()) state.notice = undefined;
+  }
+
+  // The decision a class shows now, after feedback changed it. Empty when the class is Off or unreachable.
+  async function currentDecision(cls) {
+    await load(cls);
+    const view = views.get(cls)?.view;
+    return view && !view.error && view.mode !== 'off' ? decision(view)[0] : '';
+  }
+
+  // Paused trials can resume once Codex reports enough capacity, so read them again after an account check.
+  function refreshPaused() {
+    for (const [cls, current] of views) {
+      if (current.view?.paused && !current.loading) void load(cls);
+    }
   }
 
   // ----- Shared summary -----
@@ -12449,7 +12488,8 @@ const adaptive = (() => {
     if (view.mode === 'off') return ['No trial is running. Your saved level applies.', false];
     if (view.paused) {
       if (view.paused.code === 'low_capacity') {
-        return [`Paused · Codex has ${view.paused.remaining ?? 0}% left. You can resume above 20%.`, true];
+        if (view.resume?.allowed) return [`Paused · Codex now has ${Math.round(view.resume.remaining)}% left. You can resume.`, true];
+        return [`Paused · Codex has ${Math.round(view.resume?.remaining ?? view.paused.remaining ?? 0)}% left. You can resume above 20%.`, true];
       }
       if (view.mode === 'automatic') {
         return [`Automatic paused because ${pauseReason(view, view.paused.code)}. ${name(view.saved)} runs next.`, true];
@@ -12477,10 +12517,18 @@ const adaptive = (() => {
     if (!result || result.gates.qualifies || !['first_pass', 'quality', 'worst_case', 'conflict'].includes(result.gates.failure)) return;
     const { candidate, saved, gates } = result;
     const worst = gates.failure === 'worst_case' || gates.failure === 'conflict';
-    return el('div', { class: 'adp-flow adp-mini' }, chip('Quality check failed', 'warn'),
-      el('span', {}, worst
-        ? `${gates.failure === 'conflict' ? 'Conflicting feedback' : 'Missing feedback'} · Worst-case gap ${pts(gates.quality.worstGap)} pts · Limit −5`
-        : `First pass ${candidate.firstPass}/${candidate.evaluated} vs ${saved.firstPass}/${saved.evaluated} · Quality gap ${pts(gates.quality.gap)} pts · Limit −5`));
+    // The runs behind the failure: conflicts at either level, or the trial level's jobs that needed fixes or failed.
+    const behind = result.jobs.filter(job => job.category === 'eligible' && (job.verdict === 'conflict' ||
+      (job.level === candidate.level && (job.verdict === 'fixes' || job.verdict === 'failed'))));
+    const shown = behind.slice(-3).reverse();
+    return el('div', { class: 'adp-stack' },
+      el('div', { class: 'adp-flow adp-mini' }, chip('Quality check failed', 'warn'),
+        el('span', {}, worst
+          ? `${gates.failure === 'conflict' ? 'Conflicting feedback' : 'Missing feedback'} · Worst-case gap ${pts(gates.quality.worstGap)} pts · Limit −5`
+          : `First pass ${candidate.firstPass}/${candidate.evaluated} vs ${saved.firstPass}/${saved.evaluated} · Quality gap ${pts(gates.quality.gap)} pts · Limit −5`)),
+      shown.length > 0 && el('div', { class: 'row wrap adp-mini' }, el('span', {}, behind.length === 1 ? 'From' : 'From runs'),
+        shown.map(job => runLink(job.root)),
+        behind.length > shown.length && el('span', { class: 'adp-minor' }, `and ${behind.length - shown.length} more under Inspect evidence`)));
   }
 
   function hint(view, both, prefix) {
@@ -12518,9 +12566,10 @@ const adaptive = (() => {
         'aria-describedby': `${prefix}-stop-help ${prefix}-jobs-help` }));
     }
     if (trialOpen(view) && view.paused) {
-      const low = view.paused.code === 'low_capacity' && lowNow(cls);
+      const blocked = !view.resume?.allowed;
       buttons.unshift(button('Resume', () => act(cls, { action: 'resume' }, 'Each eligible job runs once. Only thinking changes.', prefix + '-heading'), {
-        id: prefix + '-resume', disabled: busy || low, 'aria-describedby': prefix + '-reason' }));
+        id: prefix + '-resume', disabled: busy || blocked,
+        'aria-describedby': prefix + '-reason' + (blocked && view.paused.code !== 'low_capacity' ? ` ${prefix}-resume-help` : '') }));
     }
     return el('div', { class: 'adp-actions' },
       analyticsView ? link('Class settings →', () => openClass(cls), { id: prefix + '-settings' })
@@ -12528,11 +12577,13 @@ const adaptive = (() => {
       buttons.length > 0 && el('div', { class: 'row wrap' }, buttons));
   }
 
-  // The primary route's last status, when this class's routes are on screen.
-  function lowNow(cls) {
-    if (pane !== 'classes' || classOrigins.get(selected) !== cls) return false;
-    const left = statuses[0]?.percentLeft;
-    return typeof left === 'number' && left <= 20;
+  // Why Resume is unavailable, unless the pause reason already says so.
+  function resumeHelp(view, prefix) {
+    if (!trialOpen(view) || !view.paused || view.resume?.allowed || view.paused.code === 'low_capacity') return null;
+    const remaining = view.resume?.remaining;
+    return el('p', { class: 'adp-fine', id: prefix + '-resume-help' }, typeof remaining === 'number'
+      ? `Codex has ${Math.round(remaining)}% left. You can resume above 20%.`
+      : 'Codex hasn’t reported how much is left. You can resume once it reports more than 20%.');
   }
 
   // Actions check the saved settings, so unsaved edits would make them fail. Ask for a save first.
@@ -12574,6 +12625,7 @@ const adaptive = (() => {
         !history && correction(view),
         readOnly(cls) && el('p', { class: 'adp-fine' }, 'Save or discard your changes to change Adaptive Thinking.'),
         actionRow(cls, view, prefix, analyticsView),
+        resumeHelp(view, prefix),
         view.mode !== 'off' && hint(view, Boolean(view.applied), prefix)),
     ];
   }
@@ -12776,9 +12828,7 @@ const adaptive = (() => {
   }
 
   function runLink(id) {
-    return runs.some(run => run.run === id)
-      ? link(`Run ${id}`, () => openRun(id), { class: 'adp-link mono' })
-      : el('code', {}, id);
+    return link(`Run ${id}`, () => void openRun(id), { class: 'adp-link mono' });
   }
 
   function evidenceCards(view) {
@@ -12790,11 +12840,13 @@ const adaptive = (() => {
       arms.map(arm => [name(arm.level), el('b', {}, `${arm.firstPass}/${arm.evaluated}`),
         `${arm.evaluated}/${arm.eligible} · ${arm.eligible ? Math.round(100 * arm.evaluated / arm.eligible) : 0}%`,
         arm.unknown, interval(arm.interval), arm.fixes, arm.failed, arm.accepted]), 'Quality by level');
-    const time = table(['Thinking', 'Total time', 'Accepted', 'Time / accepted', 'Input tokens', 'Output tokens', 'Retries', 'Linked fixes'],
+    // Tokens per accepted job, like time. Partial totals stay labelled.
+    const perAccepted = (arm, total) => total === undefined || !arm.accepted ? 'Unknown'
+      : count(Math.round(total / arm.accepted)) + (arm.tokensPartial ? ' · partial' : '');
+    const time = table(['Thinking', 'Total time', 'Accepted', 'Time / accepted', 'Input tokens / accepted', 'Output tokens / accepted',
+      'Retries', 'Linked fixes'],
       arms.map(arm => [name(arm.level), arm.timingComplete ? seconds(arm.seconds) : 'Unknown', arm.accepted,
-        el('b', {}, seconds(arm.secondsPerAcceptance)),
-        arm.inputTokens === undefined ? 'Unknown' : count(arm.inputTokens) + (arm.tokensPartial ? ' · partial' : ''),
-        arm.outputTokens === undefined ? 'Unknown' : count(arm.outputTokens) + (arm.tokensPartial ? ' · partial' : ''),
+        el('b', {}, seconds(arm.secondsPerAcceptance)), perAccepted(arm, arm.inputTokens), perAccepted(arm, arm.outputTokens),
         arm.retries, arm.linkedFixes]), 'Time and usage');
     const saving = gates.timing.saving;
     const tokens = candidate.inputTokens === undefined || saved.inputTokens === undefined ? 'Token counts weren’t reported.'
@@ -12804,7 +12856,7 @@ const adaptive = (() => {
     const excluded = Object.fromEntries(Object.keys(candidate.excluded).map(key => [key, candidate.excluded[key] + saved.excluded[key]]));
     const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
     const missed = jobs.filter(job => job.category === 'eligible' && job.verdict !== 'worked');
-    const fine = jobs.filter(job => job.category === 'eligible' && job.verdict === 'worked').length;
+    const fine = jobs.filter(job => job.category === 'eligible' && job.verdict === 'worked');
     const latest = jobs.length ? view.trial.closed?.at ?? view.trial.started : view.trial.started;
     return [
       el('section', { class: 'card adp adp-card', 'aria-labelledby': 'adaptive-first-pass' },
@@ -12828,16 +12880,18 @@ const adaptive = (() => {
           el('span', { class: 'adp-minor' }, 'Includes retries and linked fixes')),
         time, el('p', { class: 'adp-minor' }, [timeLine, tokens].filter(Boolean).join(' '))),
       el('section', { class: 'card adp adp-card' },
-        el('details', {}, el('summary', {}, `Inspect evidence · ${day(latest)}`),
+        kept('adaptive-evidence', {}, el('summary', {}, `Inspect evidence · ${day(latest)}`),
           el('div', { class: 'adp-stack' },
             missed.map(job => el('div', { class: 'adp-stack adp-evidence' },
               el('div', { class: 'between' },
                 el('span', { class: 'row wrap' }, runLink(job.root),
                   el('span', {}, `${name(job.level)} · ${job.verdict === 'conflict' || !job.verdict ? 'Unknown' : verdictNames[job.verdict]}`)),
                 el('span', { class: 'adp-minor' }, sourceLabel(job))),
-              job.fixes.map(fix => el('div', { class: 'row wrap adp-mini' }, el('code', {}, fix.run),
+              job.fixes.map(fix => el('div', { class: 'row wrap adp-mini' }, runLink(fix.run),
                 ` · Linked fix · ${seconds(fix.seconds)} · ${fix.accepted ? 'Accepted' : 'Acceptance unknown'}`)))),
-            fine > 0 && el('p', { class: 'adp-minor' }, `${plural(fine, 'job', 'jobs')} worked on the first pass.`),
+            fine.length > 0 && kept('adaptive-worked', { class: 'adp-worked' },
+              el('summary', { class: 'adp-minor' }, `${plural(fine.length, 'job', 'jobs')} worked on the first pass`),
+              el('ul', { class: 'adp-runs' }, fine.map(job => el('li', {}, runLink(job.root), ` · ${name(job.level)}`)))),
             el('p', { class: 'adp-minor' }, 'Excluded from quality · ' + [
               plural(excluded.cancelled, 'cancellation', 'cancellations'), plural(excluded.error, 'error', 'errors'),
               plural(excluded.review, 'review stop', 'review stops'), plural(excluded.quota, 'quota skip', 'quota skips'),
@@ -12941,7 +12995,15 @@ const adaptive = (() => {
 
   // ----- Runs -----
 
-  function openRun(id) {
+  async function openRun(id) {
+    if (!runs.some(run => run.run === id) && !olderRuns.has(id)) {
+      try {
+        olderRuns.set(id, await api('run?' + new URLSearchParams({ run: id })));
+      } catch (error) {
+        announce(`Couldn’t open run ${id}. ${error.message}`);
+        return;
+      }
+    }
     Object.assign(runFilters, defaultRunFilters);
     expandedRuns.add(id);
     activate(byId('tab-runs'));
@@ -12987,18 +13049,25 @@ const adaptive = (() => {
         evidence.delete(record.run);
         data = record.run === run.run ? stored : await api('adaptive/evidence?' + new URLSearchParams({ run: run.run }));
         evidence.set(run.run, data);
-        invalidate();
+        feedbackChanged();
         editing = undefined;
-        data.notice = { text: message };
-        announce(message);
+        // Trial and adopted jobs can change what runs next. Say what runs now.
+        const next = run.attempts[0]?.adaptive ? await currentDecision(run.class).catch(() => '') : '';
+        const text = next ? `${message} ${next}` : message;
+        data.notice = { text };
+        announce(text);
       } catch (error) {
-        data = { ...data, notice: { text: error.message, error: true } };
-        announce(error.message);
         if (error.status === 409) {
+          data = { ...data, notice: { text: error.message, error: true } };
+          announce(error.message);
           busy = false;
           await fetchData(focusId);
           return;
         }
+        // The last saved value stays on screen. A failed request can be sent again as it was.
+        const retry = error.status === undefined || error.status >= 500;
+        data = { ...data, notice: { text: `Couldn’t save feedback. ${error.message}`, error: true,
+          retry: retry ? () => save(record, message, focusId) : undefined } };
       } finally {
         busy = false;
       }
@@ -13021,18 +13090,23 @@ const adaptive = (() => {
       }
       const records = data.records ?? [];
       const mine = records.find(record => record.source === 'user' && record.id === 'first-pass');
-      const check = records.find(record => record.id === 'check' && record.verdict);
+      const checks = records.filter(record => record.id === 'check' && record.verdict);
       const { verdict } = combined(records);
       const known = verdict && verdict !== 'conflict';
-      const label = verdict === 'conflict' ? 'Conflicting evidence' : mine?.verdict && check ? 'Feedback and check'
-        : check ? 'User-supplied check' : mine?.verdict ? `Your feedback · Revision ${mine.revision}` : 'No feedback';
+      const plural = checks.length > 1 ? 's' : '';
+      const label = verdict === 'conflict' ? 'Conflicting evidence' : mine?.verdict && checks.length ? `Feedback and check${plural}`
+        : checks.length ? `User-supplied check${plural}` : mine?.verdict ? `Your feedback · Revision ${mine.revision}` : 'No feedback';
+      const says = [...checks.map(check => `${sourceNames[check.source]} says ${verdictNames[check.verdict]}.`),
+        mine?.verdict && `Your feedback says ${verdictNames[mine.verdict]}.`].filter(Boolean);
       const choose = value => save({ run: run.run, source: 'user', id: 'first-pass', revision: (mine?.revision ?? 0) + 1, verdict: value },
         'Feedback saved.', value ? `${id}-verdict-${value}` : `${id}-verdict-worked`);
       const fix = (data.fixes ?? [])[0];
       const accepted = verdict === 'worked' ? 'First pass' : known && fix?.accepted ? 'After a fix' : 'Unknown';
       const attempt = run.attempts[0];
       return [
-        data.notice && el('div', { class: `adp-notice${data.notice.error ? ' err' : ''}` }, data.notice.text),
+        data.notice && el('div', { class: `adp-notice${data.notice.error ? ' err' : ''}`, role: data.notice.error ? 'alert' : undefined },
+          el('span', {}, data.notice.text),
+          data.notice.retry && el('div', {}, button('Retry', () => void data.notice.retry(), { id: `${id}-feedback-save-retry`, disabled: busy }))),
         el('div', { class: 'between' },
           el('div', { class: 'row' }, head, chip(known ? verdictNames[verdict] : 'Unknown', known ? verdictTone[verdict] : '')),
           el('span', { class: 'adp-minor' }, label)),
@@ -13040,14 +13114,16 @@ const adaptive = (() => {
           Object.entries(verdictNames).map(([value, text]) => button(text, () => mine?.verdict !== value && choose(value), {
             id: `${id}-verdict-${value}`, 'aria-pressed': String(mine?.verdict === value), disabled: busy })),
           button('Clear', () => choose(null), { class: 'btn ghost', id: `${id}-verdict-clear`, disabled: busy || !mine?.verdict })),
-        verdict === 'conflict' ? el('p', { class: 'adp-warn' },
-          `The check says ${verdictNames[check.verdict]}. Your feedback says ${verdictNames[mine.verdict]}. This job stays unknown while they disagree.`)
+        verdict === 'conflict' ? el('p', { class: 'adp-warn' }, `${says.join(' ')} This job stays unknown while they disagree.`)
           : !known && el('p', { class: 'adp-minor' }, 'Finishing doesn’t mean it worked. Mark how it went.'),
-        check && el('div', { class: 'adp-strip adp-stack adp-mini' },
-          el('b', {}, `${sourceNames[check.source]} · ${verdictNames[check.verdict]}`),
+        checks.map(check => el('div', { class: 'adp-strip adp-stack adp-mini' },
+          el('div', { class: 'between adp-check-head' }, el('b', {}, `${sourceNames[check.source]} · ${verdictNames[check.verdict]}`),
+            button('Remove', () => void save({ run: run.run, source: check.source, id: 'check', revision: check.revision + 1, verdict: null },
+              'Check removed.', `${id}-first-pass`), { class: 'btn ghost', id: `${id}-check-${check.source}-remove`, disabled: busy,
+              'aria-label': `Remove the ${sourceNames[check.source]} check` })),
           el('span', {}, `User-supplied check · Exact ${check.source === 'task' ? 'run' : 'change'}`),
-          el('code', {}, check.changeSha ?? run.run)),
-        checkEditor(id, check),
+          el('code', {}, check.changeSha ?? run.run))),
+        checkEditor(id, checks),
         el('div', { class: 'between' }, el('h4', {}, 'Eventually accepted'), chip(accepted, accepted === 'Unknown' ? '' : 'ok')),
         known && verdict !== 'worked' && fixBlock(id, fix),
         el('div', { class: 'between adp-foot' },
@@ -13058,7 +13134,8 @@ const adaptive = (() => {
       ];
     }
 
-    function checkEditor(id, check) {
+    function checkEditor(id, checks) {
+      const check = checks[0];
       const coding = Boolean(run.changeSha);
       if (!coding && !run.unchanged) {
         return el('div', { class: 'adp-strip adp-stack' }, el('h4', {}, 'Record a check'),
@@ -13069,7 +13146,7 @@ const adaptive = (() => {
       const ready = () => form.source && form.verdict && form.confirmed;
       const submit = button(check ? 'Update check' : 'Save check', () => {
         if (!ready()) return;
-        const previous = data.records.find(record => record.source === form.source && record.id === 'check');
+        const previous = (data.records ?? []).find(record => record.source === form.source && record.id === 'check');
         void save({ run: run.run, source: form.source, id: 'check', revision: (previous?.revision ?? 0) + 1, verdict: form.verdict,
           ...(coding ? { changeSha: run.changeSha } : {}), confirmed: true }, 'Check saved.', `${id}-check-summary`);
       }, { class: 'btn pri', id: `${id}-check-save`, disabled: busy || !ready(), 'aria-describedby': `${id}-check-local` });
@@ -13087,7 +13164,7 @@ const adaptive = (() => {
       return el('details', { class: 'adp-form', open: Boolean(editing), ontoggle: event => {
         if (!event.target.open) editing = undefined;
       } },
-      el('summary', { id: `${id}-check-summary` }, check ? 'Edit check' : 'Record a check'),
+      el('summary', { id: `${id}-check-summary` }, checks.length > 1 ? 'Edit checks' : check ? 'Edit check' : 'Record a check'),
       el('div', { class: 'adp-stack' },
         el('div', { class: 'adp-strip adp-stack' },
           el('span', { class: 'adp-fine' }, coding ? `Coding · Exact change for ${run.run}` : 'Planning · Exact run'),
@@ -13100,9 +13177,7 @@ const adaptive = (() => {
         `I confirmed this result belongs to this exact ${coding ? 'change' : 'run'}.`),
         el('p', { class: 'adp-fine', id: `${id}-check-local` }, `User-supplied check · Save locally with the ${coding ? 'change ID' : 'run ID'}.`),
         el('div', { class: 'row wrap' }, submit,
-          button('Cancel', () => { editing = undefined; draw(`${id}-check-summary`); }, { id: `${id}-check-cancel` }),
-          check && button('Remove check', () => void save({ run: run.run, source: check.source, id: 'check', revision: check.revision + 1,
-            verdict: null }, 'Check removed.', `${id}-check-summary`), { class: 'btn ghost', id: `${id}-check-remove`, disabled: busy }))));
+          button('Cancel', () => { editing = undefined; draw(`${id}-check-summary`); }, { id: `${id}-check-cancel` }))));
     }
 
     function fixBlock(id, fix) {
@@ -13142,7 +13217,7 @@ const adaptive = (() => {
     }
   }
 
-  return { classPanel, results, runFeedback, invalidate, reload: cls => load(cls) };
+  return { classPanel, results, runFeedback, invalidate, refreshPaused, reload: cls => load(cls) };
 })();
 
 function analyticsPage() {

@@ -25,7 +25,7 @@ const { readRuns } = await import('../../dist/state.js');
 const { uiAccess } = await import('../../dist/ui/access.js');
 const { createUiServer } = await import('../../dist/ui/server.js');
 const { uiHeaders } = await import('../ui-access.mjs');
-const { adaptiveConfig, buildHistory, makeCodexHomes, requestedEfforts, seedTrial, writeState } = await import('../adaptive-fixtures.mjs');
+const { adaptiveConfig, buildHistory, makeCodexHomes, requestedEfforts, seededRun, seedTrial, writeState } = await import('../adaptive-fixtures.mjs');
 const { chromium } = await import(process.env.SWITCHBOARD_PLAYWRIGHT_MODULE ?? 'playwright');
 
 const configPath = join(configHome, 'switchboard', 'config.json');
@@ -255,7 +255,7 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await ready(results(page), "Results changed, so High wasn't applied. XHigh still runs next.");
   assert.equal(await page.locator('#adaptive-results-apply').count(), 0, 'the stale suggestion is withdrawn');
 
-  // Automatic is its own opt-in and pauses on the correction, restoring XHigh for the next job.
+  // Automatic is its own opt-in. A correction in Runs pauses it, and every view shows XHigh without a reload.
   seedTrial(stateHome);
   await page.reload();
   await classes(page);
@@ -264,15 +264,134 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await ready(panel(page), 'Automatic is on. High runs next.');
   await ready(panel(page), 'Automatic · High');
   await job('automatic-1');
+  const automaticRun = latest();
   assert.equal(efforts().at(-1), 'high');
-  assert.equal((await post('adaptive/evidence', { run: high.run, source: 'user', id: 'first-pass', revision: 2, verdict: 'fixes' })).status, 200);
-  await page.reload();
-  await panel(page).locator('.adp-trio').waitFor();
-  await ready(panel(page), 'Automatic · Paused');
-  await ready(panel(page), 'Automatic paused because High fell below the quality limit. XHigh runs next.');
+  const pausedText = 'Automatic paused because High fell below the quality limit. XHigh runs next.';
+  const announced = () => page.locator('#announcer').innerText();
+  const recentHigh = seeded.runs.filter(run => run.attempts[0].adaptive.level === 'high').at(-1);
+  box = await openRun(page, recentHigh.run);
+  await box.locator(`#run-${recentHigh.run}-verdict-fixes`).click();
+  await ready(box, `Feedback saved. ${pausedText}`);
+  assert.equal(await announced(), `Feedback saved. ${pausedText}`);
+  await shot(page, `#run-${recentHigh.run}-feedback`, 'adaptive-automatic-correction');
+  const showsOnlyXHigh = async where => {
+    await ready(where, 'Automatic · Paused');
+    await ready(where, pausedText);
+    assert.equal(await where.locator('.adp-notice').count(), 0, 'the earlier confirmation is gone');
+    assert.doesNotMatch(await where.innerText(), /(^|[^X])High runs next/);
+    assert.deepEqual(await trio(where), ['XHigh', 'XHigh', 'Insufficient evidence']);
+  };
+  await classes(page);
+  await showsOnlyXHigh(panel(page));
+  await analytics(page);
+  await showsOnlyXHigh(results(page));
+  // Accepting a linked fix keeps the pause and still announces only XHigh.
+  box = await openRun(page, recentHigh.run);
+  await box.locator(`#run-${recentHigh.run}-fix-run`).selectOption(automaticRun.run);
+  await box.locator(`#run-${recentHigh.run}-fix-link`).click();
+  await box.locator(`#run-${recentHigh.run}-fix-accepted`).waitFor();
+  await box.locator(`#run-${recentHigh.run}-fix-accepted`).check();
+  await ready(box, 'After a fix');
+  assert.equal(await announced(), `Feedback saved. ${pausedText}`);
+  await classes(page);
+  await showsOnlyXHigh(panel(page));
   await shot(page, '#adaptive-panel', 'adaptive-automatic-paused');
   await job('automatic-2');
   assert.equal(efforts().at(-1), 'xhigh');
+
+  // The correction links the run behind it.
+  await panel(page).getByRole('button', { name: `Run ${recentHigh.run}` }).click();
+  await page.waitForFunction(id => document.activeElement?.id === id, `run-${recentHigh.run}-toggle`);
+  // Evidence opens runs older than the latest 200, and lists the jobs that worked.
+  const oldest = seeded.runs[0];
+  assert.equal((await post('adaptive/evidence', { run: oldest.run, source: 'user', id: 'first-pass', revision: 2, verdict: 'fixes' })).status, 200);
+  await page.reload();
+  await analytics(page);
+  await results(page).getByText(/^Inspect evidence/).click();
+  await results(page).getByText(/jobs worked on the first pass$/).click();
+  assert.ok(await results(page).locator('.adp-worked .adp-runs button').count() > 0, 'jobs that worked are links');
+  // Tokens are per acceptance: 1,000 input and 200 output per seeded run.
+  const cells = await results(page).locator('td').allTextContents();
+  assert.ok(cells.includes('1,000') && cells.includes('200'), `token cells: ${cells.join(' | ')}`);
+  await shot(page, '#adaptive-results', 'adaptive-evidence-links');
+  await results(page).locator('.adp-evidence').getByRole('button', { name: `Run ${oldest.run}` }).click();
+  await page.waitForFunction(id => document.activeElement?.id === id, `run-${oldest.run}-toggle`);
+  await ready(page.locator('.older-runs'), 'Older runs');
+  await page.locator(`#run-${oldest.run}-feedback`).getByText('Needed fixes', { exact: true }).first().waitFor();
+  await shot(page, '.older-runs', 'adaptive-older-run');
+
+  // Two checks that disagree with no feedback of your own: the job stays Unknown and every control still works after a reload.
+  const checked = seededRun({ run: 'r_checked', level: 'xhigh', trial: undefined, started: new Date().toISOString(),
+    attempt: { adaptive: undefined }, extra: { changeSha: 'c'.repeat(40) } });
+  writeState(stateHome, [...seeded.runs, checked]);
+  await page.reload();
+  box = await openRun(page, checked.run);
+  const id = `run-${checked.run}`;
+  const addCheck = async (source, verdict) => {
+    await box.locator(`#${id}-check-summary`).click();
+    await box.locator(`#${id}-check-source`).selectOption(source);
+    await box.locator(`#${id}-check-verdict`).selectOption(verdict);
+    await box.locator(`#${id}-check-bound`).check();
+    await box.locator(`#${id}-check-save`).click();
+  };
+  await addCheck('test', 'worked');
+  await ready(box, 'User-supplied check');
+  await addCheck('verifier', 'failed');
+  const conflict = async () => {
+    await ready(box, 'Conflicting evidence');
+    await ready(box, 'Independent test says Worked. Verifier says Failed. This job stays unknown while they disagree.');
+    assert.equal(await box.locator('.chip', { hasText: /^Unknown$/ }).count() > 0, true);
+    for (const value of ['worked', 'fixes', 'failed']) assert.equal(await box.locator(`#${id}-verdict-${value}`).isDisabled(), false);
+    assert.equal(await box.locator(`#${id}-check-test-remove`).isDisabled(), false);
+    assert.equal(await box.locator(`#${id}-check-verifier-remove`).isDisabled(), false);
+  };
+  await conflict();
+  await shot(page, `#${id}-feedback`, 'adaptive-conflicting-checks');
+  await page.reload();
+  box = await openRun(page, checked.run);
+  await conflict();
+  assert.equal(await box.getByText('Loading feedback…').count(), 0);
+  await box.locator(`#${id}-check-verifier-remove`).click();
+  await ready(box, 'User-supplied check');
+  assert.equal(await box.locator('.chip', { hasText: /^Worked$/ }).count() > 0, true);
+  await box.locator(`#${id}-verdict-fixes`).click();
+  await ready(box, 'Independent test says Worked. Your feedback says Needed fixes. This job stays unknown while they disagree.');
+
+  // A failed save keeps what was saved, says so at once, and offers Retry for the same verdict.
+  await page.route('**/api/adaptive/evidence', route => route.request().method() === 'POST' ? route.abort() : route.fallback());
+  await box.locator(`#${id}-check-test-remove`).click();
+  const failure = box.locator('.adp-notice.err[role=alert]');
+  await failure.getByText(/^Couldn’t save feedback\./).waitFor();
+  await ready(box, 'Conflicting evidence');
+  await page.unroute('**/api/adaptive/evidence');
+  await box.locator(`#${id}-feedback-save-retry`).click();
+  await ready(box, 'Check removed.');
+  await ready(box, 'Your feedback · Revision 1');
+  await shot(page, `#${id}-feedback`, 'adaptive-check-removed');
+
+  // Resume needs Codex to report more than 20% left, in Classes and Analytics alike.
+  seedTrial(stateHome, { pairs: 99, closed: false,
+    classState: { paused: { code: 'low_capacity', at: new Date().toISOString(), remaining: 10 } } });
+  save(adaptiveConfig({ home: 'adaptive-low' }));
+  await page.reload();
+  await classes(page);
+  for (const [where, prefix, go] of [[panel, 'adaptive', classes], [results, 'adaptive-results', analytics]]) {
+    await go(page);
+    await where(page).locator(`#${prefix}-resume`).waitFor();
+    assert.equal(await page.locator(`#${prefix}-resume`).isDisabled(), true, `${prefix} keeps Resume off at 10%`);
+  }
+  await shot(page, '#adaptive-results', 'adaptive-paused-low');
+  const viewNow = await (await fetch(url + '/api/adaptive?class=coding', { headers })).json();
+  assert.equal(viewNow.resume.allowed, false);
+  const refused = await fetch(url + '/api/adaptive', { method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ class: 'coding', revision: viewNow.revision, configRevision: viewNow.configRevision, action: 'resume' }) });
+  assert.equal(refused.status, 409);
+  save(adaptiveConfig());
+  await page.reload();
+  for (const [where, prefix, go] of [[panel, 'adaptive', classes], [results, 'adaptive-results', analytics]]) {
+    await go(page);
+    await page.waitForFunction(selector => document.querySelector(selector)?.disabled === false, `#${prefix}-resume`);
+  }
 
   // A route edit wins over any older decision.
   const edited = adaptiveConfig({ effort: 'high' });
@@ -361,6 +480,20 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await shot(narrow, '#adaptive-results', 'adaptive-history-375');
   assert.equal(await narrow.locator('.adp-transpose').first().isVisible(), true);
   assert.equal(await narrow.locator('.adp-breaks').first().isVisible(), false);
+  // Run feedback fits at 375px with two checks that disagree and a failed save waiting for Retry.
+  writeState(stateHome, [...seeded.runs, checked]);
+  for (const [source, verdict] of [['test', 'worked'], ['verifier', 'failed']]) {
+    assert.equal((await post('adaptive/evidence', { run: checked.run, source, id: 'check', revision: 1, verdict,
+      changeSha: checked.changeSha, confirmed: true })).status, 200);
+  }
+  await narrow.reload();
+  const narrowBox = await openRun(narrow, checked.run);
+  await ready(narrowBox, 'Conflicting evidence');
+  await narrow.route('**/api/adaptive/evidence', route => route.request().method() === 'POST' ? route.abort() : route.fallback());
+  await narrowBox.locator(`#${id}-verdict-worked`).click();
+  await narrowBox.locator(`#${id}-feedback-save-retry`).waitFor();
+  assert.equal(await fits(`#${id}-feedback`), 0, 'run feedback fits at 375px');
+  await shot(narrow, `#${id}-feedback`, 'adaptive-conflicting-checks-375');
 
   assert.deepEqual(errors, []);
 });
