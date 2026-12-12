@@ -139,18 +139,20 @@ Antigravity is opt-in. If Antigravity reports a Terms of Service suspension, Swi
 
 ## Adaptive Thinking (beta)
 
-Adaptive Thinking compares two thinking levels on one class and tells you whether the lower level does the same work in less time. Every class starts **Off**, including after an upgrade. Each mode beyond Off is a separate opt-in on the class's primary route card in **Classes**:
+Adaptive Thinking compares two thinking levels on one class and tells you whether the lower level does the same work in less time. Every class starts **Off**, including after an upgrade. You turn it on for each class separately, on the primary route card in **Classes**. Experiment and Automatic each need their own opt-in.
 
-- **Off** runs the saved level.
-- **Recommend** shows a suggestion when finished results qualify. It never changes what runs.
-- **Experiment** runs a trial. Eligible jobs alternate between the saved level and the trial level in matched pairs.
-- **Automatic** runs the qualifying level when the class has a qualifying suggestion, and checks every job afterwards.
+- **Off** runs the saved level. Nothing changes.
+- **Recommend** shows how past runs did at each level. It never changes what runs. Past runs aren't randomized, so only an experiment can pick a winner.
+- **Experiment** runs a trial. Eligible jobs run in pairs: one at the saved level and one at the other level, in random order. Each job runs once.
+- **Automatic** runs the trial's winner and goes back to the saved level if quality drops. It needs a finished trial with a winner.
 
-Trials need a direct Codex primary route whose model supports both High and XHigh. The exact model, route order, per-run overrides and fallbacks stay as saved. Jobs that pass `--effort`, resume a session, or run without tools keep their own level and stay out of the trial. A trial stops at 100 pairs or 30 days, whichever comes first.
+Trials need a direct Codex primary route whose model supports both High and XHigh. The exact model, route order, per-run overrides and fallbacks stay as saved. Jobs that pass `--effort`, resume a session, or run without tools keep their own level and stay out of the trial. A trial stops at 100 pairs or 30 days, whichever comes first. A trial that ends before 100 pairs has no winner.
 
-Mark each finished run in **Runs**: **Worked**, **Needed fixes** (link and accept the later fix run), or **Failed**. **Analytics → Adaptive Thinking** shows the result. A level qualifies only when feedback covers at least 90% of both levels, coverage differs by 5 points or less, first-pass quality matches in every platform and size group, the worst-case 95% gap stays above −5 points, and time per accepted job falls by at least 15%. Sparse evidence gives no winner.
+Mark each finished run in **Runs**: **Worked**, **Needed fixes** (link and accept the later fix run), or **Failed**. **Analytics → Adaptive Thinking** shows the result. A level wins only when the trial reaches 100 pairs, feedback covers at least 90% of each level, coverage differs by 5 points or less, its first-pass rate is no lower overall or in any group of jobs with the same platform, agent (when known) and input size, the worst-case 95% gap is −5 points or better, and time per accepted job falls by at least 15%. Otherwise there's no winner.
 
-A later correction that disqualifies the result withdraws the suggestion. A level you applied by hand stays with a warning and **Undo**. Automatic pauses and goes back to the saved level. It also pauses on a usage cap, on unknown or low remaining capacity (20% or less), on a model or level mismatch, and when the latest 10 evaluated jobs fall 10 points below the saved level's trial result. **Undo** goes back to the saved level and keeps the results. **Stop & revert** turns the class Off. Changing the primary route turns the class Off.
+An experiment pauses on a usage cap, on unknown or low remaining capacity (20% or less), when Codex doesn't confirm the assigned model and level, when the model stops supporting both levels, or when the trial level falls 10 points behind after 10 evaluated jobs each. A paused class runs the saved level until you resume.
+
+A later correction that disqualifies the winner withdraws the suggestion. A level you applied by hand keeps running, with a warning and **Undo**. Automatic pauses and goes back to the saved level. It also pauses when its latest 10 evaluated jobs fall 10 points below the saved level's trial result. **Undo** goes back to the saved level and keeps Adaptive Thinking on, so results keep updating. **Stop & revert** goes back to the saved level and turns the class Off. Changing the primary route also turns the class Off.
 
 Adaptive state lives in the private state directory as `adaptive.json`, beside `runs.jsonl`. It never changes `config.json`.
 

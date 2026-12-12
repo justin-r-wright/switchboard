@@ -12394,7 +12394,7 @@ const adaptive = (() => {
     return ({
       cap: 'Codex hit its usage limit',
       unknown_capacity: 'Codex didn’t report how much is left',
-      mismatch: 'Codex ran a different setting than the one assigned',
+      mismatch: 'Codex didn’t confirm it ran the assigned model and level',
       unsupported: 'the model no longer supports both levels',
       decline: `${candidate} fell 10 points behind after 10 evaluations each`,
       conflict: 'the checks disagree',
@@ -12839,7 +12839,7 @@ const adaptive = (() => {
       table(['Level', 'First pass', 'Evaluated / eligible', 'Unknown', '95% interval'], rows.map(row => [name(row.level),
         `${row.firstPass}/${row.evaluated}`, `${row.evaluated}/${row.eligible} · ${row.eligible ? Math.round(100 * row.evaluated / row.eligible) : 0}%`,
         row.unknown, interval(row.interval)]), 'Local history only'),
-      el('p', { class: 'adp-warn' }, 'Sparse, uneven feedback. History alone can’t support a change.'));
+      el('p', { class: 'adp-warn' }, 'History isn’t randomized, so it can’t support a change. Run an experiment to compare levels.'));
   }
 
   function results() {

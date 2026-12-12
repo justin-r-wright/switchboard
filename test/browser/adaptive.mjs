@@ -133,6 +133,10 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await job('recommend-1');
   assert.deepEqual(efforts(), ['xhigh', 'xhigh']);
   assert.equal(readFileSync(configPath, 'utf8'), savedConfig);
+  await analytics(page);
+  await page.locator('#adaptive-results-history').click();
+  await ready(results(page), 'History isn’t randomized, so it can’t support a change. Run an experiment to compare levels.');
+  await classes(page);
   await page.locator('#adaptive-stop').click();
   await ready(panel(page), 'Adaptive Thinking is off. XHigh runs next.');
 
@@ -276,6 +280,13 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await panel(page).locator('.adp-trio').waitFor();
   await ready(panel(page), 'Turned off because the primary route changed.');
   await ready(panel(page), 'Off');
+
+  // A level Codex didn't confirm pauses the trial with a reason that doesn't claim what Codex ran.
+  seedTrial(stateHome, { closed: false, classState: { paused: { code: 'mismatch', at: new Date().toISOString() } } });
+  save(adaptiveConfig());
+  await page.reload();
+  await panel(page).locator('.adp-trio').waitFor();
+  await ready(panel(page), 'Paused because Codex didn’t confirm it ran the assigned model and level. XHigh runs next.');
 
   // Narrow screens keep everything inside the card.
   seedTrial(stateHome);
