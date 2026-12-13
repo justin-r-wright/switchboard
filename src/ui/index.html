@@ -2998,6 +2998,10 @@ function focusProblem() {
   }
 }
 
+function saveProblemsText() {
+  return `Can’t save: ${errors.size} ${errors.size === 1 ? 'problem' : 'problems'}`;
+}
+
 function renderSaveBar() {
   classTools.sync();
   const bar = byId('savebar');
@@ -3007,7 +3011,7 @@ function renderSaveBar() {
   const note = selected && !classOrigins.has(selected) ? `· ${selected.name || 'Class'} is new` : '';
   bar.replaceChildren(el('span', { class: 'dirty', 'aria-hidden': 'true' }),
     el('span', { class: 'break' }, saveError ?? (errors.size && triedSave ?
-      `Can’t save: ${errors.size} ${errors.size === 1 ? 'problem' : 'problems'}` : 'Unsaved changes')),
+      saveProblemsText() : 'Unsaved changes')),
     errors.size && triedSave ? button('Show first', focusProblem, { class: 'lnk' }) :
       note && el('span', { class: 'muted small lbl-long' }, note),
     el('span', { class: 'sp' }),
@@ -3033,7 +3037,7 @@ async function persist(approval) {
   validateDraft();
   if (errors.size) {
     render();
-    announce(`Can’t save: ${errors.size} problems`);
+    announce(saveProblemsText());
     focusProblem();
     return;
   }
