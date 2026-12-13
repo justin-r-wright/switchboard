@@ -432,6 +432,8 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
       attempt.providerSession = threadId;
       attempt.modelRan = text(start.model) ?? route.model;
       attempt.effortRan = text(start.reasoningEffort) ?? route.effort ?? undefined;
+      attempt.modelConfirmed = text(start.model) !== undefined;
+      attempt.effortConfirmed = text(start.reasoningEffort) !== undefined;
       const reportTool = server.reportTools(emit);
       const messages = new Map<unknown, string>();
       let turnId: string | undefined;
@@ -455,6 +457,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
           observeUsage(params);
         } else if (method === 'model/rerouted' && main) {
           attempt.modelRan = text(params.toModel) ?? text(params.to) ?? attempt.modelRan;
+          attempt.modelConfirmed = false;
         } else if (method === 'item/agentMessage/delta' && main) {
           const delta = text(params.delta);
           if (delta) {
@@ -550,8 +553,8 @@ export const codex: Adapter = {
         if (authIssue) return { ok: false, kind: 'other', reason: authIssue, subscription: false };
         const { windows, failure, accountWindows } = codexAllowance(await readLimits(server), route.model);
         if (failure) return { ...failure, ok: false, kind: failure.outcome, windows, subscription: true };
-        if (route.model) validateModel(await modelList(server), route);
-        return { ok: true, windows, accountWindows };
+        const model = route.model ? validateModel(await modelList(server), route) : undefined;
+        return { ok: true, windows, accountWindows, efforts: model?.efforts };
       });
     } catch (error) {
       return preflightError(error);

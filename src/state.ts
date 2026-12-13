@@ -27,7 +27,23 @@ export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiK
     started?: string;
     ended?: string;
     tokens?: Partial<Record<'input' | 'output' | 'cacheRead' | 'cacheWrite', number>>;
+    usageSource?: NonNullable<Attempt['usage']>['source'];
+    modelConfirmed?: boolean;
+    effortConfirmed?: boolean;
+    /** Adaptive Thinking changed this attempt's thinking level. `effort` keeps the saved level. */
+    adaptive?: AdaptiveSlot;
   };
+
+export type AdaptiveSlot = {
+  kind: 'trial' | 'manual' | 'automatic';
+  level: string;
+  saved: string;
+  trial?: string;
+  pair?: number;
+  slot?: 0 | 1;
+  /** A rerun of the same task reuses its first run's level. */
+  root?: string;
+};
 
 export type RunLog = {
   run: string;
@@ -43,6 +59,15 @@ export type RunLog = {
   review?: { reason: 'uncertain_side_effects'; recovery: 'inspect_and_resume' };
   attempts: RouteLog[];
   tools?: RunTools;
+  cancelled?: true;
+  /** Prompt size band, under or over 4 KiB. A rough difficulty guide for matching comparable runs. */
+  size?: 'small' | 'large';
+  /** Adaptive Thinking trial this run belongs to. */
+  trial?: string;
+  /** The single clean repository's new HEAD, recorded only for Adaptive Thinking runs. */
+  changeSha?: string;
+  /** The single clean repository's HEAD didn't move, so a checked planning result can bind to this run. */
+  unchanged?: true;
 };
 
 export type Cap = { account: string; scope: string; until: string | null; reason: string; resetAt?: string };
