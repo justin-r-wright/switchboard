@@ -1269,23 +1269,46 @@ test('gateway discovery runs at most 4 listings at once', async t => {
     await updateAuthEntry(gw.resource, row => { row.status = 'open'; });
   }
 
+  const within = (promise, ms, what) => {
+    let timer;
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(what + ' timed out')), ms);
+        timer.unref();
+      }),
+    ]).finally(() => clearTimeout(timer));
+  };
+
+  let started = 0;
+  let completed = 0;
   let active = 0;
   let maxActive = 0;
   const gates = [];
   let notifyFourStarted;
   const fourStarted = new Promise(resolve => { notifyFourStarted = resolve; });
+  let notifyFifthStarted;
+  const fifthStarted = new Promise(resolve => { notifyFifthStarted = resolve; });
 
   const ui = await startSettings(t, store, {
     fetch: async (input, init) => {
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
       if (body?.method === 'initialize') {
+        started++;
         active++;
         if (active > maxActive) maxActive = active;
-        if (gates.length === 3) notifyFourStarted();
-        await new Promise(resolve => gates.push(resolve));
+        await new Promise(resolve => {
+          gates.push(resolve);
+          if (started === 4) notifyFourStarted();
+          if (started === 5) notifyFifthStarted();
+        });
+      }
+      const response = await fetch(input, init);
+      if (body?.method === 'tools/call') {
+        completed++;
         active--;
       }
-      return fetch(input, init);
+      return response;
     },
   });
 
@@ -1297,24 +1320,37 @@ test('gateway discovery runs at most 4 listings at once', async t => {
   });
 
   const req = ui.api('gateway-apps');
-  await fourStarted;
-  await new Promise(resolve => setTimeout(resolve, 50));
-  assert.equal(gates.length, 4);
-  assert.equal(active, 4);
-  assert.equal(maxActive, 4);
+  req.catch(() => {});
+  try {
+    await within(fourStarted, 5000, 'first four gateway listings');
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(started, 4);
+    assert.equal(gates.length, 4);
+    assert.equal(active, 4);
+    assert.equal(maxActive, 4);
+    assert.equal(completed, 0);
 
-  // Releasing one lets the 5th start while keeping maxActive at 4.
-  gates.shift()();
-  await new Promise(resolve => setTimeout(resolve, 50));
-  assert.equal(gates.length, 4);
-  assert.equal(maxActive, 4);
+    // Releasing one lets that listing finish and then lets the 5th start while keeping maxActive at 4.
+    gates.shift()();
+    await within(fifthStarted, 5000, 'fifth gateway listing');
+    assert.equal(started, 5);
+    assert.equal(completed, 1);
+    assert.equal(gates.length, 4);
+    assert.equal(active, 4);
+    assert.equal(maxActive, 4);
+  } finally {
+    while (gates.length) gates.shift()();
+  }
 
-  while (gates.length) gates.shift()();
   const res = await req;
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.servers.length, 5);
   assert.ok(body.servers.every(s => s.state === 'ok'));
+  assert.equal(completed, 5);
+  assert.equal(active, 0);
+  assert.equal(maxActive, 4);
 });
 
 test('gateway discovery reports exact state shapes and errors when signed-in credential is missing', async t => {

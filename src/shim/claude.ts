@@ -10,7 +10,7 @@ import { readHostMcpConfig } from '../adapters/claude-policy.js';
 import { gitLookupEnv } from '../adapters/process.js';
 import { json, records, text } from '../adapters/shared.js';
 import { claudeConfigServers } from '../mcp.js';
-import { runClass, runSignal } from '../router.js';
+import { runSignal } from '../gateway.js';
 import { readSession, saveSession } from '../state.js';
 import { createStreamRedactor, redact } from '../redact.js';
 import type { Job, Origin } from '../types.js';
@@ -124,6 +124,7 @@ async function multicaOrigin(): Promise<Origin | undefined> {
 function parseFlags(args: string[]) {
   let model: string | undefined;
   let resume: string | undefined;
+  let effortOverride: true | undefined;
   let mcpConfig: string | null | undefined;
   const claudeArgs: string[] = [];
   const streamFormats = new Set<string>();
@@ -150,6 +151,7 @@ function parseFlags(args: string[]) {
     if (!value || value.startsWith('--')) throw new Error(`Missing value for ${flag}`);
     if (flag === '--model') model = value;
     if (flag === '--resume') resume = value;
+    if (flag === '--effort') effortOverride = true;
     if (flag === '--mcp-config') mcpConfig = mcpConfig === undefined ? value : null;
     if (flag === '--input-format' || flag === '--output-format') {
       if (value !== 'stream-json') throw new Error(`${flag} must be stream-json`);
@@ -160,7 +162,7 @@ function parseFlags(args: string[]) {
     }
     if (forwarded.has(flag)) claudeArgs.push(flag, value);
   }
-  return { model, resume, claudeArgs, mcpConfig, streamJson: streamFormats.size === 2 };
+  return { model, resume, claudeArgs, mcpConfig, effortOverride, streamJson: streamFormats.size === 2 };
 }
 
 function hostMcp(value: string | null | undefined, cwd: string): Pick<Job, 'mcpServers' | 'hostMcpSkipped'> {
@@ -230,7 +232,7 @@ async function main() {
     console.log('2.1.109 (Switchboard)');
     return;
   }
-  const { model, resume, claudeArgs, mcpConfig, streamJson } = parseFlags(args);
+  const { model, resume, claudeArgs, mcpConfig, effortOverride, streamJson } = parseFlags(args);
   if (!model && (!streamJson || resume)) throw new Error('Pass a Switchboard class with --model');
   const previous = resume ? readSession(resume) : undefined;
   if (resume && (!previous || previous.class !== model)) {
@@ -323,10 +325,11 @@ async function main() {
     // waiting for EOF before returning the result.
     input.pause();
     const cwd = process.cwd();
+    const { runClass } = await import('../router.js');
     const outcome = await runClass(model, {
       prompt, cwd, platform: 'multica', origin: await multicaOrigin(),
       ...hostMcp(mcpConfig, cwd),
-      claudeArgs, claudeInput: message, resume: previous, signal,
+      claudeArgs, claudeInput: message, resume: previous, signal, effortOverride,
     }, {
       event(event, attempt) {
         if (event.type === 'host_tool_unavailable') return;
