@@ -11,6 +11,7 @@ import { statePath } from '../state.js';
 import { privateDirectory } from '../storage.js';
 import type { Account, Adapter, Attempt, Failure, HostToolCause, HostTools, Job, Model, NormEvent, Route, TokenCounts, ToolEvent, ToolResult, Window } from '../types.js';
 import { counts, sessionHash } from '../usage.js';
+import { browserProtection } from './browser-cleanup.js';
 import { collectCodexCause, hostToolCause, threadHostToolFailure } from './codex-causes.js';
 import { cap, codexFailure, outage } from './errors.js';
 import { environment, launch, processFailure, ProviderError, type Exit } from './process.js';
@@ -47,7 +48,7 @@ async function prepareCodexHome(
   const unregister = probe ? async () => {} : await registerRun(root);
   // Codex helpers outside the app-server's group (its managed daemon) can recreate the folder after a plain rm.
   const cleanup = async () => {
-    await removeRunFolder(root);
+    await removeRunFolder(root, browserProtection());
     await unregister();
   };
   const name = basename(accountHome);
@@ -112,7 +113,7 @@ async function withServer<T>(
   account: Account, job: ServerJob | undefined,
   probe: boolean, execute: (server: Server, pointer?: string) => Promise<T>,
 ): Promise<T> {
-  await sweepDeadRuns();
+  await sweepDeadRuns(browserProtection());
   const prepared = await prepareCodexHome(account.home, job, probe);
   try {
     // The app-server normally drops TOKEN variables from tool subprocesses.

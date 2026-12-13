@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import { childPath, resolveExecutable } from '../executables.js';
 import type { Account, Failure, Provider } from '../types.js';
+import { currentBrowserTurn } from './browser-cleanup.js';
 import { stopRunTree } from './run-cleanup.js';
 
 const idleMs = 10 * 60 * 1000;
@@ -143,6 +144,8 @@ export function launch(account: RunAccount, args: string[], options: Options = {
   const toolTimers = new Map<string, NodeJS.Timeout>();
   let stopped = false;
   let termination: Promise<void> | undefined;
+  // A Multica turn's disposable browsers get an orderly close before any blanket signal. Probes never start browsers.
+  const browsers = options.probe ? undefined : currentBrowserTurn();
   function clearToolTimers() {
     for (const timer of toolTimers.values()) clearTimeout(timer);
     toolTimers.clear();
@@ -153,7 +156,13 @@ export function launch(account: RunAccount, args: string[], options: Options = {
     clearTimeout(timer);
     clearToolTimers();
     stopController.abort();
-    termination = options.stopHelpers ? stopHelperTree(child) : killTree(child);
+    termination = browsers && child.pid !== undefined
+      ? browsers.stopLaunch(child.pid, {
+        descendants: options.stopHelpers === true,
+        endInput: () => child.stdin?.end(),
+        fallback: () => killTree(child),
+      })
+      : options.stopHelpers ? stopHelperTree(child) : killTree(child);
   };
   const abort = () => {
     aborted = true;

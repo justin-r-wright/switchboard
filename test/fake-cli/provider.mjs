@@ -110,6 +110,21 @@ async function gateTurn() {
   await waitForRelease(join(gate, 'release'));
 }
 
+// Starts the synthetic browser launcher as an MCP-like child that owns a pipe from this provider.
+async function startBrowser() {
+  const config = JSON.parse(readFileSync(process.env.MULTICA_TEST_BROWSER, 'utf8'));
+  // The opt-in macOS smoke test (test/browser/cleanup.mjs) names a launcher that starts a real browser.
+  const script = config.launcher ?? fileURLToPath(new URL('./browser-launcher.mjs', import.meta.url));
+  const launcher = spawn(process.execPath, [script],
+    { stdio: ['pipe', 'ignore', 'ignore'] });
+  launcher.stdin.on('error', () => {});
+  const record = join(config.state, `launch-${launcher.pid}.json`);
+  await waitForRelease(record, 10_000);
+  // The pipe closes when this provider exits, which is how the launcher learns to close its browser.
+  launcher.unref();
+  launcher.stdin.unref();
+}
+
 async function waitForRelease(path, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;
   while (!existsSync(path)) {
@@ -383,6 +398,10 @@ if (provider === 'claude') {
       }
       if (message.type !== 'user') continue;
       trace('user');
+      if (mode.startsWith('browser-')) {
+        await startBrowser();
+        await gateTurn();
+      }
       const chatResponse = versionFile('chat-response', undefined);
       if (chatResponse !== undefined) {
         const session_id = 'fixture-chat-session';
@@ -778,8 +797,9 @@ child.unref();`;
           tokenUsage: { total: { inputTokens: 80, outputTokens: 20, cachedInputTokens: 33 } } });
         break;
       case 'turn/start': {
+        if (mode.startsWith('browser-')) await startBrowser();
         await gateTurn();
-        if (mode === 'helper-exit') process.exit(42);
+        if (mode === 'helper-exit' || mode === 'browser-exit') process.exit(42);
         if (mode === 'check-read-context') {
           const prompt = request.params.input[0].text;
           checkReadContext(prompt);
@@ -861,10 +881,10 @@ child.unref();`;
           if (via === 'retried') notify('error', { error: { message: 'Reconnecting... 1/5', additionalDetails: error.message }, willRetry: true });
           if (via === 'notification') notify('error', { error, willRetry: false });
           notify('turn/completed', { turn: { id: 't1', status: 'failed', error } });
-        } else if (mode === 'helper-fail') {
+        } else if (mode === 'helper-fail' || mode === 'browser-fail') {
           notify('turn/completed', { turn: { id: 't1', status: 'failed',
             error: { codexErrorInfo: 'other', message: 'helper fixture failure' } } });
-        } else if (mode === 'helper-timeout') {
+        } else if (mode === 'helper-timeout' || mode === 'browser-timeout') {
           notify('item/started', { item: { type: 'commandExecution', id: 'c1', command: 'sleep 999' } });
         } else if (mode === 'turn-no-error') {
           notify('turn/completed', { turn: { id: 't1', status: 'failed' } });

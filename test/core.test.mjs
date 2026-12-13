@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import {
-  appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
+  appendFileSync, chmodSync, constants as fsConstants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
   statSync, symlinkSync, truncateSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -2434,6 +2434,323 @@ test('Codex helper cleanup: a models probe stops its helpers and removes its fol
   assert.equal(JSON.parse(probe.stdout)[0].id, 'gpt-6.2-sol');
   helpers.latest();
   await assertCodexClean(f, allHelperPids(helpers));
+});
+
+// Browser cleanup end to end. Each run gets a unique private `multica-task-<digits>` folder inside the fixture,
+// a generated task id, and a disposable test browser: a copy of the Node binary named like a browser running
+// fake-cli/browser.mjs, started by the synthetic launcher fake-cli/browser-launcher.mjs. Teardown stops only
+// recorded fixture pids.
+const browserScript = fileURLToPath(new URL('./fake-cli/browser.mjs', import.meta.url));
+const darwinOnly = { skip: process.platform !== 'darwin' && 'browser cleanup runs on macOS only' };
+let taskNumber = 0;
+
+function taskFolder(f) {
+  const root = join(realpathSync(f.root), `multica-task-${process.pid}${++taskNumber}`);
+  mkdirSync(root, { mode: 0o700 });
+  return root;
+}
+
+function browserFixture(t, provider, mode, options = {}) {
+  const model = provider === 'codex' ? ['gpt-6.2-sol', 'xhigh'] : ['haiku', 'low'];
+  const f = fixture(t, [account(provider, provider, mode)], coding(route(provider, ...model)));
+  mkdirSync(join(f.configPath, '..', mode), { recursive: true });
+  const bin = join(f.root, 'bin');
+  mkdirSync(bin);
+  const executable = join(bin, 'Chromium');
+  copyFileSync(process.execPath, executable, fsConstants.COPYFILE_FICLONE);
+  const state = join(f.root, 'browser-state');
+  const cloneDir = join(f.root, 'clones', 'com.example.fixture.code_sign_clone');
+  mkdirSync(state);
+  mkdirSync(cloneDir, { recursive: true });
+  const config = join(f.root, 'browser.json');
+  writeFileSync(config, JSON.stringify({ executable, script: browserScript, state, cloneDir, closeDelayMs: 600, ...options }));
+  const records = prefix => readdirSync(state).filter(name => name.startsWith(prefix) && name.endsWith('.json'))
+    .map(name => JSON.parse(readFileSync(join(state, name), 'utf8')));
+  const extra = [];
+  const fixturePids = () => [...records('launch-').flatMap(entry => [entry.launcher, entry.browser]),
+    ...records('browser-').map(entry => entry.helper), ...extra];
+  f.cleanups.push(async () => {
+    for (const pid of fixturePids()) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+    }
+  });
+  const env = root => ({ TMPDIR: root, MULTICA_TASK_ID: randomUUID(), MULTICA_TEST_BROWSER: config });
+  return {
+    f, executable, state, cloneDir, env, keep: pid => extra.push(pid),
+    launches: () => records('launch-'),
+    browsers: () => records('browser-'),
+    closed: pid => existsSync(join(state, `closed-${pid}`)),
+    registry: () => {
+      const dir = f.state('browser-runs');
+      return existsSync(dir) ? readdirSync(dir).filter(name => name.endsWith('.json')) : [];
+    },
+    clones: () => readdirSync(cloneDir),
+  };
+}
+
+async function waitFor(check, message, ms = 10_000) {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() >= deadline) assert.fail(message);
+    await delay(20);
+  }
+}
+
+// Browsers and their helpers must be gone when the result arrives. A launcher whose provider crashed is not
+// signalled, so it gets a moment to remove its profile and exit on its own.
+async function assertBrowsersClosed(b) {
+  const launches = b.launches();
+  assert.ok(launches.length >= 1, 'no browser was launched');
+  for (const { browser } of launches) {
+    assert.equal(processAlive(browser), false, 'browser still running');
+    assert.ok(b.closed(browser), 'browser did not finish its close');
+  }
+  // A helper exits on its own once its browser's pipe closes, a few milliseconds after the browser.
+  for (const { helper } of b.browsers()) await waitFor(() => !processAlive(helper), 'browser helper still running', 500);
+  assert.deepEqual(b.clones(), []);
+  assert.deepEqual(b.registry(), []);
+  for (const { launcher, profile } of launches) {
+    await waitFor(() => !processAlive(launcher) && !existsSync(profile), 'launcher did not finish', 2000);
+  }
+}
+
+test('Browser cleanup: a Codex turn closes its browser before the result, for success, turn error and crash', darwinOnly, async t => {
+  for (const [mode, ok] of [['browser-ok', true], ['browser-fail', false], ['browser-exit', false]]) {
+    await t.test(mode, async t => {
+      const b = browserFixture(t, 'codex', mode);
+      const root = taskFolder(b.f);
+      const result = await b.f.startShim([], 'fixture prompt', b.env(root)).result;
+      if (ok) assert.equal(result.code, 0, result.stderr);
+      else assert.match(result.stdout, /"is_error":true/);
+      await assertBrowsersClosed(b);
+      assert.doesNotMatch(result.stderr, /browser cleanup/);
+      assert.deepEqual(readdirSync(root).filter(name => name.startsWith('switchboard-codex-')), []);
+    });
+  }
+});
+
+test('Browser cleanup: catchable signals close a Codex browser that needs more than 250 ms', darwinOnly, async t => {
+  for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM']) {
+    await t.test(signal, async t => {
+      const b = browserFixture(t, 'codex', 'browser-ok');
+      const root = taskFolder(b.f);
+      const run = startGatedShim(b.f, [], b.f.cwd, b.env(root));
+      const active = await run.ready();
+      assert.equal(b.registry().length, 1);
+      const [launch] = b.launches();
+      assert.ok(processAlive(launch.browser));
+      assert.ok(run.child.kill(signal));
+      const result = await run.result;
+      assert.equal(result.code, 1);
+      assert.match(result.stdout, /aborted/);
+      assert.equal(processAlive(active.pid), false);
+      await assertBrowsersClosed(b);
+    });
+  }
+});
+
+test('Browser cleanup: the non-Codex stop path closes the browser when the provider exits first and on cancel', darwinOnly, async t => {
+  await t.test('success', async t => {
+    const b = browserFixture(t, 'claude', 'browser-ok');
+    const result = await b.f.startShim([], 'fixture prompt', b.env(taskFolder(b.f))).result;
+    assert.equal(result.code, 0, result.stderr);
+    await assertBrowsersClosed(b);
+  });
+  await t.test('cancel', async t => {
+    const b = browserFixture(t, 'claude', 'browser-ok');
+    const run = startGatedShim(b.f, [], b.f.cwd, b.env(taskFolder(b.f)));
+    await run.ready();
+    assert.ok(run.child.kill('SIGTERM'));
+    const result = await run.result;
+    assert.equal(result.code, 1);
+    assert.match(result.stdout, /aborted/);
+    await assertBrowsersClosed(b);
+  });
+});
+
+test('Browser cleanup: the tool watchdog closes the browser and keeps its outcome', { ...darwinOnly, timeout: 30_000 }, async t => {
+  const { beginBrowserTurn, runInBrowserTurn } = await import('../dist/adapters/browser-cleanup.js');
+  const b = browserFixture(t, 'codex', 'browser-timeout');
+  const root = taskFolder(b.f);
+  const saved = { TMPDIR: process.env.TMPDIR, MULTICA_TEST_BROWSER: process.env.MULTICA_TEST_BROWSER };
+  Object.assign(process.env, { TMPDIR: root, MULTICA_TEST_BROWSER: b.env(root).MULTICA_TEST_BROWSER });
+  t.after(() => {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value == null) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  const turn = await beginBrowserTurn(randomUUID());
+  assert.ok(turn, 'the turn did not register');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let ticked = false;
+  const result = await runInBrowserTurn(turn, () => runClass('coding', {
+    cwd: b.f.cwd, platform: 'multica', prompt: 'fixture prompt', signal: t.signal,
+  }, {
+    event(event) {
+      if (event.type === 'tool' && !ticked) {
+        ticked = true;
+        t.mock.timers.tick(60 * 60_000);
+        t.mock.timers.reset();
+      }
+    },
+  }));
+  await turn.finish();
+  assert.ok(ticked);
+  assert.match(result.log.attempts[0].reason, /60-minute limit/);
+  await assertBrowsersClosed(b);
+});
+
+// Starts a test browser whose launcher exits at once, so it runs detached with parent 1 like a real orphan.
+function spawnOrphan(b, executable, args) {
+  const code = `const c=require('node:child_process').spawn(process.argv[1],process.argv.slice(2),{detached:true,stdio:'ignore'});`
+    + 'console.log(c.pid);c.unref();';
+  const pid = Number(execFileSync(process.execPath, ['-e', code, executable, ...args], { encoding: 'utf8' }));
+  b.keep(pid);
+  return pid;
+}
+
+function sentinel(dir) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'sentinel'), `keep ${dir}`);
+  return () => createHash('sha256').update(readFileSync(join(dir, 'sentinel'))).digest('hex');
+}
+
+// Look-alike browsers that recovery must never signal: another run, headed, persistent and personal profiles,
+// a shared ego session, a prefix sibling, duplicate flags, a symlink alias, an argv0 spoof and an attached one.
+function startLookalikes(b, root, other) {
+  const ego = join(dirname(b.executable), 'ego lite');
+  copyFileSync(process.execPath, ego, fsConstants.COPYFILE_FICLONE);
+  const config = join(b.f.root, 'bystander.json');
+  const state = join(b.f.root, 'bystander-state');
+  mkdirSync(state);
+  writeFileSync(config, JSON.stringify({ state, cloneDir: join(b.f.root, 'bystander-clones') }));
+  const elsewhere = join(b.f.root, 'elsewhere');
+  mkdirSync(elsewhere);
+  symlinkSync(elsewhere, join(root, 'alias'));
+  const profiles = {
+    otherRun: join(other, 'playwright_chromiumdev_profile-Other1'),
+    headed: join(root, 'playwright_chromiumdev_profile-Headed'),
+    persistent: join(root, 'Default'),
+    personal: join(b.f.root, 'Library', 'Chrome', 'Default'),
+    shared: join(b.f.root, 'ego-profile'),
+    sibling: `${root}x/playwright_chromiumdev_profile-Sibli1`,
+    duplicate: join(root, 'puppeteer_dev_chrome_profile-Dupli1'),
+    alias: join(root, 'alias', 'browser-Alias1'),
+    spoof: join(root, 'browser-Spoof1'),
+    attached: join(root, 'inert-view-Attac1', 'profile'),
+  };
+  const hashes = Object.fromEntries(Object.entries(profiles).map(([name, dir]) => [name, sentinel(dir)]));
+  const flags = dir => ['--headless', `--user-data-dir=${dir}`, `--fixture-config=${config}`];
+  const pids = {
+    otherRun: spawnOrphan(b, b.executable, [browserScript, ...flags(profiles.otherRun)]),
+    headed: spawnOrphan(b, b.executable, [browserScript, `--user-data-dir=${profiles.headed}`, `--fixture-config=${config}`]),
+    persistent: spawnOrphan(b, b.executable, [browserScript, ...flags(profiles.persistent)]),
+    personal: spawnOrphan(b, b.executable, [browserScript, ...flags(profiles.personal)]),
+    shared: spawnOrphan(b, ego, [browserScript, ...flags(profiles.shared)]),
+    sibling: spawnOrphan(b, b.executable, [browserScript, ...flags(profiles.sibling)]),
+    duplicate: spawnOrphan(b, b.executable, [browserScript, ...flags(profiles.duplicate), `--user-data-dir=${profiles.duplicate}`]),
+    alias: spawnOrphan(b, b.executable, [browserScript, ...flags(profiles.alias)]),
+  };
+  const spoof = spawn(process.execPath, [browserScript, ...flags(profiles.spoof)], { argv0: b.executable, detached: true, stdio: 'ignore' });
+  const attached = spawn(b.executable, [browserScript, ...flags(profiles.attached)], { detached: true, stdio: 'ignore' });
+  pids.spoof = spoof.pid;
+  pids.attached = attached.pid;
+  b.keep(spoof.pid);
+  b.keep(attached.pid);
+  const before = Object.fromEntries(Object.entries(hashes).map(([name, hash]) => [name, hash()]));
+  return {
+    pids,
+    assertUntouched() {
+      for (const [name, pid] of Object.entries(pids)) assert.ok(processAlive(pid), `${name} was stopped`);
+      for (const [name, hash] of Object.entries(hashes)) assert.equal(hash(), before[name], `${name} profile changed`);
+    },
+  };
+}
+
+// Hard-kills a gated shim and its provider group, leaving the test browser detached with parent 1.
+async function abandonedBrowser(b, root) {
+  const run = startGatedShim(b.f, [], b.f.cwd, b.env(root));
+  const active = await run.ready();
+  const [launch] = b.launches();
+  b.keep(launch.browser);
+  assert.ok(run.child.kill('SIGKILL'));
+  await run.result;
+  process.kill(-active.pid, 'SIGKILL');
+  await waitFor(() => !processAlive(launch.launcher), 'launcher survived');
+  await delay(300);
+  assert.ok(processAlive(launch.browser), 'the detached browser should survive a hard kill');
+  assert.equal(b.registry().length, 1, 'the killed turn should keep its record');
+  return launch;
+}
+
+test('Browser cleanup: the next turn recovers a hard-killed turn\'s detached browser, with its folder kept or removed', { ...darwinOnly, timeout: 60_000 }, async t => {
+  for (const keepRoot of [true, false]) {
+    await t.test(keepRoot ? 'folder kept' : 'folder removed', async t => {
+      const b = browserFixture(t, 'claude', 'browser-ok');
+      const first = taskFolder(b.f);
+      const launch = await abandonedBrowser(b, first);
+      if (!keepRoot) rmSync(first, { recursive: true, force: true });
+      const second = taskFolder(b.f);
+      const keep = sentinel(join(second, 'work-sentinel'));
+      const kept = keep();
+      const next = await b.f.startShim([], 'fixture prompt', b.env(second)).result;
+      assert.equal(next.code, 0, next.stderr);
+      assert.equal(processAlive(launch.browser), false, 'the orphan survived recovery');
+      assert.ok(b.closed(launch.browser), 'the orphan was not closed with SIGTERM first');
+      assert.equal(keep(), kept);
+      assert.deepEqual(b.registry(), []);
+      const repeat = await b.f.startShim([], 'fixture prompt', b.env(taskFolder(b.f))).result;
+      assert.equal(repeat.code, 0, repeat.stderr);
+      assert.doesNotMatch(next.stderr + repeat.stderr, /browser cleanup/);
+      assert.deepEqual(b.registry(), []);
+    });
+  }
+});
+
+test('Browser cleanup: recovery leaves protected and look-alike browsers running and logs no paths', { ...darwinOnly, timeout: 60_000 }, async t => {
+  const b = browserFixture(t, 'claude', 'browser-ok');
+  const first = taskFolder(b.f);
+  const other = taskFolder(b.f);
+  const launch = await abandonedBrowser(b, first);
+  const bystanders = startLookalikes(b, first, other);
+  await delay(300);
+  const next = await b.f.startShim([], 'fixture prompt', b.env(taskFolder(b.f))).result;
+  assert.equal(next.code, 0, next.stderr);
+  assert.equal(processAlive(launch.browser), false, 'the orphan survived recovery');
+  bystanders.assertUntouched();
+  for (const text of [first, other, 'user-data-dir', 'profile']) assert.equal(next.stderr.includes(text), false);
+});
+
+test('Browser cleanup: a live turn never signals a parallel run or protected browsers while it closes its own', { ...darwinOnly, timeout: 60_000 }, async t => {
+  const b = browserFixture(t, 'codex', 'browser-ok');
+  const root = taskFolder(b.f);
+  const other = taskFolder(b.f);
+  const run = startGatedShim(b.f, [], b.f.cwd, b.env(root));
+  await run.ready();
+  const bystanders = startLookalikes(b, root, other);
+  await delay(300);
+  assert.ok(run.child.kill('SIGTERM'));
+  const result = await run.result;
+  assert.equal(result.code, 1);
+  const [launch] = b.launches();
+  assert.equal(processAlive(launch.browser), false);
+  assert.ok(b.closed(launch.browser));
+  bystanders.assertUntouched();
+  // The look-alikes below the turn's own folder have parents or no proof, so finish keeps the record.
+  assert.match(result.stderr, /Switchboard browser cleanup: \d+ browser process\(es\) (still have a parent|could not be verified)/);
+  for (const text of [root, other, 'user-data-dir']) assert.equal(result.stderr.includes(text), false);
+});
+
+test('Browser cleanup: the code-sign clone cleanup helper is never interrupted', darwinOnly, async t => {
+  const b = browserFixture(t, 'codex', 'browser-ok', { cleanupHelper: true });
+  const run = startGatedShim(b.f, [], b.f.cwd, b.env(taskFolder(b.f)));
+  await run.ready();
+  assert.ok(run.child.kill('SIGTERM'));
+  await run.result;
+  const [launch] = b.launches();
+  await assertBrowsersClosed(b);
+  await waitFor(() => existsSync(join(b.state, `cleanup-${launch.browser}`)), 'the clone cleanup helper was interrupted');
 });
 
 test('OpenCode Go keeps its pointer and Claude and standalone runs keep their original prompt', async t => {
