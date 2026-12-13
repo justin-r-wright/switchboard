@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { readRuns, saveConfig } from '../dist/index.js';
 import { readTimeline } from '../dist/timeline.js';
-import { assertDiagnostic, assertPrivateDiagnostic, assertSavedDiagnostic, diagnostics, prepareDiagnostic } from './codex-diagnostics-fixtures.mjs';
+import { assertDiagnostic, assertPrivateDiagnostic, assertSavedDiagnostic, diagnosticNodeArgs, diagnostics, prepareDiagnostic } from './codex-diagnostics-fixtures.mjs';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const goUsageStub = fileURLToPath(new URL('./go-usage-stub.mjs', import.meta.url));
@@ -215,7 +215,7 @@ for (const entry of diagnostics) {
     const env = setupEnv(t, [account('codex', 'codex', entry.mode)],
       [{ name: 'coding', routes: [{ account: 'codex', model: 'gpt-6.2-sol', effort: 'xhigh' }] }]);
     prepareDiagnostic(join(env.root, 'config', 'switchboard', entry.mode), entry);
-    const acp = spawnAcp(env, 'coding');
+    const acp = spawnAcp(env, 'coding', {}, diagnosticNodeArgs);
     await acp.request('initialize', { protocolVersion: 1, clientInfo: { name: 'fixture' } });
     const created = await acp.request('session/new', { cwd: env.cwd, mcpServers: [] });
     const sessionId = created.result.sessionId;
@@ -675,6 +675,45 @@ test('acp: falls back to clientInfo.name when title is absent and resumes on sec
   assert.equal((await acp.close()).code, 0);
 });
 
+for (const cancel of [true, false]) {
+  test(`acp: Claude retry wait ${cancel ? 'cancels without a second probe' : 'recovers after three seconds'}`, async t => {
+    const env = setupEnv(t, [account('first', 'claude', 'policy-ok'), account('backup', 'claude', 'marker')],
+      [{ name: 'coding', routes: ['first', 'backup'].map(account => ({ account, model: 'haiku', effort: 'low' })) }]);
+    const home = join(env.root, 'config', 'switchboard', 'policy-ok');
+    const temp = join(env.root, 'tmp');
+    mkdirSync(home, { recursive: true });
+    mkdirSync(temp);
+    const recovery = join(home, 'usage-recovery');
+    const reads = join(home, 'usage-reads');
+    writeFileSync(recovery, 'no-allowance');
+    const acp = spawnAcp(env, 'coding', { TMPDIR: temp });
+    await acp.request('initialize', { protocolVersion: 1 });
+    const { result: { sessionId } } = await acp.request('session/new', { cwd: env.cwd, mcpServers: [] });
+    const start = performance.now();
+    const turn = sendPrompt(acp, sessionId);
+    // Wait for the failed probe's private directory to be removed before cancelling.
+    while (!existsSync(reads) || readdirSync(temp).some(name => name.startsWith('switchboard-claude-'))) {
+      assert.ok(performance.now() - start < 10_000, 'first probe did not finish');
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    writeFileSync(recovery, '80');
+    const stop = performance.now();
+    if (cancel) acp.notify('session/cancel', { sessionId });
+    const response = await turn;
+    assert.equal(response.result.stopReason, cancel ? 'cancelled' : 'end_turn');
+    assert.equal((await acp.close()).code, 0);
+    assert.deepEqual(readRuns(1)[0].attempts.map(a => a.account), ['first']);
+    assert.equal(readFileSync(reads, 'utf8'), 'read\n'.repeat(cancel ? 1 : 3));
+    assert.equal(existsSync(join(home, 'usage-sent-a-turn')), !cancel);
+    if (cancel) {
+      assert.equal(readFileSync(join(home, 'launches'), 'utf8').trim().split('\n').length, 3);
+      assert.ok(performance.now() - stop < 2_000, 'cancellation waited for the retry timer');
+    } else {
+      assert.ok(performance.now() - start >= 3_000, 'normal retry skipped the pause');
+    }
+  });
+}
+
 test('acp: session/cancel during active prompt returns cancelled and rejects concurrent prompt', async t => {
   const env = setupEnv(
     t,
@@ -1102,4 +1141,66 @@ test('acp (no class): reflects added and removed classes on the next session', a
   assert.match(removedSwitch.error.message, /Unknown Switchboard class: fast/);
 
   assert.equal((await acp.close()).code, 0);
+});
+
+test('acp: Adaptive Thinking keeps two jobs from one ACP host apart by local run ID, with no inferred task, agent or issue', async t => {
+  const { adaptiveConfig, requestedEfforts, seedTrial, firstPass } = await import('./adaptive-fixtures.mjs');
+  const { readAdaptive, recordEvidence, evidenceFor, adaptiveView } = await import('../dist/adaptive-state.js');
+  const { accounts, classes } = adaptiveConfig();
+  const env = setupEnv(t, accounts, classes);
+  // An open trial with no pairs yet, so both ACP jobs land in the first pair of their own group.
+  seedTrial(join(env.root, 'state'), { pairs: 0, closed: false });
+  // Host-style variables in the environment must not become a task, agent or issue for ACP jobs.
+  const acp = spawnAcp(env, 'coding', {
+    MULTICA_TASK_ID: 'task-from-env', MULTICA_AGENT_ID: 'agent-from-env', MULTICA_AGENT_NAME: 'Agent From Env',
+  });
+  await acp.request('initialize', { protocolVersion: 1, clientInfo: { name: 'openbot', title: 'OpenBot' } });
+
+  const sessions = [];
+  for (const text of ['first job', 'second job']) {
+    const created = await acp.request('session/new', { cwd: env.cwd, mcpServers: [] });
+    const reply = await sendPrompt(acp, created.result.sessionId, text);
+    assert.equal(reply.result?.stopReason, 'end_turn', JSON.stringify(reply.error));
+    sessions.push(created.result.sessionId);
+  }
+  assert.notEqual(sessions[0], sessions[1]);
+
+  const [second, first] = readRuns(2);
+  assert.notEqual(first.run, second.run, 'each job has its own local run ID');
+  for (const run of [first, second]) {
+    assert.equal(run.platform, 'acp');
+    assert.deepEqual(run.origin, { agentName: 'OpenBot' }, 'only the host name is recorded');
+    assert.equal(run.attempts[0].adaptive.kind, 'trial');
+    assert.equal(run.attempts[0].adaptive.root, undefined, 'neither job is treated as a rerun of the other');
+  }
+
+  const [pair, ...others] = readAdaptive().classes.coding.trial.pairs;
+  assert.equal(others.length, 0);
+  assert.equal(pair.group, 'acp||small', 'grouped by platform and size only, with no agent ID');
+  assert.deepEqual(pair.runs, [first.run, second.run]);
+  assert.deepEqual(pair.tasks, [null, null], 'no task key is inferred');
+  assert.deepEqual([first, second].map(run => run.attempts[0].adaptive.slot), [0, 1]);
+  assert.deepEqual([first, second].map(run => run.attempts[0].adaptive.level), pair.order);
+  assert.deepEqual(requestedEfforts(env.cwd), pair.order, 'each job ran once, at its own level');
+
+  // A follow-up turn in the first session resumes it, so it stays out of the trial.
+  const followUp = await sendPrompt(acp, sessions[0], 'follow-up');
+  assert.equal(followUp.result?.stopReason, 'end_turn');
+  const resumed = readRuns(1)[0];
+  assert.notEqual(resumed.run, first.run);
+  assert.equal(resumed.attempts[0].adaptive, undefined);
+  assert.equal(readAdaptive().classes.coding.trial.pairs.flatMap(entry => entry.runs).length, 2);
+  assert.equal(requestedEfforts(env.cwd).length, 3);
+  assert.equal((await acp.close()).code, 0);
+
+  // Feedback on one run counts for that run alone. The other stays unknown.
+  assert.deepEqual(await recordEvidence(firstPass(first.run, 'worked')), { changed: true });
+  assert.equal(evidenceFor(first.run).records.length, 1);
+  assert.equal(evidenceFor(second.run).records.length, 0);
+  const { result } = adaptiveView('coding');
+  const arms = [result.candidate, result.saved];
+  const firstArm = arms.find(arm => arm.level === first.attempts[0].adaptive.level);
+  const secondArm = arms.find(arm => arm.level === second.attempts[0].adaptive.level);
+  assert.deepEqual([firstArm.eligible, firstArm.evaluated, firstArm.firstPass, firstArm.unknown], [1, 1, 1, 0]);
+  assert.deepEqual([secondArm.eligible, secondArm.evaluated, secondArm.firstPass, secondArm.unknown], [1, 0, 0, 1]);
 });

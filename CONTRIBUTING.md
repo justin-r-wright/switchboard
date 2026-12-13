@@ -9,6 +9,7 @@ npm test
 ```
 
 The test suite uses fake provider CLIs in `test/fake-cli/` and never needs real provider subscriptions.
+It runs up to four test files at a time because many fixtures launch their own subprocesses.
 
 ## Project rules
 

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+export const diagnosticNodeArgs = ['--import', new URL('./fixtures/diagnostic-ids.mjs', import.meta.url).href];
+
 const fixture = name => JSON.parse(readFileSync(new URL(`./fixtures/${name}.json`, import.meta.url), 'utf8'));
 const recorded = fixture('codex-0.173.0-errors');
 const recordedCauses = {

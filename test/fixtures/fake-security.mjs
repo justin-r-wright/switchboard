@@ -12,10 +12,13 @@ const path = itemPath(service, account);
 const inherited = Object.keys(process.env).filter(name => name !== '__CF_USER_TEXT_ENCODING').sort();
 if (JSON.stringify(inherited) !== JSON.stringify(['HOME', 'PATH'])) process.exit(2);
 if (mode === 'hang') {
+  const key = readFileSync(path, 'utf8');
+  console.error(key);
   writeFileSync(join(dir, 'pid'), String(process.pid));
-  console.error(readFileSync(path, 'utf8'));
-  setTimeout(() => {}, 30_000);
+  // A missing timeout must fail the test even if this fixture eventually exits.
+  setTimeout(() => console.log(key), 30_000);
 } else if (mode === 'malformed') {
+  console.error(readFileSync(path, 'utf8'));
   console.log('not-a-key');
 } else if (process.argv[2] === '-i') {
   const command = readFileSync(0, 'utf8');
