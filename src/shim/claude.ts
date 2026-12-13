@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { expandRoutes, loadConfig, object } from '../config.js';
+import { beginBrowserTurn, runInBrowserTurn } from '../adapters/browser-cleanup.js';
 import { readHostMcpConfig } from '../adapters/claude-policy.js';
 import { gitLookupEnv } from '../adapters/process.js';
 import { json, records, text } from '../adapters/shared.js';
@@ -326,60 +327,68 @@ async function main() {
     input.pause();
     const cwd = process.cwd();
     const { runClass } = await import('../router.js');
-    const outcome = await runClass(model, {
-      prompt, cwd, platform: 'multica', origin: await multicaOrigin(),
-      ...hostMcp(mcpConfig, cwd),
-      claudeArgs, claudeInput: message, resume: previous, signal, effortOverride,
-    }, {
-      event(event, attempt) {
-        if (event.type === 'host_tool_unavailable') return;
-        if (event.type === 'claude') {
-          if (event.raw.type === 'system') {
-            init(event.raw);
-          } else {
-            const translated = nativeMessage(event.raw);
-            if (!translated) return;
-            init();
-            write({ ...translated, session_id: session });
+    const origin = await multicaOrigin();
+    // Disposable browsers this turn starts are closed before the result. Registration also recovers interrupted turns.
+    const browsers = await beginBrowserTurn(origin?.taskId);
+    let outcome: Awaited<ReturnType<typeof runClass>>;
+    try {
+      outcome = await runInBrowserTurn(browsers, () => runClass(model, {
+        prompt, cwd, platform: 'multica', origin,
+        ...hostMcp(mcpConfig, cwd),
+        claudeArgs, claudeInput: message, resume: previous, signal, effortOverride,
+      }, {
+        event(event, attempt) {
+          if (event.type === 'host_tool_unavailable') return;
+          if (event.type === 'claude') {
+            if (event.raw.type === 'system') {
+              init(event.raw);
+            } else {
+              const translated = nativeMessage(event.raw);
+              if (!translated) return;
+              init();
+              write({ ...translated, session_id: session });
+            }
+            return;
           }
-          return;
-        }
-        if (attempt.provider === 'claude' || event.type === 'tool_start' || event.type === 'tool_end') return;
-        const model = attempt.modelRan ?? attempt.model;
-        if (event.type === 'text') {
-          streamText(event.text, model);
-          return;
-        }
-        flushText();
-        if (event.type === 'tool') {
-          const tool = event.tool;
-          const id = `toolu_${randomUUID()}`;
-          openTools.set(tool.id ?? id, id);
-          assistant({
-            type: 'tool_use', id, name: displayOutput(tool.name, 120),
-            input: displayInput(tool.command ? { command: tool.command } : tool.input),
-          }, model);
-        } else {
-          const { id, status, durationMs, output } = event.result;
-          const wireId = openTools.get(id);
-          if (!wireId) return;
-          openTools.delete(id);
-          const timing = durationMs != null && Number.isFinite(durationMs) && durationMs >= 0
-            ? ` (${Math.round(durationMs)} ms)` : '';
-          const description = `${status}${timing}`;
-          const preview = displayOutput(output, 4096 - description.length - 1);
-          toolResult(wireId, preview ? `${description}\n${preview}` : description, status !== 'completed');
-        }
-      },
-      complete(attempt) {
-        flushText();
-        closeOpenTools();
-        if (attempt.alarm) log(`Switchboard alarm (${attempt.provider}/${attempt.account}): ${attempt.reason}`, 'error');
-        else if (attempt.outcome !== 'ok' && attempt.outcome !== 'other') {
-          log(`Switchboard ${attempt.provider}/${attempt.account}/${attempt.model}: ${attempt.reason}`);
-        }
-      },
-    });
+          if (attempt.provider === 'claude' || event.type === 'tool_start' || event.type === 'tool_end') return;
+          const model = attempt.modelRan ?? attempt.model;
+          if (event.type === 'text') {
+            streamText(event.text, model);
+            return;
+          }
+          flushText();
+          if (event.type === 'tool') {
+            const tool = event.tool;
+            const id = `toolu_${randomUUID()}`;
+            openTools.set(tool.id ?? id, id);
+            assistant({
+              type: 'tool_use', id, name: displayOutput(tool.name, 120),
+              input: displayInput(tool.command ? { command: tool.command } : tool.input),
+            }, model);
+          } else {
+            const { id, status, durationMs, output } = event.result;
+            const wireId = openTools.get(id);
+            if (!wireId) return;
+            openTools.delete(id);
+            const timing = durationMs != null && Number.isFinite(durationMs) && durationMs >= 0
+              ? ` (${Math.round(durationMs)} ms)` : '';
+            const description = `${status}${timing}`;
+            const preview = displayOutput(output, 4096 - description.length - 1);
+            toolResult(wireId, preview ? `${description}\n${preview}` : description, status !== 'completed');
+          }
+        },
+        complete(attempt) {
+          flushText();
+          closeOpenTools();
+          if (attempt.alarm) log(`Switchboard alarm (${attempt.provider}/${attempt.account}): ${attempt.reason}`, 'error');
+          else if (attempt.outcome !== 'ok' && attempt.outcome !== 'other') {
+            log(`Switchboard ${attempt.provider}/${attempt.account}/${attempt.model}: ${attempt.reason}`);
+          }
+        },
+      }));
+    } finally {
+      await browsers?.finish();
+    }
     if (outcome.session) await saveSession(session, outcome.session);
     if (outcome.message.includes('No conversation found')) console.error('No conversation found');
     result(outcome.log.outcome !== 'ok', outcome.message, outcome.claudeResult);

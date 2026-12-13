@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  descendantGroups, guarded, listProcesses, referencesPath, registerRun, sweepDeadRuns,
+  descendantGroups, guarded, listProcesses, referencesPath, registerRun, stopTargets, sweepDeadRuns,
 } from '../dist/adapters/run-cleanup.js';
 
 test('referencesPath matches the folder itself or a path below it, never a sibling', () => {
@@ -52,6 +52,16 @@ test('descendantGroups returns groups below the app-server, including other sess
   assert.deepEqual(groups, [100, 200, 300]);
   for (const id of guarded(rows)) assert.ok(!groups.includes(id));
   assert.deepEqual(descendantGroups(rows, 999), []);
+});
+
+test('stopTargets signals a mixed group by member pid and never a kept or guarded process', () => {
+  const rows = syntheticRows(
+    row(60, 50, 60), row(61, 60, 60), // a plain group: one group signal
+    row(70, 50, 70), row(71, 70, 70), row(72, 70, 70), // 71 is a kept browser in a launcher's group
+    row(80, 50, 80), // a kept group leader with no other members
+  );
+  assert.deepEqual(stopTargets(rows, [60, 70, 80, 50, 1], new Set([71, 80])), [-60, 70, 72]);
+  assert.deepEqual(stopTargets(rows, [70], new Set()), [-70]);
 });
 
 test('guarded holds 0, 1, this process, its ancestors and their groups', async () => {
