@@ -4250,7 +4250,10 @@ test('Tool sets preview shared changes, preserve direct assignments and reuse si
   assert.equal(find('set-name').getAttribute('aria-invalid'), 'true');
   assert.match(nodeText(find('set-name-message')), /Another tool or set is already called openseo/);
   await ui.evaluate('persist()');
-  assert.match(nodeText(ui.byId('savebar')), /1 problem/);
+  assert.match(nodeText(ui.byId('savebar')), /Can’t save: 1 problem\b/);
+  assert.equal(nodeText(ui.byId('announcer')), 'Can’t save: 1 problem');
+  assert.equal(ui.evaluate(`errors.set('synthetic-extra', 'x'); const text = saveProblemsText(); errors.delete('synthetic-extra'); text`),
+    'Can’t save: 2 problems');
   assert.equal(config().toolSets, undefined);
   fill('set-name', 'marketing');
   add('add-set-tool', 'openseo');
