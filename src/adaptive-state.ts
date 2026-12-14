@@ -61,9 +61,13 @@ function validRun(value: unknown): value is string | null {
   return value === null || (typeof value === 'string' && runIdPattern.test(value));
 }
 
+function trialProvider(provider: unknown) {
+  return provider === 'codex' || provider === 'claude' || provider === 'agy';
+}
+
 function validTrial(trial: unknown): trial is Trial {
   if (!record(trial) || typeof trial.id !== 'string' || !isLevel(trial.saved) || !isLevel(trial.candidate) ||
-      trial.saved === trial.candidate || !isModel(trial.model) || (trial.provider !== 'codex' && trial.provider !== 'claude') ||
+      trial.saved === trial.candidate || !isModel(trial.model) || !trialProvider(trial.provider) ||
       (trial.catalogRevision !== undefined && !/^[a-f0-9]{64}$/.test(String(trial.catalogRevision))) || !Number.isFinite(Date.parse(String(trial.started))) ||
       !Number.isFinite(Date.parse(String(trial.ends))) || !Array.isArray(trial.pairs) || trial.pairs.length > trialPairs) return false;
   return trial.pairs.every(pair => record(pair) && typeof pair.group === 'string' && Array.isArray(pair.order) &&
@@ -79,7 +83,7 @@ function validClass(state: unknown): state is ClassState {
   if (source !== undefined && (!record(source) || typeof source.kind !== 'string' || !['custom', 'follows', 'pending'].includes(source.kind) ||
     (source.kind === 'pending' ? typeof source.id !== 'string' || !/^[a-f0-9-]{36}$/.test(source.id) : source.id !== undefined))) return false;
   if (state.trial !== undefined && !validTrial(state.trial)) return false;
-  if (state.prior !== undefined && (!record(state.prior) || (state.prior.provider !== 'codex' && state.prior.provider !== 'claude') ||
+  if (state.prior !== undefined && (!record(state.prior) || !trialProvider(state.prior.provider) ||
       !isModel(state.prior.model) || !isLevel(state.prior.saved) || !isLevel(state.prior.candidate) ||
       !Number.isFinite(Date.parse(String(state.prior.started))) || !record(state.prior.closed) ||
       !Number.isFinite(Date.parse(String(state.prior.closed.at))))) return false;
@@ -465,7 +469,7 @@ export async function adaptiveFinished(className: string, attempt: RouteLog, now
 
 /** A refusal on the primary must not let a fallback reserve a trial slot. */
 export async function adaptivePrimaryRefused(className: string, code: 'cap' | 'unsupported' | 'unknown_capacity' = 'cap', member?: number, now = Date.now()): Promise<void> {
-  if (quickMode(className) !== 'experiment') return;
+  if (!trialMode(quickMode(className))) return;
   await updateAdaptive(file => {
     const state = file.classes[className];
     if (!state || state.mode !== 'experiment' || !state.trial || state.trial.closed || state.paused || state.applied) return;
@@ -557,7 +561,7 @@ export function availability(snapshot: Snapshot, facts: ReadFacts, file = readAd
     const inputs = facts(snapshot, cls);
     if (provider === 'codex' && inputs.catalog?.some(entry => entry.comparison?.confirmable)) trials = true;
     const eligibility = primaryEligibility(config, cls, inputs, file.classes[cls.name]?.paused?.member);
-    if (eligibility.provider === 'claude' && eligibility.catalogRevision && eligibility.reason !== 'claude') trials = true;
+    if (eligibility.provider !== 'codex' && eligibility.catalogRevision && eligibility.reason !== eligibility.provider) trials = true;
     const state = currentClass(file, config, cls, eligibility, now);
     file.classes[cls.name] = state;
     const trial = state.trial;
@@ -830,7 +834,7 @@ export async function adaptiveAction(className: string, revision: number, config
         }
         // A trial would pause again at the next job, so Resume waits for a confirmed reading above the limit.
         if (!supported(state.trial, eligibility) || result?.decline) {
-          if (state.trial.provider === 'claude' || (remaining !== undefined && remaining > 20)) throw new AdaptiveConflict('The trial can’t resume until its checks pass.');
+          if (state.trial.provider !== 'codex' || (remaining !== undefined && remaining > 20)) throw new AdaptiveConflict('The trial can’t resume until its checks pass.');
           throw new AdaptiveConflict(remaining === undefined
             ? 'Codex hasn’t reported how much is left. Check the Codex account, then resume.'
             : `Codex has ${Math.round(remaining)}% left. You can resume above 20%.`);

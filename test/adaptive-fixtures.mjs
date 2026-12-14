@@ -166,3 +166,32 @@ export function confirmingClaude(adapters) {
   };
   return () => { adapters.claude = original; };
 }
+
+// Only the fake CLI supplies synthetic root reports. Never infer confirmation from the request or lookup.
+export function confirmingAgy(adapters) {
+  const original = adapters.agy;
+  const fake = fileURLToPath(new URL('./fake-cli/agy', import.meta.url));
+  const confirm = (account, entry) => {
+    if (account.bin === fake && entry.comparison) entry.comparison.confirmable = true;
+    return entry;
+  };
+  adapters.agy = {
+    ...original,
+    async listModels(account) { return (await original.listModels(account)).map(entry => confirm(account, entry)); },
+    async preflight(account, route, job) { return confirm(account, await original.preflight(account, route, job)); },
+    async run(account, ...args) {
+      assertFake(account);
+      const result = await original.run(account, ...args);
+      if (result.outcome !== 'ok') return result;
+      const reports = JSON.parse(readFileSync(join(account.home, 'agy-reports.json'), 'utf8')).filter(r => !r.child);
+      const agreed = key => reports.length && reports.every(r => r[key] === reports[0][key]) ? reports[0][key] : undefined;
+      const modelRan = agreed('model');
+      const effortRan = agreed('effort');
+      return { ...result, modelRan, effortRan, modelConfirmed: !!modelRan, effortConfirmed: !!effortRan };
+    },
+  };
+  function assertFake(account) {
+    if (account.bin !== fake) throw new Error('Expected the fake agy CLI');
+  }
+  return () => { adapters.agy = original; };
+}

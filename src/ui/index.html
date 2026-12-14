@@ -4362,7 +4362,7 @@ async function loadCatalog(id, explicit = false) {
     } catch (error) { entry.error = error.message; }
     entry.loading = false;
     if (catalog.get(id) !== entry) return;
-    if (['codex', 'claude'].includes(saved.accounts.find(account => account.id === id)?.provider)) await adaptive.catalogChanged(id);
+    if (['codex', 'claude', 'agy'].includes(saved.accounts.find(account => account.id === id)?.provider)) await adaptive.catalogChanged(id);
     if (!explicit && pane === 'classes' && selected && !selectedGroup && !setup) render();
   });
   modelQueue = pending.catch(() => {});
