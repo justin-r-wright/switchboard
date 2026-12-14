@@ -151,7 +151,7 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await page.locator('#adaptive-start').click();
   await ready(panel(page), 'Experiment started. XHigh and High run in random order. Each eligible job runs once.');
   assert.deepEqual(await trio(panel(page)), ['XHigh', 'High or XHigh at random', 'Trial in progress']);
-  await ready(panel(page), '0/100 pairs');
+  await ready(panel(page), 'Up to 100 pairs');
   assert.equal(await page.locator('#adaptive-mode-off').isDisabled(), true, 'a running trial changes mode only through Stop & revert');
   await shot(page, '#adaptive-panel', 'adaptive-experiment');
 

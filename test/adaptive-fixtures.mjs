@@ -145,3 +145,23 @@ export function buildHistory({
   }
   return { runs, evidence };
 }
+
+export function allClassesConfig() {
+  const config = adaptiveConfig({ home: 'adaptive-full' });
+  const fake = (id, provider, home) => ({ id, provider, home, bin: fileURLToPath(
+    new URL('../fake-cli/' + (provider === 'opencode-go' ? 'opencode' : provider), import.meta.url)) });
+  config.accounts.push(fake('one', 'claude', 'usage-demo'), fake('two', 'claude', 'usage-soon'),
+    fake('go', 'opencode-go', 'go'), fake('google', 'agy', 'google'));
+  config.groups = [{ name: 'pair', accounts: ['one', 'two'], mode: 'auto' }];
+  const codex = effort => ({ account: 'codex', model, effort });
+  const claude = effort => ({ group: 'pair', model: 'haiku', effort });
+  const go = { account: 'go', model: 'opencode-go/example', effort: 'max' };
+  const primaries = [
+    ...['medium', 'max', 'high', 'high', 'high', 'xhigh', 'xhigh', 'persistent'].map(codex),
+    ...['high', 'high', 'high', 'xhigh'].map(claude), go, go,
+    { account: 'google', model: 'gemini', effort: 'xhigh' },
+  ];
+  config.classes = primaries.map((primary, index) => ({ name: 'sample-' + index,
+    routes: index === 12 ? [primary] : [primary, index < 8 ? claude('high') : codex('high')] }));
+  return config;
+}

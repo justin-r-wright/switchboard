@@ -5,8 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { adaptiveConfig, makeCodexHomes, model } from '../adaptive-fixtures.mjs';
+import { allClassesConfig, makeCodexHomes } from '../adaptive-fixtures.mjs';
 import { configPath, saveConfig } from '../../dist/config.js';
 import { adaptivePath } from '../../dist/adaptive-state.js';
 import { createUiServer } from '../../dist/ui/server.js';
@@ -21,22 +20,7 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
   t.after(() => rmSync(root, { recursive: true, force: true }));
   process.env.XDG_CONFIG_HOME = join(root, 'config');
   process.env.XDG_STATE_HOME = join(root, 'state');
-  const config = adaptiveConfig({ home: 'adaptive-full' });
-  const fake = (id, provider, home) => ({ id, provider, home, bin: fileURLToPath(
-    new URL('../fake-cli/' + (provider === 'opencode-go' ? 'opencode' : provider), import.meta.url)) });
-  config.accounts.push(fake('one', 'claude', 'usage-demo'), fake('two', 'claude', 'usage-soon'),
-    fake('go', 'opencode-go', 'go'), fake('google', 'agy', 'google'));
-  config.groups = [{ name: 'pair', accounts: ['one', 'two'], mode: 'auto' }];
-  const codex = effort => ({ account: 'codex', model, effort });
-  const claude = effort => ({ group: 'pair', model: 'haiku', effort });
-  const go = { account: 'go', model: 'opencode-go/example', effort: 'max' };
-  const primaries = [
-    ...['medium', 'max', 'high', 'high', 'high', 'xhigh', 'xhigh', 'persistent'].map(codex),
-    ...['high', 'high', 'high', 'xhigh'].map(claude), go, go,
-    { account: 'google', model: 'gemini', effort: 'xhigh' },
-  ];
-  config.classes = primaries.map((primary, index) => ({ name: 'sample-' + index,
-    routes: index === 12 ? [primary] : [primary, index < 8 ? claude('high') : codex('high')] }));
+  const config = allClassesConfig();
   saveConfig(config);
   makeCodexHomes(process.env.XDG_CONFIG_HOME, config);
   const before = readFileSync(configPath());

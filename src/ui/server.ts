@@ -7,7 +7,7 @@ import { isLevel, scopedCapacity, type Facts } from '../adaptive-policy.js';
 import { evidenceSources, verdicts, type Evidence } from '../adaptive.js';
 import {
   AdaptiveConflict, AdaptiveInvalid, AdaptiveStateError, adaptiveAction, adaptiveView, availability, evidenceFor, reconcileSavedRoutes, recordEvidence,
-  type Action,
+  finishStop, modes, setWorkspace, type Action, type Mode, type WorkspaceAction,
 } from '../adaptive-state.js';
 import { detectCapabilities } from '../capabilities.js';
 import { classToolServer, classToolsView } from '../class-tools.js';
@@ -140,6 +140,26 @@ function only(input: Record<string, unknown>, keys: string[]) {
 function className(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 128) throw new HttpError(400, 'Expected a class name.');
   return value;
+}
+
+function workspaceRequest(input: Record<string, unknown>): WorkspaceAction | { action: 'retry'; id: string } {
+  const { revision, action, mode, keep, pairs, confirm, id } = input;
+  if (action === 'retry') {
+    only(input, ['action', 'id']);
+    if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw new HttpError(400, 'Invalid stop ID.');
+    return { action, id };
+  }
+  if (confirm !== true || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) {
+    throw new HttpError(400, 'This mode needs a separate confirmation.');
+  }
+  if (action === 'stop') {
+    only(input, ['action', 'revision', 'confirm']);
+    return { action, revision };
+  }
+  only(input, ['revision', 'mode', 'confirm', 'keep', 'pairs']);
+  if (!modes.includes(mode as Mode) || typeof keep !== 'boolean' || typeof pairs !== 'object' || !pairs ||
+      Array.isArray(pairs) || !Object.values(pairs).every(isLevel)) throw new HttpError(400, 'Invalid settings.');
+  return { action: 'set', revision, mode: mode as Mode, keep, pairs: pairs as Record<string, string> };
 }
 
 function adaptiveRequest(input: Record<string, unknown>): { name: string; revision: number; configRevision: string; action: Action } {
@@ -575,6 +595,19 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
         const caps = activeCaps({ readOnly: true });
         return json(response, 200, availability(configSnapshot({ readOnly: true }), (snapshot, cls) => primaryCapacity(snapshot, cls, caps)));
       }
+      case 'PUT /api/adaptive/all': {
+        const action = workspaceRequest(await body(request, adaptiveBody));
+        if (action.action === 'retry') await finishStop(action.id);
+        else {
+          const caps = activeCaps({ readOnly: true });
+          const pending = await setWorkspace(action, (snapshot, cls) => primaryCapacity(snapshot, cls, caps));
+          for (const id of pending) {
+            // A failed write remains pending. A concurrent newer choice already retired its ID.
+            await finishStop(id).catch(() => {});
+          }
+        }
+        return json(response, 200, { ok: true });
+      }
       case 'GET /api/adaptive': {
         const name = className(url.searchParams.get('class'));
         return json(response, 200, viewFor(name));
@@ -591,7 +624,7 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
       }
       case 'POST /api/adaptive/evidence': {
         const input = evidenceRequest(await body(request, adaptiveBody));
-        const { changed } = await recordEvidence(input);
+        const { changed } = await recordEvidence(input, Date.now(), primaryCapacity);
         return json(response, 200, { changed, ...evidenceFor(input.run) });
       }
       case 'POST /api/class-tools': {
@@ -644,8 +677,19 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
             if (prevHttp.get(name) !== newUrl) gatewayApps.invalidate(newUrl);
           }
           report = undefined;
+          const next = configSnapshot();
+          // The editor keeps a successful list across class-only saves. Rebind it only
+          // for an unchanged account. Capacity still requires a fresh check.
+          const prior = new Map(catalogs);
           catalogs.clear();
-          return json(response, 200, configSnapshot());
+          for (const account of next.config.accounts) {
+            const old = previousSnapshot.config.accounts.find(item => item.id === account.id);
+            const models = prior.get(catalogKey(previousSnapshot.revision, account));
+            if (models?.length && JSON.stringify(old) === JSON.stringify(account)) {
+              catalogs.set(catalogKey(next.revision, account), models);
+            }
+          }
+          return json(response, 200, next);
         });
       }
       case 'GET /api/templates':

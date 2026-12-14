@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { evaluateTrial, percent, wilson } from '../dist/adaptive.js';
 import {
   AdaptiveConflict, AdaptiveInvalid, AdaptiveStateError, adaptiveAction, adaptivePath, adaptiveView, groupKey, readAdaptive,
-  changeSha, recordEvidence, unchangedRun,
+  availability, setWorkspace, changeSha, recordEvidence, unchangedRun,
 } from '../dist/adaptive-state.js';
 import { saveConfig, settingsSnapshot } from '../dist/config.js';
 import { runClass } from '../dist/router.js';
@@ -17,7 +17,7 @@ import { readRuns } from '../dist/state.js';
 import { uiAccess } from '../dist/ui/access.js';
 import { createUiServer } from '../dist/ui/server.js';
 import {
-  adaptiveConfig, facts, buildHistory, buildTrial, group, makeCodexHomes, requestedEfforts, seedTrial, seededRun, trialId, writeState,
+  adaptiveConfig, allClassesConfig, facts, buildHistory, buildTrial, group, makeCodexHomes, requestedEfforts, seedTrial, seededRun, trialId, writeState,
 } from './adaptive-fixtures.mjs';
 import { uiHeaders } from './ui-access.mjs';
 
@@ -1014,4 +1014,170 @@ test('the production Codex adapter never infers confirmation from available leve
   assert.deepEqual(entry.comparison.ordered, ['low', 'medium', 'high', 'xhigh', 'max']);
   assert.ok(entry.efforts.includes('ultra') && entry.efforts.includes('persistent'));
   assert.equal(primaryEligibility(config, cls, { catalog, capacity: { remaining: 95 } }).reason, 'unconfirmed');
+});
+
+async function workspace(t) {
+  const { call, origin } = await startApi(t);
+  const get = async path => (await call(path)).json();
+  const list = () => get('adaptive/availability');
+  const send = (data, headers) => call('adaptive/all', { method: 'PUT', data, headers });
+  const change = async (mode, keep = true) => {
+    const { revision } = await list();
+    const response = await send({ mode, keep, revision, confirm: true, pairs: {} });
+    assert.equal(response.status, 200, await response.text());
+    return list();
+  };
+  await get('models?account=codex');
+  await get('doctor');
+  return { list, send, change, call, get, origin };
+}
+
+test('All classes starts seven trials, keeps Custom choices and reverts every route', async t => {
+  const f = isolate(t, allClassesConfig());
+  const before = f.configText();
+  const { list, change, send, origin } = await workspace(t);
+  const initial = await list();
+  assert.equal(initial.mode, 'off');
+  assert.ok(!existsSync(adaptivePath()));
+  const request = { mode: 'experiment', keep: true, revision: initial.revision, confirm: true, pairs: {} };
+  assert.equal((await send(request, {})).status, 403);
+  assert.equal((await send(request, { Origin: origin })).status, 401);
+  for (const patch of [{ confirm: false }, { keep: 1 }, { pairs: { 'sample-0': 'max' } }, { override: true }]) {
+    assert.equal((await send({ ...request, ...patch })).status, 400);
+  }
+  assert.ok(!existsSync(adaptivePath()));
+  const { classes } = await change('experiment');
+  assert.equal(classes.filter(r => r.mode === 'experiment').length, 7);
+  assert.equal(classes.filter(r => r.mode === 'recommend' && r.eligibility.reason).length, 8);
+  assert.equal(classes[0].candidate, 'low');
+  assert.equal(classes[1].candidate, 'xhigh');
+  assert.equal((await send(request)).status, 409);
+  await f.act({ action: 'stop' }, 'sample-0');
+  const kept = await change('automatic');
+  assert.equal(kept.classes[0].source.kind, 'custom');
+  assert.equal(kept.classes[0].mode, 'off');
+  assert.equal((await change('automatic', false)).classes[0].mode, 'experiment');
+  const stop = await send({ action: 'stop', confirm: true, revision: (await list()).revision });
+  assert.equal(stop.status, 200);
+  assert.equal((await list()).classes.filter(r => r.mode === 'off' && r.source.kind === 'follows').length, 15);
+  assert.equal(f.configText(), before);
+});
+
+test('All classes Automatic adopts only a qualified trial, then rolls back on correction', async t => {
+  const f = isolate(t);
+  const { change, call, get } = await workspace(t);
+  await change('automatic');
+  const built = buildTrial({ classState: { source: { kind: 'follows' } } });
+  const { fix, feedback, link } = correction(built.runs);
+  const pending = highRuns(built.runs)[1].run;
+  const key = pending + '|user|first-pass';
+  delete built.file.evidence[key];
+  writeState(f.stateHome, [...built.runs, fix], { ...readAdaptive(), evidence: built.file.evidence,
+    classes: { ...readAdaptive().classes, coding: built.file.classes.coding } });
+  const post = async data => assert.equal((await call('adaptive/evidence', { method: 'POST', data })).status, 200);
+  await post({ run: pending, source: 'user', id: 'first-pass', revision: 1, verdict: 'worked' });
+  assert.equal(readAdaptive().classes.coding.applied.source, 'automatic');
+  await f.job();
+  assert.deepEqual(f.efforts(), ['high']);
+  await post(feedback);
+  await post(link);
+  const view = await get('adaptive?class=coding');
+  assert.equal(view.next, 'xhigh');
+  assert.equal(view.result.candidate.firstPass, 99);
+  assert.equal(view.result.candidate.secondsPerAcceptance, 80.6);
+  assert.deepEqual(view.changes.map(e => e.reason), ['quality', 'winner']);
+  await f.job();
+  assert.deepEqual(f.efforts(), ['high', 'xhigh']);
+});
+
+test('unconfirmed production-shaped catalog rejects standing trial opt-in', async t => {
+  isolate(t, adaptiveConfig({ home: 'adaptive-unconfirmed' }));
+  const { send, list } = await workspace(t);
+  const { revision, trials } = await list();
+  assert.equal(trials, false);
+  for (const mode of ['automatic', 'experiment']) {
+    assert.equal((await send({ mode, confirm: true, revision, keep: false, pairs: {} })).status, 409);
+  }
+  assert.ok(!existsSync(adaptivePath()));
+});
+
+test('retired stop IDs cannot replace individual choices, a newer stop or a new default', async t => {
+  const f = isolate(t);
+  const { send, change, list } = await workspace(t);
+  const retry = async id => (await send({ action: 'retry', id })).status;
+  // Interrupt after the default commits, before any of the individual writes.
+  const beginStop = () => {
+    const { revision } = availability(settingsSnapshot(), () => facts());
+    return setWorkspace({ action: 'stop', revision }, () => facts());
+  };
+  await change('recommend');
+  const first = await beginStop();
+  const second = await beginStop();
+  assert.equal(new Set([...first, ...second]).size, 4);
+  const before = readFileSync(adaptivePath());
+  assert.equal(await retry(first[0]), 409);
+  assert.equal((await send({ action: 'retry', id: second[1], mode: 'off' })).status, 400);
+  assert.deepEqual(readFileSync(adaptivePath()), before);
+  const stale = await list();
+  await f.act({ action: 'mode', mode: 'experiment', levels: ['xhigh', 'high'], confirm: true });
+  assert.equal(await retry(second[0]), 409);
+  assert.equal((await send({ mode: 'off', keep: false, confirm: true, revision: stale.revision, pairs: {} })).status, 409);
+  assert.equal((await list()).classes[1].source.id, second[1]);
+  const kept = await change('automatic');
+  assert.equal(await retry(second[1]), 409);
+  assert.equal(kept.classes[0].source.kind, 'custom');
+  assert.equal(kept.classes[1].source.kind, 'follows');
+  assert.equal((await list()).mode, 'automatic');
+  const third = await beginStop();
+  await f.act({ action: 'stop' }, 'review');
+  assert.equal(await retry(third[1]), 409);
+  assert.equal(await retry(third[0]), 200);
+  assert.equal(await retry(third[0]), 409);
+  assert.ok((await list()).classes.every(row => row.source.kind === 'follows' && row.mode === 'off'));
+});
+
+test('waiting, edited and new classes join at healthy preflight without enrolling on view', async t => {
+  const config = adaptiveConfig();
+  const f = isolate(t, config);
+  const low = () => facts({ remaining: 20, code: 'low_capacity' });
+  const { revision } = availability(settingsSnapshot(), low);
+  await setWorkspace({ mode: 'automatic', revision, action: 'set', keep: true, pairs: {} }, low);
+  assert.ok(Object.values(readAdaptive().classes).every(state => state.mode === 'recommend'));
+  const before = readFileSync(adaptivePath());
+  assert.equal(f.view().mode, 'experiment');
+  assert.deepEqual(readFileSync(adaptivePath()), before);
+  await f.job();
+  const first = lastRun().attempts[0].adaptive.trial;
+  assert.equal(f.view().trial.id, first);
+  config.classes[0].routes[0].effort = 'medium';
+  config.classes.push({ name: 'draft-16', routes: config.classes[0].routes });
+  f.save(config);
+  for (const className of ['coding', 'draft-16']) {
+    await f.job({ className });
+    const slot = lastRun().attempts[0].adaptive;
+    assert.equal(slot.kind, 'trial');
+    assert.notEqual(slot.trial, first);
+    const view = f.view(className);
+    if (className === 'coding') assert.deepEqual([view.prior.provider, view.prior.saved, view.prior.candidate],
+      ['codex', 'xhigh', 'high']);
+    assert.deepEqual([view.saved, view.candidate, view.workspace, view.source.kind], ['medium', 'low', 'automatic', 'follows']);
+  }
+});
+
+test('automatic on a pending winner permits Undo and rejects late retries after Undo', async t => {
+  const f = isolate(t);
+  seedTrial(f.stateHome);
+  const { change, send, list } = await workspace(t);
+  await f.act({ action: 'mode', mode: 'automatic', evidence: f.view().result.evidence, confirm: true });
+  await change('recommend');
+  const { revision } = availability(settingsSnapshot(), () => facts());
+  const ids = await setWorkspace({ action: 'stop', revision }, () => facts());
+  assert.equal(f.view().next, 'high');
+  await f.act({ action: 'undo' });
+  assert.equal((await send({ action: 'retry', id: ids[0] })).status, 409);
+  assert.equal((await send({ action: 'retry', id: ids[1] })).status, 200);
+  assert.equal((await list()).classes[0].source.kind, 'custom');
+  assert.equal(f.view().next, 'xhigh');
+  assert.deepEqual(f.view().changes.map(e => e.reason), ['undo', 'winner']);
+  assert.ok(!f.view().changes.some(e => e.live));
 });
