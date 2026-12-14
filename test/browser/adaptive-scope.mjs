@@ -219,7 +219,7 @@ test('Concurrent run corrections and retained trial scope', async (t) => {
       await key(p,'adaptive-recommend');
       await p.locator('#adaptive-stop').waitFor();
       await shot(p,effort+'2',p.locator('.card.rt:has(#adaptive-panel)'));
-      await key(p,'adaptive-results');
+      await key(p,'adaptive-history');
       await p.locator('#adaptive-results-history[aria-pressed=true]').waitFor();
       await p.waitForLoadState('networkidle');
       await shot(p,effort+'3',results(p));
@@ -232,7 +232,7 @@ test('Concurrent run corrections and retained trial scope', async (t) => {
       await p.reload();
       if(width===375) await key(p,'class-select-0');
       await panel(p).locator('.adp-trio').waitFor();
-      await key(p,'adaptive-results');
+      await key(p,'adaptive-history');
       await p.locator('#adaptive-results-history[aria-pressed=true]').waitFor();
       assert.equal(await p.locator('#adaptive-class').inputValue(),'coding');
       await p.waitForLoadState('networkidle');

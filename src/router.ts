@@ -7,7 +7,7 @@ import { adapters, capScope } from './adapters/index.js';
 import { defaultBins, missingExecutableReason } from './adapters/process.js';
 import { optIn, resumeId } from './adapters/shared.js';
 import { sizeBand } from './adaptive.js';
-import { adaptiveCandidate, adaptiveDispatch, adaptiveFinished, adaptivePrimaryCapped, changeSha, unchangedRun } from './adaptive-state.js';
+import { adaptiveCandidate, adaptiveDispatch, adaptiveFinished, adaptivePrimaryRefused, changeSha, unchangedRun } from './adaptive-state.js';
 import { detectCapabilities, effectiveCapabilities, type CapabilityDetection } from './capabilities.js';
 import { defaultToolCwd, mergeRunTools, resolveClassTools } from './class-tools.js';
 import { platformInstructions, prependContextPointer } from './context.js';
@@ -395,7 +395,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       if (restriction.state === 'capped') {
         attempt.quotaSkipped = true;
         attempt.resetAt = restriction.cap.resetAt;
-        if (index === 0) await adaptivePrimaryCapped(selected.name).catch(() => {});
+        if (index === 0) await adaptivePrimaryRefused(selected.name).catch(() => {});
       }
       finish();
       continue;
@@ -431,7 +431,10 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       });
       if (preflight.kind === 'cap') {
         await recordCap(account.id, preflight.capScope ?? capScope(account, route), attempt.reason, preflight.resetAt);
-        if (index === 0) await adaptivePrimaryCapped(selected.name).catch(() => {});
+        if (index === 0) await adaptivePrimaryRefused(selected.name).catch(() => {});
+      }
+      if (index === 0 && slot === 0 && !group && preflight.kind !== 'cap' && adaptiveCandidate(job)) {
+        await adaptivePrimaryRefused(selected.name, 'unsupported').catch(() => {});
       }
       await recordProviderBlock(config, account, { ...preflight, reason: attempt.reason });
       finish();
@@ -450,7 +453,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       attempt.reason = blockedModel.reason;
       attempt.quotaSkipped = true;
       attempt.resetAt = blockedModel.resetAt;
-      if (index === 0) await adaptivePrimaryCapped(selected.name).catch(() => {});
+      if (index === 0) await adaptivePrimaryRefused(selected.name).catch(() => {});
       finish();
       continue;
     }
@@ -462,9 +465,9 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     // Adaptive Thinking may change only the thinking level of a direct primary. A state that can't be read
     // or written leaves the saved route unchanged.
     let runRoute = resolved;
-    if (index === 0 && !group && adaptiveCandidate(job)) {
+    if (index === 0 && slot === 0 && !group && !continuation && !readContext.length && adaptiveCandidate(job)) {
       const slot = await adaptiveDispatch(selected.name, {
-        provider: account.provider, route, preflight, job, run: log.run,
+        account: configuredAccounts.get(account.id)!, route, resolved, preflight, job, run: log.run,
       }).catch(() => undefined);
       if (slot) {
         attempt.adaptive = slot;

@@ -5192,7 +5192,7 @@ test('Adaptive Thinking: both --effort forms keep the host level, plain shim and
   const { adaptiveConfig, requestedEfforts, seedTrial } = await import('./adaptive-fixtures.mjs');
   const { readAdaptive } = await import('../dist/adaptive-state.js');
   const { accounts, classes } = adaptiveConfig();
-  const f = fixture(t, accounts, classes);
+  const f = fixture(t, accounts, classes, { nodeArgs: ['--import', new URL('./adaptive-fixtures.mjs', import.meta.url).href] });
   seedTrial(join(f.root, 'state'), { pairs: 98, closed: false });
   const taken = () => readAdaptive().classes.coding.trial.pairs.flatMap(pair => pair.runs).filter(Boolean).length;
   for (const flags of [['--effort', 'high'], ['--effort=high']]) {

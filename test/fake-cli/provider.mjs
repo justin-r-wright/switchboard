@@ -721,7 +721,9 @@ child.unref();`;
         }
         if (mode.startsWith('adaptive')) {
           // Adaptive fixtures: `adaptive-low` leaves 10% of the window, `adaptive-unknown` reports no windows.
-          const used = mode === 'adaptive-low' ? 90 : 5;
+          const used = mode === 'adaptive-low' || (mode === 'adaptive' && existsSync(join(account, 'config.json')) &&
+            JSON.parse(readFileSync(join(account, 'config.json'), 'utf8')).low) ? 90
+            : mode === 'adaptive-preflight-cap' ? 100 : 5;
           respond(request, { ordinaryUsageAllowed: true, rateLimits: mode === 'adaptive-unknown' ? { limitId: 'codex' }
             : { limitId: 'codex', primary: { usedPercent: used, resetsAt: reset } } });
           break;
@@ -737,8 +739,10 @@ child.unref();`;
         });
         break;
       case 'model/list':
-        if (mode.startsWith('adaptive')) {
-          const efforts = mode === 'adaptive-xhigh-only' ? ['xhigh'] : ['low', 'medium', 'high', 'xhigh'];
+        if (mode.startsWith('adaptive') || mode === 'codex-cap-recheck') {
+          const efforts = mode === 'adaptive-xhigh-only' ? ['xhigh']
+            : mode === 'adaptive-full' ? ['persistent', 'medium', 'max', 'high', 'ultra', 'low', 'xhigh']
+            : ['low', 'medium', 'high', 'xhigh'];
           respond(request, { data: [{ model: 'gpt-6.2-sol', displayName: 'Sol',
             supportedReasoningEfforts: efforts.map(reasoningEffort => ({ reasoningEffort })) }] });
           break;
@@ -787,8 +791,11 @@ child.unref();`;
           // Echo the requested level, and record it so tests can count requests per level.
           const effort = request.params.config?.model_reasoning_effort ?? null;
           appendFileSync('codex-efforts.jsonl', JSON.stringify({ mode, model, effort }) + '\n');
-          respond(request, { thread: { id: threadId }, model, modelProvider: 'openai',
-            reasoningEffort: mode === 'adaptive-mismatch' ? 'medium' : effort });
+          respond(request, { thread: { id: threadId, model: mode === 'adaptive-conflict-model' ? 'other' : undefined,
+            reasoningEffort: mode === 'adaptive-conflict-level' ? 'other' : undefined },
+            model: mode === 'adaptive-no-model' ? undefined : mode === 'adaptive-wrong-model' ? 'other' : model,
+            modelProvider: 'openai', reasoningEffort: mode === 'adaptive-mismatch' ? 'medium'
+              : mode === 'adaptive-no-level' ? undefined : effort });
           break;
         }
         respond(request, { thread: { id: threadId }, model, modelProvider: 'openai',
@@ -797,6 +804,7 @@ child.unref();`;
           tokenUsage: { total: { inputTokens: 80, outputTokens: 20, cachedInputTokens: 33 } } });
         break;
       case 'turn/start': {
+        if (mode === 'adaptive-rerouted') notify('model/rerouted', { threadId, toModel: model });
         if (mode.startsWith('browser-')) await startBrowser();
         await gateTurn();
         if (mode === 'helper-exit' || mode === 'browser-exit') process.exit(42);

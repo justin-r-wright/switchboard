@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
+import { isLevel } from './adaptive-policy.js';
+import type { Provider } from './types.js';
 import type { RouteLog, RunLog } from './state.js';
 
 // Adaptive Thinking results. Everything here is a pure function of the trial record, the local run
 // summaries and the locally recorded verdicts, so a correction recomputes every number the same way.
 
-export const levels = ['high', 'xhigh'] as const;
-export type Level = typeof levels[number];
-export const isLevel = (value: unknown): value is Level => levels.includes(value as Level);
+export type Level = string;
 export const verdicts = ['worked', 'fixes', 'failed'] as const;
 export type Verdict = typeof verdicts[number];
 export const evidenceSources = ['user', 'test', 'verifier', 'task'] as const;
@@ -41,6 +41,8 @@ export type Trial = {
   saved: Level;
   candidate: Level;
   model: string;
+  provider: Provider;
+  catalogRevision?: string;
   pairs: Pair[];
   closed?: { at: string; reason: 'pairs' | 'time' | 'stopped' };
 };
@@ -205,7 +207,8 @@ export function jobResult(root: string, level: Level, runs: Map<string, RunLog>,
     .sort((a, b) => Date.parse(a.started) - Date.parse(b.started));
   const last = chain.at(-1);
   const agents = new Set(chain.map(run => run.origin?.agentId ?? ''));
-  const jobCategory = agents.size > 1 ? 'ambiguous' as const : classify(last, level);
+  const jobCategory = agents.size > 1 ? 'ambiguous' as const
+    : chain.some(run => classify(run, level) === 'mismatch') ? 'mismatch' as const : classify(last, level);
   const records = chain.flatMap(run => evidence.verdicts.get(run.run) ?? []);
   const { verdict, sources } = combine(records);
   const fixRecords = chain.flatMap(run => evidence.fixes.get(run.run) ?? []);
@@ -333,13 +336,19 @@ export function evaluateTrial(trial: Trial, runs: Map<string, RunLog>, records: 
   const jobs: JobResult[] = [];
   trial.pairs.forEach((pair, index) => {
     pair.runs.forEach((root, slot) => {
-      if (root) jobs.push(jobResult(root, pair.order[slot], runs, reruns, evidence, { group: pair.group, pair: index, slot: slot as 0 | 1 }));
+      if (root) jobs.push(jobResult(root, pair.order[slot], runs, reruns, evidence,
+        { group: pair.group, pair: index, slot: slot as 0 | 1 }, (run, level) => {
+          const result = category(run, level);
+          const attempt = run?.attempts[0];
+          return result === 'eligible' && (attempt?.provider !== trial.provider || attempt.modelRan !== trial.model ||
+            attempt.adaptive?.trial !== trial.id) ? 'mismatch' : result;
+        }));
     });
   });
   const candidate = arm(trial.candidate, jobs);
   const saved = arm(trial.saved, jobs);
   const complete = trial.pairs.filter(pair => pair.runs.every(Boolean)).length;
-  const digest = createHash('sha256').update(JSON.stringify([trial.id, jobs.map(job =>
+  const digest = createHash('sha256').update(JSON.stringify([trial.id, trial.provider, trial.model, trial.saved, trial.candidate, jobs.map(job =>
     [job.root, job.category, job.verdict, job.accepted, job.seconds, job.fixes.length])])).digest('hex').slice(0, 16);
   return {
     jobs, candidate, saved,
@@ -360,21 +369,20 @@ export function recentDrop(adopted: JobResult[], saved: Arm): boolean {
   return theirs - mine >= declinePoints - 1e-9;
 }
 
-export type HistoryRow = { level: Level; eligible: number; evaluated: number; unknown: number; firstPass: number;
-  interval?: [number, number] };
+export type HistoryRow = Pick<Arm, 'level' | 'eligible' | 'evaluated' | 'unknown' | 'firstPass' | 'interval' | 'secondsPerAcceptance'> &
+  { member?: number };
 
 export const sizeBand = (bytes: number): 'small' | 'large' => bytes < 4096 ? 'small' : 'large';
 
 export type HistoryResult = {
   rows: HistoryRow[];
-  candidate: Arm;
-  saved: Arm;
-  gates: Gates;
-  /** Advisory only. History is never randomized, so it can't be applied or adopted. */
+  unconfirmed: { provider: Provider; model: number; level: number; both: number }[];
+  candidate?: Arm;
+  saved?: Arm;
+  gates?: Gates;
   suggested: Level | null;
 };
 
-/** History counts a run only when it ran the class's exact model at a confirmed level, with no fallback. */
 function historyCategory(model: string) {
   return (run: RunLog | undefined, level: Level): Category => {
     if (!run) return 'pending';
@@ -391,52 +399,70 @@ function historyCategory(model: string) {
   };
 }
 
-/**
- * Observational history for one class: primary runs on its Codex route with the same exact model, grouped by the
- * level that ran. Trial runs and linked fixes are left out, reruns of one task count once, and the same checks as a
- * trial decide whether the other level is suggested. A suggestion never changes what runs.
- */
-export function evaluateHistory({ className, model, saved, candidate, runs, records, since }: {
-  className: string; model: string; saved: Level; candidate: Level; runs: Iterable<RunLog>; records: Iterable<Evidence>;
-  since: number;
+// Count each task once. Only confirmed observations from a single saved member can support a comparison.
+export function evaluateHistory({ className, model, accounts, saved, neighbours, runs, records, since }: {
+  className: string; model: string; accounts: { id: string; provider: Provider }[]; saved: string; neighbours: Level[];
+  runs: Iterable<RunLog>; records: Iterable<Evidence>; since: number;
 }): HistoryResult {
   const all = new Map([...runs].map(run => [run.run, run]));
   const evidence = activeEvidence(records);
   const fixRuns = new Set([...evidence.fixes.values()].flat().map(record => record.run));
   const chains = new Map<string, RunLog[]>();
+  const missing = new Map<Provider, HistoryResult['unconfirmed'][number]>();
   for (const run of all.values()) {
-    const [first] = run.attempts as (RouteLog | undefined)[];
-    if (run.class !== className || Date.parse(run.started) < since || run.trial || !first || first.adaptive?.kind === 'trial' ||
-        first.provider !== 'codex' || first.model !== model || fixRuns.has(run.run)) continue;
-    // Reruns of one task count once, under the task's first run.
+    const first = run.attempts[0];
+    if (run.class !== className || !(Date.parse(run.started) >= since) || run.trial || !first ||
+        first.adaptive?.kind === 'trial' || first.model !== model || fixRuns.has(run.run) ||
+        !accounts.some(account => account.id === first.account && account.provider === first.provider)) continue;
     const key = run.origin?.taskId ? `${run.platform}:${run.origin.taskId}` : run.run;
     (chains.get(key) ?? chains.set(key, []).get(key)!).push(run);
   }
   const classify = historyCategory(model);
-  const jobs: JobResult[] = [];
+  const byMember = accounts.map(() => [] as JobResult[]);
   for (const chain of chains.values()) {
     chain.sort((a, b) => Date.parse(a.started) - Date.parse(b.started));
     const [root, ...later] = chain;
-    const ran = (run: RunLog) => run.attempts[0]?.effortRan ?? run.attempts[0]?.effort;
-    const level = ran(root);
-    // Runs at other levels aren't part of this comparison.
-    if (!isLevel(level)) continue;
-    const mixed = later.some(run => ran(run) !== level);
+    const first = root.attempts[0];
+    const member = accounts.findIndex(account => account.id === first.account);
+    if (later.some(run => run.attempts[0].account !== first.account)) continue;
+    const ok = chain.filter(run => run.outcome === 'ok' && !run.cancelled && run.attempts.length === 1 && run.attempts[0].outcome === 'ok');
+    const noModel = ok.some(run => !run.attempts[0].modelConfirmed || !run.attempts[0].modelRan);
+    const noLevel = ok.some(run => !run.attempts[0].effortConfirmed || !isLevel(run.attempts[0].effortRan));
+    if (noModel || noLevel) {
+      const count = missing.get(first.provider) ?? { provider: first.provider, model: 0, level: 0, both: 0 };
+      count[noModel && noLevel ? 'both' : noModel ? 'model' : 'level']++;
+      missing.set(first.provider, count);
+      continue;
+    }
+    const level = first.effortRan;
+    if (!isLevel(level) || later.some(run => run.attempts[0].effortRan !== level)) continue;
     const group = [root.platform, root.origin?.agentId ?? '', root.size ?? 'unknown'].join('|');
     const job = jobResult(root.run, level, all, new Map([[root.run, later]]), evidence, { group, pair: 0, slot: 0 }, classify);
-    jobs.push(mixed ? { ...job, category: 'ambiguous' } : job);
+    if (chain.some(run => run.attempts.length > 1)) job.category = 'fallback';
+    byMember[member].push(job);
   }
-  const candidateArm = arm(candidate, jobs);
-  const savedArm = arm(saved, jobs);
-  const result = gates(candidateArm, savedArm, jobs, value => value.eligible);
-  const row = (value: Arm): HistoryRow => ({ level: value.level, eligible: value.eligible, evaluated: value.evaluated,
-    unknown: value.unknown, firstPass: value.firstPass, interval: value.interval });
-  const byLevel = { [candidate]: candidateArm, [saved]: savedArm } as Record<Level, Arm>;
-  return {
-    rows: levels.map(level => row(byLevel[level])),
-    candidate: candidateArm, saved: savedArm, gates: result,
-    suggested: result.qualifies ? candidate : null,
-  };
+  const rows = byMember.flatMap((jobs, index) => {
+    const levels = new Set([...neighbours, ...(neighbours.length ? [saved] : []), ...jobs.map(job => job.level)]);
+    return [...levels].map(level => {
+      const { eligible, evaluated, unknown, firstPass, interval, secondsPerAcceptance } = arm(level, jobs);
+      return { level, eligible, evaluated, unknown, firstPass, interval, secondsPerAcceptance,
+        member: accounts.length > 1 ? index + 1 : undefined };
+    });
+  });
+  const result: HistoryResult = { rows, unconfirmed: [...missing.values()], suggested: null };
+  if (accounts.length !== 1) return result;
+  const jobs = byMember[0];
+  const baseline = arm(saved, jobs);
+  // Neighbours arrive in rank order. Equal savings retain the lower rank.
+  for (const level of neighbours) {
+    const candidate = arm(level, jobs);
+    const comparison = gates(candidate, baseline, jobs.filter(job => job.level === saved || job.level === level), a => a.eligible);
+    if (!result.gates || (comparison.qualifies && (!result.gates.qualifies ||
+        comparison.timing.saving! > result.gates.timing.saving!))) {
+      Object.assign(result, { candidate, saved: baseline, gates: comparison, suggested: comparison.qualifies ? level : null });
+    }
+  }
+  return result;
 }
 
 export const percent = points;

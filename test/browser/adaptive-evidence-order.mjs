@@ -1,5 +1,5 @@
 // Run in test/browser like adaptive-refresh.mjs, with provider stubs on an isolated PATH.
-// Follow a Trial link. Delay the first evidence response without changing its contents.
+// Delay run history during keyboard navigation, then delay the first evidence read during a correction.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -26,7 +26,7 @@ const { saveConfig } = await import('../../dist/config.js');
 const { uiAccess } = await import('../../dist/ui/access.js');
 const { createUiServer } = await import('../../dist/ui/server.js');
 const { uiHeaders } = await import('../ui-access.mjs');
-const { adaptiveConfig, firstPass, makeCodexHomes, seedTrial, seededRun, writeState } =
+const { adaptiveConfig, buildHistory, makeCodexHomes, seedTrial, writeState } =
   await import('../adaptive-fixtures.mjs');
 const { chromium } = await import(process.env.SWITCHBOARD_PLAYWRIGHT_MODULE ?? 'playwright');
 
@@ -36,7 +36,7 @@ const save = (config) => {
 };
 
 
-test('A slow first read cannot replace a correction saved through Inspect evidence', async (t) => {
+test('Analytics keeps keyboard focus, open explanations and saved corrections across late reads', async (t) => {
   const prev = process.cwd();
   process.chdir(cwd);
   t.after(() => {
@@ -133,6 +133,126 @@ test('A slow first read cannot replace a correction saved through Inspect eviden
       await page.waitForLoadState('networkidle');
       await feedback(page).locator('button:enabled').first().waitFor();
     };
+
+    const focused = node => node.evaluate(el => el === document.activeElement);
+    async function tabTo(page, target) {
+      await target.waitFor();
+      for (let i = 0; i < 12 && !await focused(target); i++) await page.keyboard.press('Tab');
+      assert.ok(await focused(target), 'Tab to ' + await target.innerText());
+    }
+    async function duringHistory(page, step, exercise, status = 200) {
+      const release = Promise.withResolvers();
+      await page.route('**/api/analytics?*', async route => {
+        await release.promise;
+        if (status === 500) await route.fulfill({ status, json: { error: 'History unavailable' } });
+        else await route.continue();
+      });
+      try {
+        const request = page.waitForRequest('**/api/analytics?*');
+        await press(page, step === 'history' ? '#adaptive-history' : '#adaptive-results');
+        assert.equal((await request).method(), 'GET');
+        await exercise(async target => {
+          assert.ok(await focused(target), 'Focus before refresh on ' + step);
+          release.resolve();
+          await page.locator(status === 500 ? '#retry-analytics' : '#analytics-coverage').waitFor();
+          const dir = process.env.SWITCHBOARD_BROWSER_SCREENSHOTS;
+          if (dir) await page.screenshot({ path: join(dir, 'focus-' + step + '-' + width + '.png') });
+          assert.ok(await focused(target), 'Keep focus on ' + step);
+        });
+        console.log(width, 'PASS History refresh on', step);
+      } finally {
+        release.resolve();
+        await page.context().close();
+      }
+    }
+
+    for (const status of [200, 500]) {
+      save(adaptiveConfig());
+      seedTrial(stateHome, { classState: { source: { kind: 'follows' } } });
+      const page = await open(width);
+      await page.waitForLoadState('networkidle');
+      await press(page, '#allAutomatic');
+      await press(page, '#commitAll');
+      await page.locator('#commitAll').waitFor({ state: 'detached' });
+      if (width === 375) await press(page, '#class-select-0');
+      await panel(page).locator('#adaptive-undo').waitFor();
+      const before = await view();
+      assert.deepEqual([before.workspace, before.saved, before.next], ['automatic', 'xhigh', 'high']);
+      await duringHistory(page, 'undo-' + status, async finish => {
+        const undo = results(page).locator('.event').getByRole('button', { name: 'Undo for coding' });
+        const writes = [];
+        page.on('request', request => {
+          if (request.method() === 'PUT' && request.url() === url + '/api/adaptive') writes.push(request.postDataJSON());
+        });
+        await tabTo(page, undo);
+        await finish(undo);
+        // Locator.press would silently refocus a replaced control.
+        await page.keyboard.press('Enter');
+        await ready(results(page), 'Custom');
+        assert.equal(await results(page).locator('.adp-next').innerText(), 'XHigh');
+        assert.deepEqual(writes.map(w => [w.class, w.action]), [['coding', 'undo']]);
+        const after = await view();
+        assert.deepEqual([after.workspace, after.source.kind, after.next], ['automatic', 'custom', 'xhigh']);
+      }, status);
+    }
+
+    const explanations = { quality: 'How quality is checked', rules: 'Trial rules',
+      active: 'Trial rules', history: 'How history is compared' };
+    for (const [step, label] of Object.entries(explanations)) {
+      save(step === 'active' ? adaptiveConfig() : adaptiveConfig({ home: 'adaptive-unconfirmed' }));
+      if (step === 'history') {
+        const { runs, evidence } = buildHistory({ count: { high: 1, xhigh: 1 } });
+        writeState(stateHome, runs, { version: 2, classes: {}, evidence });
+      } else seedTrial(stateHome, step === 'active' ? { pairs: 1, closed: false } : { mode: 'off' });
+      const page = await cleanPage();
+      await duringHistory(page, step, async finish => {
+        const target = results(page).getByText(label, { exact: true });
+        const expanded = () => target.evaluate(el => el.parentElement.open);
+        await tabTo(page, target);
+        await page.keyboard.press('Enter');
+        assert.ok(await expanded());
+        await finish(target);
+        assert.ok(await expanded(), 'Keep open ' + label);
+        await page.keyboard.press('Enter');
+        assert.equal(await expanded(), false);
+      });
+    }
+
+    // A previous trial stays reviewable even when new trials are unavailable.
+    save(adaptiveConfig({ home: 'adaptive-unconfirmed' }));
+    seedTrial(stateHome, { mode: 'off' });
+    for (const step of ['inspect', 'worked', 'run']) {
+      const page = await cleanPage();
+      assert.equal((await view()).mode, 'off');
+      assert.ok(await page.locator('#allExperiment').isDisabled());
+      await duringHistory(page, step, async finish => {
+        await ready(results(page), 'First pass');
+        const inspect = page.locator('#adaptive-evidence > summary');
+        const worked = page.locator('#adaptive-worked > summary');
+        const link = page.locator('#adaptive-worked button').nth(1);
+        const target = { inspect, worked, run: link }[step];
+        const key = value => page.keyboard.press(value);
+        await tabTo(page, inspect);
+        if (step !== 'inspect') {
+          await key('Enter');
+          await key('Tab');
+        }
+        if (step === 'run') {
+          await key('Enter');
+          await key('Tab');
+          await key('Tab');
+        }
+        const label = await target.innerText();
+        await finish(target);
+        await key('Enter');
+        if (step === 'run') {
+          const selected = label.slice('Run '.length);
+          await page.locator('#run-' + selected + '-feedback').waitFor();
+        } else {
+          assert.ok(await target.evaluate(el => el.parentElement.open), 'Expand ' + label);
+        }
+      });
+    }
 
     save(adaptiveConfig());
     seedTrial(stateHome);

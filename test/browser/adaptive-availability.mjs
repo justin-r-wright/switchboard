@@ -1,0 +1,132 @@
+// Run with node test/run-adaptive-browser.mjs. The parent supplies a disposable home and PATH before imports.
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { allClassesConfig, makeCodexHomes } from '../adaptive-fixtures.mjs';
+import { configPath, saveConfig } from '../../dist/config.js';
+import { adaptivePath } from '../../dist/adaptive-state.js';
+import { createUiServer } from '../../dist/ui/server.js';
+import { uiAccess } from '../../dist/ui/access.js';
+import { uiHeaders } from '../ui-access.mjs';
+
+const { chromium } = await import(process.env.SWITCHBOARD_PLAYWRIGHT_MODULE ?? 'playwright');
+
+test('Classes availability, keyboard navigation and neighbour selection', async t => {
+  assert.ok(process.execArgv.some(arg => arg.endsWith('/go-usage-stub.mjs')), 'use the isolated runner');
+  const root = mkdtempSync(join(tmpdir(), 'availability-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  process.env.XDG_CONFIG_HOME = join(root, 'config');
+  process.env.XDG_STATE_HOME = join(root, 'state');
+  const config = allClassesConfig();
+  saveConfig(config);
+  makeCodexHomes(process.env.XDG_CONFIG_HOME, config);
+  const before = readFileSync(configPath());
+  const secret = 'a'.repeat(64);
+  const { server } = createUiServer({ secret, latest: async () => undefined });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const headers = await uiHeaders(url, uiAccess(secret).connectKey);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const width of [1280, 375]) {
+    const page = await browser.newPage({ viewport: { width, height: width === 375 ? 812 : 900 } });
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.setDefaultTimeout(8000);
+    const [name, value] = headers.Cookie.split('=');
+    await page.context().addCookies([{ name, value, url }]);
+    await page.addInitScript(proof => localStorage.setItem('switchboard-browser-proof', proof), headers['Switchboard-Browser-Proof']);
+    if (width === 1280) {
+      await page.route('**/api/models?account=codex', request => request.abort(), { times: 1 });
+    }
+    await page.goto(url);
+    await page.waitForLoadState('networkidle');
+    if (width === 1280) {
+      await page.getByText('Levels not checked', { exact: true }).first().waitFor();
+      await page.locator('#adaptive-check').press('Enter');
+      await page.waitForFunction(() => document.activeElement.id === 'adaptive-mode-off');
+    }
+    await page.waitForFunction(() => document.querySelector('#availability')?.textContent.includes('7 of 15'));
+    const rows = page.locator('#class-list .cl');
+    assert.equal(await rows.count(), 15);
+    assert.equal(await rows.getByText('Off', { exact: true }).count(), 15);
+    assert.equal(await rows.getByText('Experiment available').count(), 7);
+    assert.equal(await rows.getByText('No experiments on groups yet').count(), 4);
+    assert.equal(await rows.getByText('No experiments on OpenCode Go yet').count(), 2);
+    assert.equal(await rows.getByText('No experiments on Antigravity yet').count(), 1);
+    assert.equal(await rows.getByText('Persistent can’t be compared').count(), 1);
+    const shot = async (key, target = page) => {
+      const dir = process.env.SWITCHBOARD_BROWSER_SCREENSHOTS;
+      if (dir) await target.screenshot({ path: join(dir, key + '-' + width + '.png') });
+    };
+    await shot('classes');
+    assert.equal(await page.getByRole('button', {
+      name: /^sample-8 Claude Code · Group · Auto · 2 accounts haiku · High saved Off No experiments on groups yet$/,
+    }).count(), 1);
+
+    const availability = '**/api/adaptive/availability';
+    for (const stay of [false, true]) {
+      await page.route(availability, route => route.abort());
+      await page.reload();
+      await page.waitForLoadState('networkidle');
+      await page.unroute(availability);
+      const retry = page.locator('#availability').getByRole('button', { name: 'Try again' });
+      await retry.focus();
+      await page.evaluate(() => {
+        window.messages = [];
+        const live = document.querySelector('#announcer');
+        new MutationObserver(() => window.messages.push(live.textContent)).observe(live, { childList: true });
+      });
+      await page.route(availability, async route => {
+        if (!stay) await rows.nth(2).focus();
+        await route.continue();
+      }, { times: 1 });
+      await retry.press('Enter');
+      await page.locator('#availability').getByText('7 of 15').waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement.id), stay ? 'class-select-0' : 'class-select-2');
+      assert.deepEqual(await page.evaluate(() => window.messages), stay ? ['7 of 15 classes can run an experiment.'] : []);
+      if (stay) await shot('availability-retry');
+    }
+    for (let i = 0; i < 15; i++) {
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'class-select-' + i);
+      await page.keyboard.press(i % 2 ? 'Space' : 'Enter');
+      const panel = page.locator('#adaptive-panel');
+      await panel.locator('.adp-trio').waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement.id), width === 375 ? 'back-classes' : 'adaptive-heading');
+      assert.equal(await panel.locator('#adaptive-mode-recommend').isEnabled(), true);
+      assert.equal(await panel.locator('#adaptive-history').isVisible(), true);
+      assert.equal(await panel.locator('#adaptive-mode-experiment:enabled').count(), i < 7 ? 1 : 0);
+      if (i >= 7) {
+        assert.equal(await panel.locator('#adaptive-mode-experiment').count(), 0);
+        assert.match(await panel.locator('.adp-modes').innerText(), /Off.*Recommend.*Experiment · .*Automatic needs/s);
+        if (i === 8) await shot('group', panel);
+      }
+      assert.equal(await panel.getByText('Automatic needs a finished trial with a winner.').count(), 1);
+      if (i < 2) {
+        await page.locator('#adaptive-mode-experiment').press('Space');
+        const choices = panel.locator('input[name=adaptive-levels]');
+        assert.deepEqual(await choices.evaluateAll(nodes => nodes.map(node => node.value)), i ? ['xhigh'] : ['low', 'high']);
+        assert.ok(await page.locator('#adaptive-start').isDisabled());
+        await choices.first().press('Space');
+        assert.ok(await page.locator('#adaptive-start').isEnabled());
+        await shot(i ? 'edge' : 'compare');
+        await page.keyboard.press('Escape');
+        assert.equal(await panel.locator('#adaptive-start').count(), 0);
+        assert.ok(await panel.isVisible());
+      }
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.keyboard.press('Escape');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'class-select-' + i);
+      await page.keyboard.press('Tab');
+    }
+    assert.deepEqual(errors, []);
+    await page.context().close();
+  }
+  assert.deepEqual(readFileSync(configPath()), before);
+  assert.ok(!existsSync(adaptivePath()));
+});

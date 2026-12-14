@@ -241,9 +241,10 @@ function snapshots(response: Fields): [string, Fields][] {
 function codexWindows(limits: [string, Fields][]): Window[] {
   return limits.flatMap(([id, limit]) => ['primary', 'secondary'].flatMap(name => {
     const window = object(limit[name]);
-    return typeof window.usedPercent === 'number'
+    return limit[name] != null
       ? [{
-        name: `${id} ${name}`, remainingPercent: 100 - window.usedPercent, resetAt: date(window.resetsAt),
+        name: `${id} ${name}`, remainingPercent: typeof window.usedPercent === 'number' ? 100 - window.usedPercent : undefined,
+        resetAt: date(window.resetsAt),
         appliesTo: id === 'codex' ? undefined : { model: id, alternate: text(limit.normalModelSlug) },
       }]
       : [];
@@ -284,9 +285,14 @@ async function modelList(server: Server): Promise<CodexModel[]> {
     const response = await server.request('model/list', { includeHidden: false, cursor, modelProvider: 'openai' });
     for (const entry of records(response.data)) {
       const id = text(entry.model) ?? text(entry.id);
+      const efforts = records(entry.supportedReasoningEfforts).flatMap(entry => text(entry.reasoningEffort) ?? []);
       if (id) models.push({
         id, label: text(entry.displayName) ?? id,
-        efforts: records(entry.supportedReasoningEfforts).flatMap(entry => text(entry.reasoningEffort) ?? []),
+        efforts,
+        // Ultra delegates and Persistent changes task duration. Neither is a reasoning rank.
+        // No versioned thread/start evidence for both arms yet. A catalog is not execution proof.
+        comparison: { exactModel: id, ordered: ['low', 'medium', 'high', 'xhigh', 'max'].filter(level => efforts.includes(level)),
+          confirmable: false },
         defaultEffort: text(entry.defaultReasoningEffort),
       });
     }
@@ -433,8 +439,9 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
       attempt.providerSession = threadId;
       attempt.modelRan = text(start.model) ?? route.model;
       attempt.effortRan = text(start.reasoningEffort) ?? route.effort ?? undefined;
-      attempt.modelConfirmed = text(start.model) !== undefined;
-      attempt.effortConfirmed = text(start.reasoningEffort) !== undefined;
+      attempt.modelConfirmed = Boolean(text(start.model)) && (!object(start.thread).model || object(start.thread).model === start.model);
+      attempt.effortConfirmed = Boolean(text(start.reasoningEffort)) &&
+        (!object(start.thread).reasoningEffort || object(start.thread).reasoningEffort === start.reasoningEffort);
       const reportTool = server.reportTools(emit);
       const messages = new Map<unknown, string>();
       let turnId: string | undefined;
@@ -545,7 +552,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
 export const codex: Adapter = {
   async listModels(account) {
     return withServer(account, undefined, true, async server =>
-      (await modelList(server)).map(({ id, label, efforts }) => ({ id, label, efforts })));
+      (await modelList(server)).map(({ id, label, efforts, comparison }) => ({ id, label, efforts, comparison })));
   },
   async preflight(account, route, job) {
     try {
@@ -555,7 +562,7 @@ export const codex: Adapter = {
         const { windows, failure, accountWindows } = codexAllowance(await readLimits(server), route.model);
         if (failure) return { ...failure, ok: false, kind: failure.outcome, windows, subscription: true };
         const model = route.model ? validateModel(await modelList(server), route) : undefined;
-        return { ok: true, windows, accountWindows, efforts: model?.efforts };
+        return { ok: true, windows, accountWindows, efforts: model?.efforts, comparison: model?.comparison };
       });
     } catch (error) {
       return preflightError(error);

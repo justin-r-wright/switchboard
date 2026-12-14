@@ -1,10 +1,33 @@
 // Synthetic Adaptive Thinking fixtures. Every run, verdict and timing here is made up for tests.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { adapters } from '../dist/adapters/index.js';
+import { primaryEligibility, primaryKey } from '../dist/adaptive-policy.js';
+import { settingsSnapshot } from '../dist/config.js';
+
+// Only a synthetic adapter can attest the positive path. Keep production's proof gate intact.
+const real = adapters.codex;
+const attest = (account, entry) => {
+  if (entry.comparison && account.bin === codexBin && basename(account.home) !== 'adaptive-unconfirmed') {
+    entry.comparison.confirmable = true;
+  }
+  return entry;
+};
+adapters.codex = {
+  ...real,
+  async listModels(account) { return (await real.listModels(account)).map(entry => attest(account, entry)); },
+  async preflight(account, route, job) { return attest(account, await real.preflight(account, route, job)); },
+};
 
 export const model = 'gpt-6.2-sol';
 export const codexBin = fileURLToPath(new URL('./fake-cli/codex', import.meta.url));
+export function facts(capacity = { remaining: 95 }, ordered = ['low', 'medium', 'high', 'xhigh']) {
+  return { capacity, catalog: [{ id: model, label: 'Sol', efforts: ordered,
+    comparison: { exactModel: model, ordered, confirmable: true } }] };
+}
+
 export const group = 'multica|agent-1|small';
 export const trialId = 't_seed';
 const dayMs = 24 * 60 * 60 * 1000;
@@ -58,7 +81,7 @@ export const firstPass = (run, verdict, revision = 1, source = 'user') =>
 export function buildTrial({
   pairs = 100, saved = 'xhigh', candidate = 'high', seconds = { high: 80, xhigh: 100 }, verdict = () => 'worked',
   closed = true, start = Date.now() - 2 * dayMs, groupOf = () => group, mode = 'experiment', runPatch = () => ({}),
-  extraRuns = [], classState = {},
+  extraRuns = [], classState = {}, config = adaptiveConfig({ effort: saved }), catalog = facts(), legacy = false,
 } = {}) {
   const runs = [];
   const evidence = {};
@@ -78,15 +101,16 @@ export function buildTrial({
   const trial = {
     id: trialId, started: new Date(start).toISOString(), ends: new Date(start + 30 * dayMs).toISOString(),
     saved, candidate, model, pairs: list,
+    ...(!legacy && { provider: 'codex', catalogRevision: primaryEligibility(config, config.classes[0], catalog).catalogRevision }),
     ...(closed ? { closed: { at: new Date(start + 2 * dayMs).toISOString(), reason: 'pairs' } } : {}),
   };
-  const state = { mode, revision: 1, route: JSON.stringify(['codex', 'codex', model, saved]), trial, ...classState };
-  const file = { version: 1, classes: { coding: state }, evidence };
+  const state = { mode, revision: 1, route: legacy ? JSON.stringify(['codex', 'codex', model, saved]) : primaryKey(config, config.classes[0]), trial, ...classState };
+  const file = { version: legacy ? 1 : 2, classes: { coding: state }, evidence };
   return { runs: [...runs, ...extraRuns], file, trial };
 }
 
 export function seedTrial(stateHome, options) {
-  const built = buildTrial(options);
+  const built = buildTrial({ config: settingsSnapshot({ readOnly: true }).config, ...options });
   writeState(stateHome, built.runs, built.file);
   return built;
 }
@@ -108,7 +132,7 @@ export function buildHistory({
 } = {}) {
   const runs = [];
   const evidence = {};
-  for (const level of ['high', 'xhigh']) {
+  for (const level of Object.keys(count)) {
     for (let index = 0; index < count[level]; index++) {
       const run = `${prefix}-${level}-${index}`;
       const started = new Date(start + (index * 2 + (level === 'high' ? 0 : 1)) * 60_000).toISOString();
@@ -120,4 +144,24 @@ export function buildHistory({
     }
   }
   return { runs, evidence };
+}
+
+export function allClassesConfig() {
+  const config = adaptiveConfig({ home: 'adaptive-full' });
+  const fake = (id, provider, home) => ({ id, provider, home, bin: fileURLToPath(
+    new URL('../fake-cli/' + (provider === 'opencode-go' ? 'opencode' : provider), import.meta.url)) });
+  config.accounts.push(fake('one', 'claude', 'usage-demo'), fake('two', 'claude', 'usage-soon'),
+    fake('go', 'opencode-go', 'go'), fake('google', 'agy', 'google'));
+  config.groups = [{ name: 'pair', accounts: ['one', 'two'], mode: 'auto' }];
+  const codex = effort => ({ account: 'codex', model, effort });
+  const claude = effort => ({ group: 'pair', model: 'haiku', effort });
+  const go = { account: 'go', model: 'opencode-go/example', effort: 'max' };
+  const primaries = [
+    ...['medium', 'max', 'high', 'high', 'high', 'xhigh', 'xhigh', 'persistent'].map(codex),
+    ...['high', 'high', 'high', 'xhigh'].map(claude), go, go,
+    { account: 'google', model: 'gemini', effort: 'xhigh' },
+  ];
+  config.classes = primaries.map((primary, index) => ({ name: 'sample-' + index,
+    routes: index === 12 ? [primary] : [primary, index < 8 ? claude('high') : codex('high')] }));
+  return config;
 }

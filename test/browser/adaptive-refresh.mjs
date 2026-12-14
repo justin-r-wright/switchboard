@@ -129,11 +129,6 @@ test('A completed edit updates the current Runs card after a history refresh', a
       return { first: candidate.firstPass, accepted: candidate.accepted, seconds: candidate.secondsPerAcceptance,
         count: candidate.linkedFixes };
     };
-    const settled = async page => {
-      await page.waitForLoadState('networkidle');
-      await feedback(page).locator('button:enabled').first().waitFor();
-    };
-
     for (const action of ['Correction', 'Withdraw', 'Unlink', 'TwoFixes']) {
       const correction = action === 'Correction', two = action === 'TwoFixes';
       save(adaptiveConfig());
@@ -182,8 +177,8 @@ test('A completed edit updates the current Runs card after a history refresh', a
       await press(page,'#tab-runs');
       await bounded(gotList.promise);
       const saved = page.waitForResponse(r=>r.url()===url+'/api/adaptive/evidence' && r.request().method()==='POST');
+      const control = correction ? 'verdict-fixes' : action === 'Unlink' ? 'fix-unlink' : 'fix-accepted';
       try {
-        const control = correction ? 'verdict-fixes' : action === 'Unlink' ? 'fix-unlink' : 'fix-accepted';
         const cached = page.locator(id+control);
         if (!await cached.isVisible() || !await cached.isEnabled()) {
           list.resolve();
@@ -196,7 +191,9 @@ test('A completed edit updates the current Runs card after a history refresh', a
         await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))));
       } finally { list.resolve(); post.resolve(); }
       const status = (await saved).status();
-      await settled(page);
+      // View results stays enabled while the follow-up evidence read is pending.
+      const restored = action === 'Unlink' ? 'fix-link' : control;
+      await page.locator(id + restored + ':focus').waitFor();
       const read = async () => ({
         verdict: await feedback(page).locator('[aria-pressed=true]').allInnerTexts(),
         fixes: await feedback(page).getByRole('checkbox').evaluateAll(nodes => nodes.map(n=>n.checked)),

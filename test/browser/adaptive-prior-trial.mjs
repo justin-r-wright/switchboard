@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { capturePanel } from './capture-panel.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'switchboard-adaptive-browser-'));
 const configHome = join(root, 'config');
@@ -110,20 +111,6 @@ test('Past trial labels and immediate announcements when mode changes fail', asy
       console.log(width, ok ? 'PASS' : 'FAIL', id, JSON.stringify(observed));
       if (!ok) failures.push(width + ' ' + id);
     }
-    async function capture(page, key, area = page.locator('.card.rt:has(#adaptive-panel)')) {
-      if (!process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) return;
-      await area.waitFor();
-      await page.getByText('Loading run history…',{exact:true}).waitFor({ state:'hidden' });
-      await area.waitFor();
-      const overflow = await area.evaluate(n => Math.max(n.scrollWidth - n.clientWidth, document.documentElement.scrollWidth - innerWidth));
-      assert.ok(overflow <= 1, key + ' overflow ' + overflow);
-      const clip = await area.evaluate(n => {
-        const r = n.getBoundingClientRect();
-        return { x:r.left + scrollX, y:r.top + scrollY, width:r.width, height:r.height };
-      });
-      await page.screenshot({ animations: 'disabled', fullPage:true, clip,
-        path: join(process.env.SWITCHBOARD_BROWSER_SCREENSHOTS, key + '-' + width + '.png') });
-    }
     async function setEffort(page, level) {
       await page.locator('#route-0-summary').press('Enter');
       await page.locator('#route-0-effort-' + level).press('Space');
@@ -165,7 +152,7 @@ test('Past trial labels and immediate announcements when mode changes fail', asy
       assert.equal(before.trial.model, 'gpt-6.2-sol');
       await analytics(page);
       await ready(results(page),'First pass');
-      await capture(page,scenario+'1',results(page));
+      await capturePanel(page, width, scenario+'1', results(page));
       if (scenario === 'Model') {
         // Save a new exact model through the loopback settings API. Same Codex account and effort.
         await page.context().close();
@@ -182,12 +169,12 @@ test('Past trial labels and immediate announcements when mode changes fail', asy
         await setEffort(page, level);
       }
       assert.equal((await view()).mode, 'off');
-      await capture(page,scenario+'2',panel(page));
+      await capturePanel(page, width, scenario+'2', panel(page));
       assert.equal(await optIn(page),'recommend');
-      await capture(page,scenario+'3',panel(page));
-      await page.locator('#adaptive-results').press('Enter');
+      await capturePanel(page, width, scenario+'3', panel(page));
+      await page.locator('#adaptive-history').press('Enter');
       await page.locator('#adaptive-results-history[aria-pressed=true]').waitFor();
-      await capture(page,scenario+'4',results(page));
+      await capturePanel(page, width, scenario+'4', results(page));
       const historyScope = await results(page).locator('.adp-filter').innerText();
       if (scenario === 'Model') assert.match(historyScope, /gpt-other/);
       for (const stage of [5,6]) {
@@ -199,7 +186,7 @@ test('Past trial labels and immediate announcements when mode changes fail', asy
         await page.locator('#adaptive-results-trial').press('Enter');
         await ready(results(page),'First pass');
         await page.waitForLoadState('networkidle');
-        await capture(page,scenario+stage,results(page));
+        await capturePanel(page, width, scenario+stage, results(page));
         const state = await view();
         const scope = await results(page).locator('.adp-filter').innerText();
         const reason = await page.locator('#adaptive-results-reason').innerText();
@@ -233,7 +220,7 @@ test('Past trial labels and immediate announcements when mode changes fail', asy
       if(step==='Recommend')await optIn(p);
       if(step==='Experiment'){
         await press(p,'adaptive-mode-experiment','Space');
-        for(const v of ['high','xhigh'])await p.locator('input[name=adaptive-levels][value='+v+']').press('Space');
+        await p.locator('input[name=adaptive-levels][value=high]').press('Space');
         await press(p,'adaptive-start');
       }
       if(step==='Automatic'){
@@ -243,7 +230,7 @@ test('Past trial labels and immediate announcements when mode changes fail', asy
       if(step==='Stop')await press(p,'adaptive-stop');
       const message=step==='Stop'?'Adaptive Thinking is still on. Try again.':step+' didn’t turn on. Try again.';
       await ready(panel(p),message);
-      await capture(p,step+'Error',panel(p));
+      await capturePanel(p, width, step+'Error', panel(p));
       const live=await p.evaluate(msg=>[...document.querySelectorAll('[role=alert],[role=status],[aria-live]')].filter(n=>n.textContent.includes(msg)).map(n=>[n.id,n.getAttribute('role'),n.getAttribute('aria-live')]),message);
       check(step+' error should be immediate, once',live.length===1 &&
         (live[0][1]==='alert' || live[0][2]==='assertive'),{message,live});

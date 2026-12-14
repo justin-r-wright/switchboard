@@ -297,7 +297,7 @@ test('Adaptive Thinking decisions across edits, tab changes and account checks',
       const trial =
         hasTrial && buildTrial({ verdict: (level, i) => (level === 'high' && i === 99 ? 'fixes' : 'worked') });
       writeState(stateHome, [...history.runs, ...(trial?.runs ?? [])], {
-        version: 1,
+        version: 2,
         classes: trial?.file?.classes ?? {},
         evidence: { ...history.evidence, ...(trial?.file?.evidence ?? {}) },
       });
@@ -357,29 +357,29 @@ test('Adaptive Thinking decisions across edits, tab changes and account checks',
       await page.context().close();
     }
     // Recheck the same account without a page reload. Zero is a real reading.
+    save(adaptiveConfig({ home: 'codex-cap-recheck' }));
     seedTrial(stateHome, {
       pairs: 99,
       closed: false,
       classState: { paused: { code: 'low_capacity', at: new Date().toISOString(), remaining: 10 } },
     });
-    save(adaptiveConfig({ home: 'codex-cap-recheck' }));
-    const meter = (remaining) =>
+    const meter = (remaining, resetsAt) =>
       writeFileSync(
         join(configHome, 'switchboard', 'codex-cap-recheck', 'config.json'),
         JSON.stringify({
           ordinaryUsageAllowed: true,
           rateLimits: {
             limitId: 'codex',
-            ...(remaining === undefined ? {} : { primary: { usedPercent: 100 - remaining } }),
+            ...(remaining === undefined ? {} : { primary: { usedPercent: 100 - remaining, resetsAt } }),
           },
         }),
         { mode: 0o600 },
       );
     meter(10);
     const page = await cleanPage();
-    for (const remaining of [10, 21, undefined, 0, 20, 95]) {
+    for (const [remaining, resetsAt] of [[10], [21], [undefined], [0], [0, 2147483647], [20], [95]]) {
       if (remaining !== 10) {
-        meter(remaining);
+        meter(remaining, resetsAt);
         await page.locator('#tab-accounts').click();
         const checkDone = page.waitForResponse((r) => r.url() === url + '/api/doctor');
         const refreshed = page.waitForResponse((r) => r.url() === url + '/api/adaptive?class=coding');
@@ -422,6 +422,8 @@ test('Adaptive Thinking decisions across edits, tab changes and account checks',
         notes.every((n) =>
           remaining === undefined
             ? /hasn.t reported|unknown|unavailable|not reported/i.test(n) && !/has (?:10|0)% left/.test(n)
+            : remaining === 0 ? n.includes('Codex hit its usage limit. You can resume ' +
+              (resetsAt ? 'after it resets Mon, Jan 18, 2038, 7:14 PM PST.' : 'once it reports more than 20%.'))
             : n.includes(remaining + '% left'),
         ),
         { api: current.resume, old: current.paused.remaining, notes },

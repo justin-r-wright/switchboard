@@ -2039,8 +2039,11 @@ code.arg{display:inline-block;max-width:100%;overflow-wrap:anywhere;padding:0 5p
 .adp-check{padding-inline:var(--s1)}
 .adp :is(.adp-modes,.adp-check) input{margin:0;accent-color:var(--accent);flex-shrink:0}
 .adp :is(label:has(input:focus-visible),summary:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
-.adp-prog{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:var(--s3);font-size:var(--fs-2)}
-.adp progress{height:12px;width:100%;accent-color:var(--accent)}
+.adp-prog{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--s3);font-size:var(--fs-2)}
+.adp-prog progress{grid-area:1/2/2/3;height:var(--s3);width:100%;border:0;appearance:none;background:var(--line);border-radius:var(--r-pill);overflow:hidden}
+.adp-prog progress::-webkit-progress-bar{background:var(--line)}
+.adp-prog progress::-webkit-progress-value{background:var(--accent);border-radius:var(--r-pill)}
+.adp-prog progress::-moz-progress-bar{background:var(--accent)}
 .adp-notice{font-size:var(--fs-2);padding:var(--s2) var(--s3);border-radius:var(--r1);background:var(--accent-soft)}
 .adp-notice.err{background:color-mix(in srgb,var(--risk) 10%,var(--surface))}
 .adp-notice small{display:block;margin-top:var(--s1);color:var(--muted)}
@@ -2107,6 +2110,229 @@ code.arg{display:inline-block;max-width:100%;overflow-wrap:anywhere;padding:0 5p
 .adp-transpose th[scope=row]{font-weight:400}
 .adp-form{padding:var(--s2)}
 .adp-verdict{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+/* Class availability and comparison controls */
+@media(min-width:950px){.classes{grid-template-columns:320px minmax(0,1fr)}}
+@media(min-width:641px) and (max-width:949px){.classes{grid-template-columns:224px minmax(0,1fr)}}
+@media(min-width:641px){.classes>.editor{position:sticky;top:var(--s3)}}
+.adp-tally{margin:var(--s2) 0 var(--s3);font-size:var(--fs-2)}
+.adp-tally strong{font-size:var(--fs-5);font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.adp-ticks{margin:var(--s2) 0;display:flex;gap:var(--s1)}
+.adp-ticks i{flex:1;height:var(--s1);background:var(--line);border-radius:var(--r-pill)}
+.adp-ticks i.y{background:var(--ok)}
+#class-list .cl{min-width:0;gap:var(--s1);transition:background-color var(--dur) var(--ease)}
+#class-list .cl .trunc{white-space:normal;overflow-wrap:anywhere}
+.adp-availability{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap;color:var(--muted);font-size:var(--fs-1);overflow-wrap:anywhere}
+.adp-availability .positive{color:var(--ok);font-weight:500}
+.adp-availability .chip{height:20px;padding-inline:var(--s2)}
+.adp-modes{grid-template-columns:repeat(3,minmax(0,1fr))}
+.adp-modes label,.adp-check,.adp-link,.adp .btn,.adp summary{min-height:40px}
+.adp-modes.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.adp-modes .adp-minor{grid-column:1/-1;overflow-wrap:anywhere}
+.adp-modes label:last-child{grid-column:1/-1;align-items:center;border:0;background:transparent;padding:0}
+.adp-modes label:last-child span{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s2)}
+.adp-pair{border:0;min-width:0;padding:0}
+.adp-pin{background:var(--surface-2);border-radius:var(--r1);padding:var(--s2) var(--s3);font-size:var(--fs-2)}
+.adp-pair label{border:1px solid var(--control-line);border-radius:var(--r1)}
+.adp-pair label:has(:checked){background:var(--accent-soft);border-color:var(--accent)}
+.adp-trio dd{overflow-wrap:anywhere}
+.adp label:has(input:focus-visible),#class-list .cl:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media(max-width:640px){
+  .adp-prog{grid-template-columns:auto minmax(0,1fr);gap:var(--s2)}
+  .adp-prog .adp-minor{text-align:end;font-size:var(--fs-1)}
+  .adp-prog progress{grid-area:2/1/3/-1}
+  .adp-modes{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .adp-modes label:nth-of-type(3){grid-column:1/-1}
+  .adp-modes label,.adp-check,.adp-link,.adp .btn,.adp summary{min-height:44px}
+  .adp-trio{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr)}
+  .adp-trio div:last-child{grid-column:1/-1;border:0;border-top:1px solid var(--line);display:flex;align-items:center;gap:var(--s3);flex-wrap:wrap}
+}
+@media(prefers-reduced-motion:reduce){#class-list .cl{transition:none}}
+/* All classes and its confirmation sheet */
+.side{container-type:inline-size}
+.adp-save-note{white-space:normal;overflow-wrap:anywhere;max-width:calc(100vw - 2 * var(--s6))}
+.ws,.sheet{--hit:40px}
+@media(max-width:640px){.ws,.sheet{--hit:44px}}
+.sheet{margin:auto}
+.sheet .error{color:var(--risk)}
+.sheet .positive{color:var(--ok)}
+.sheet .columns.single{grid-template-columns:minmax(0,1fr)}
+.sheet .who{min-width:0}
+.sheet .opts label{min-width:0}
+.ws-bar button[aria-disabled=true]:not([aria-pressed=true]){color:var(--muted)}
+.adp-tally .modeList strong{font-size:var(--fs-3)}
+.adp-ticks i.automatic{background:var(--accent)}
+.adp-ticks i.recommend{background:var(--control-line)}
+.adp-ticks i.paused{background:var(--warn)}
+.adp-ticks i.manual{background:var(--p-agy)}
+.ws{display:grid;gap:var(--s1);margin-block:var(--s2) var(--s3);border-block:1px solid var(--line);padding-bottom:var(--s3)}
+.ws h3,.sheet h3,.events h3{font-size:var(--fs-3)}
+.ws .between{gap:0 var(--s2)}
+.ws .danger{font-size:var(--fs-2);color:var(--risk)}
+.ws .danger[aria-disabled=true]{color:var(--muted);cursor:default;text-decoration:none}
+.ws .adp-fine{margin-top:var(--s1);text-wrap:pretty}
+.ws .status{font-size:var(--fs-2);font-weight:500;overflow-wrap:anywhere}
+.ws-bar{display:grid;grid-template-columns:auto auto auto auto;border-radius:var(--r1);border:1px solid var(--control-line);background:var(--surface)}
+.ws-bar button{all:unset;box-sizing:border-box;cursor:pointer;font-size:var(--fs-2);text-align:center;min-block-size:var(--hit);min-width:var(--hit);padding:0 var(--s1);font-weight:500;border-radius:var(--r1);transition:background-color var(--dur) var(--ease)}
+.ws-bar button:hover{background:var(--surface-2)}
+.ws-bar button[aria-disabled=true]{cursor:default}
+.ws .recovery .status,.cl .pending{color:var(--warn)}
+.ws .recovery .adp-link{font-size:var(--fs-2);min-height:var(--hit)}
+.ws-bar button[aria-pressed=true]{background:var(--accent-soft);box-shadow:0 0 0 1px var(--accent),inset 0 0 0 1px var(--accent);font-weight:600}
+.ws-bar button:focus-visible{outline:2px solid var(--accent);outline-offset:3px;z-index:1}
+.ws-bar button[aria-pressed=true]:focus-visible{outline-offset:4px}
+@container(max-width:305px){.ws-bar{grid-template-columns:1fr 1fr}}
+:root:has(dialog[open]){overflow:hidden}
+dialog.sheet{background:var(--surface);color:var(--fg);width:min(988px,calc(100% - 2 * var(--s5)));max-width:none;max-height:calc(100dvh - 2 * var(--s5));padding:0;border:1px solid var(--line);border-radius:var(--r2);font-size:var(--fs-2);font-variant-numeric:tabular-nums;overflow:hidden;box-shadow:var(--shadow-1)}
+dialog.sheet.narrow{width:min(530px,calc(100% - 2 * var(--s4)))}
+dialog.sheet[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+dialog.sheet::backdrop{background:rgb(0 0 0 / 45%)}
+.sheet h2{font-size:var(--fs-5);letter-spacing:-.02em;line-height:1.3}
+.sheet :is(button,select,summary){min-height:var(--hit)}
+.sheet :is(.btn,select){border-color:var(--control-line)}
+.sheet .btn.danger{border-color:var(--risk);color:var(--risk);font-weight:600}
+.sheet header,.sheet footer{padding:var(--s4) var(--s5)}
+.sheet header{border-bottom:1px solid var(--line);display:grid;gap:var(--s2)}
+.sheet header small{display:block;font-weight:500;font-size:var(--fs-1);color:var(--muted)}
+.sheet footer{display:flex;align-items:center;gap:var(--s3);border-top:1px solid var(--line);justify-content:flex-end;flex-wrap:wrap}
+#boundsAll{margin-right:auto;font-size:var(--fs-2);color:var(--muted);text-wrap:pretty}
+.sheetBody{overflow:auto;overscroll-behavior:contain;padding:var(--s4) var(--s5);scroll-padding-block:var(--s3)}
+.sheetBody>section+section{margin-top:var(--s4)}
+.sheet p,.ws p{text-wrap:pretty}
+.sheet .overview{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s3);align-items:baseline;color:var(--muted)}
+.overview b{color:var(--fg)}
+.sheet .columns{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);gap:var(--s5)}
+.sheet .bucket h3,.sheet .exception h3{display:flex;gap:var(--s2);align-items:center}
+.bucket h3{padding-bottom:var(--s3)}
+.bucket .hint{margin-top:var(--s2);color:var(--muted)}
+.sheet ul{list-style:none;padding:0;margin:0}
+.sheet li{border-top:1px solid var(--line);margin:0;min-height:54px;display:flex;align-items:center;gap:var(--s2);padding-block:var(--s1);overflow-wrap:anywhere}
+.sheet li .who{flex:1 1 0;font-weight:600}
+.who small{display:block;color:var(--muted);font-weight:400;font-size:var(--fs-1)}
+.sheet li .cause{text-align:end;color:var(--muted);max-width:68%;font-size:var(--fs-2)}
+.sheet .pin{padding:var(--s1) var(--s2);font-size:var(--fs-2)}
+.sheet .opts{display:grid;grid-template-columns:1fr 1fr;gap:var(--s1);width:162px}
+.sheet .opts label,.sheet .choices label{border:1px solid var(--control-line);border-radius:var(--r1);padding:var(--s1) var(--s2);cursor:pointer;min-height:var(--hit);display:flex;align-items:center;justify-content:center;gap:var(--s1);font-weight:500}
+.opts label:only-child{grid-column:1/-1}
+.sheet input{accent-color:var(--accent);margin:0;flex-shrink:0}
+.sheet label:hover{background:var(--surface-2)}
+.sheet label:has(:checked){border-color:var(--accent);background:var(--accent-soft)}
+.sheet label:has(:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+.sheet input:focus-visible{outline:0}
+.sheet .choices{display:flex;gap:var(--s2);flex-wrap:wrap}
+.sheet .exception{padding:var(--s3);background:var(--surface-2);border-radius:var(--r1);display:grid;gap:var(--s2);margin-bottom:var(--s4)}
+.exception .choices label{background:var(--surface);gap:var(--s2)}
+.exception .overrideList{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s3);overflow-wrap:anywhere}
+.sheet .adp-stack{gap:var(--s2)}
+.sheet details{margin-top:var(--s2)}
+.sheet details ul{padding-left:var(--s4);list-style:disc}
+.sheet details li{display:list-item;min-height:0;border:0}
+.sheet .scope{display:grid;gap:var(--s1);border-top:1px solid var(--line);padding-top:var(--s3);margin-top:var(--s3);color:var(--muted)}
+.sheet .scope p:first-child{color:var(--fg)}
+.sheet #sheetError:empty{display:none}
+.sheet .plainList{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s3);overflow-wrap:anywhere}
+.events .event{display:grid;gap:var(--s1);font-size:var(--fs-2);border-top:1px solid var(--line);padding-top:var(--s2)}
+.events .row{gap:var(--s2) var(--s3)}
+.events .event .btn{margin-left:auto}
+.events .event p{line-height:1.5}
+@media(max-width:965px){
+ .sheet .columns{grid-template-columns:1fr;gap:var(--s4)}
+ .sheet footer{gap:var(--s2)}
+ #boundsAll{width:100%}
+}
+@media(max-width:640px){
+ dialog.sheet:not(.narrow){margin:auto 0 0;width:100%;max-height:calc(100dvh - var(--s3));border-radius:var(--r2) var(--r2) 0 0}
+ .sheet :is(header,footer),.sheetBody{padding:var(--s3) var(--s4)}
+ .sheet footer{justify-content:space-between;gap:var(--s2)}
+ .sheet footer .btn{padding-inline:var(--s2)}
+ .sheet footer .btn:is(.pri,.danger){flex:1}
+ .sheet .overview{gap:var(--s1) var(--s2)}
+ .sheet .trialPair{display:grid;grid-template-columns:minmax(0,1fr) 146px;gap:var(--s1) var(--s2);padding-block:var(--s2)}
+ .trialPair .who{grid-area:1/1;display:flex;align-items:center;flex-wrap:wrap;gap:var(--s1)}
+ .trialPair .pin{grid-area:2/1;background:none;color:var(--muted);padding:0;font-weight:400}
+ .trialPair .vs{display:none}
+ .trialPair .opts{width:100%;grid-area:1/2/3/3}
+ .sheet li .cause{font-size:var(--fs-1);text-wrap:pretty}
+ .sheet .choices label{flex:1;justify-content:start}
+ .sheet .choices{display:grid;grid-template-columns:1fr}
+ .sheet h2{font-size:var(--fs-4)}
+ .sheet .opts label{padding:var(--s1)}
+ .sheet h3 strong{font-size:var(--fs-3)}
+ .sheet #boundsAll{font-size:var(--fs-1)}
+ .sheet .exception{padding:var(--s2)}
+}
+@media(max-height:460px){
+ .sheet header,.sheet footer{padding-block:var(--s2)}
+ .sheet header small{display:none}
+ dialog.sheet{max-height:99dvh}
+}
+@media(forced-colors:active){.ws-bar button[aria-pressed=true]{outline:2px solid Highlight;outline-offset:-4px}}
+.ws .status{font-size:var(--fs-1);color:var(--muted);margin-top:var(--s1)}
+.ws .status:first-letter{color:inherit}
+.ws .danger:hover:not([aria-disabled=true]){text-decoration:underline}
+.adp-tally .modeList{display:flex;flex-wrap:wrap;gap:0 var(--s3);font-size:var(--fs-1);align-items:center}
+#introAll:not(:empty){margin-bottom:var(--s4)}
+.sheet .opts{width:182px;flex:none;gap:var(--s2)}
+.sheet .opts label{white-space:nowrap;padding-inline:var(--s1)}
+.sheet .trialPair .who{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:0 var(--s2)}
+.trialPair .who small{grid-column:2}
+.sheet .trialPair .pin{min-width:110px;text-align:right}
+.sheet .sheetBody:focus-visible{outline-offset:-2px}
+.sheet .scope{gap:var(--s1)}
+.sheet .bucket h3{font-weight:600}
+.adp .adp-link:focus-visible,.ws .adp-link:focus-visible{outline:2px solid var(--accent)}
+.cl .n{flex-wrap:wrap}
+.cl :is(.custom,.pending){font-size:var(--fs-1);padding-inline:var(--s1);font-weight:500;border-radius:var(--s1);border:1px solid var(--control-line)}
+.sheet #boundsAll{text-wrap:balance}
+.sheet .exception label:has(:checked){background:var(--accent-soft)}
+@media(max-width:640px){
+ .sheet .trialPair{grid-template-columns:minmax(0,1fr) 170px}
+ .sheet .trialPair .opts{width:100%}
+ .sheet .trialPair .who{display:flex;gap:var(--s1);flex-wrap:wrap}
+ .sheet .trialPair .pin{text-align:left;min-width:0}
+ .sheet .opts label{font-size:var(--fs-2)}
+ .sheet .bucket h3{padding-bottom:var(--s2)}
+ .sheet .trialPair .who small{margin-left:var(--s1)}
+ .events .row{display:grid;grid-template-columns:auto 1fr auto;column-gap:var(--s2);row-gap:var(--s1)}
+ .events .event .btn{grid-area:1/3/3/4}
+ .events .row span:nth-child(3){grid-column:1/3}
+ .events .row:has(.btn) span:nth-child(3){font-size:var(--fs-1)}
+}
+@media(max-width:360px){
+ .sheet .trialPair{grid-template-columns:minmax(0,1fr) 152px}
+ .sheet .opts label{font-size:var(--fs-1)}
+ .sheet .trialPair .who small{display:block;flex-basis:100%;margin:0}
+}
+.sheet #sheetTitle:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r1);justify-self:start}
+.modeList span{white-space:nowrap}
+.sheet h2,.sheet .overview,.event{overflow-wrap:anywhere}
+.sheet .overview{line-height:1.45}
+.sheet .overview span{max-width:100%}
+.sheet .impact{margin-block:var(--s3);padding-top:var(--s3);border-top:1px solid var(--line)}
+.sheet .impact:first-child{margin-top:0;padding-top:0;border:0}
+.sheet .impact li{min-height:var(--hit)}
+.sheet .impact .cause strong{color:var(--fg)}
+.sheet .impact .hint{font-size:var(--fs-1)}
+.sheet .impact h3{padding-bottom:var(--s2)}
+.sheet .newDefault{font-size:var(--fs-2);margin-block:var(--s2) var(--s3);color:var(--muted)}
+.sheet .choices label{flex:1 1 auto}
+.sheet .exception:last-child,.sheet .impact:last-child{margin-bottom:0}
+.sheet .overrideList b,.event b{overflow-wrap:anywhere}
+.sheetBody .intro{display:grid;gap:var(--s1)}
+.sheet .overview:empty,#introAll:empty{display:none}
+.sheet .overview b{font-weight:600}
+.sheet .bucket h3 .muted{font-size:var(--fs-1);font-weight:400;margin-left:auto}
+.adp .event b,.event .row span{min-width:0}
+.event .row b{overflow-wrap:anywhere}
+@media(max-width:840px){
+ .sheet .btn{font-size:var(--fs-2);line-height:1.3}
+ .sheet footer .btn:is(.pri,.danger){flex:1 1 auto}
+ .events .row{grid-template-columns:auto minmax(0,1fr) auto}
+ .events .row:not(:has(.btn)) span:nth-child(3){grid-column:1/-1}
+}
+@media(max-height:550px){
+ dialog.sheet[open]{display:block;overflow:auto}
+ .sheetBody{overflow:visible}
 }
 </style>
 </head>
@@ -2880,7 +3106,7 @@ function render(focusId) {
   panel.setAttribute('aria-labelledby', usageView ? 'usage-heading' : connectView ? 'connect-heading' : addToolView ? 'add-tool-heading' : 'tab-' + pane);
   hideMenu();
   const active = document.activeElement;
-  const restore = focusId ?? (panel.contains(active) ? active.id : undefined);
+  const restore = focusId ?? (panel.contains(active) || byId('savebar').contains(active) ? active.id : undefined);
   const selection = active.matches('input:is([type=text],[type=search])') ? [active.selectionStart, active.selectionEnd] : undefined;
   const lists = [...panel.querySelectorAll('.route-options[id]')].map(list => [list.id, list.scrollTop]);
   if (usageView) panel.replaceChildren(usagePage());
@@ -3015,7 +3241,7 @@ function renderSaveBar() {
     errors.size && triedSave ? button('Show first', focusProblem, { class: 'lnk' }) :
       note && el('span', { class: 'muted small lbl-long' }, note),
     el('span', { class: 'sp' }),
-    button('Discard', discard, { class: 'btn ghost', disabled: saving || review }),
+    button('Discard', discard, { id: 'discard-config', class: 'btn ghost', disabled: saving || review }),
     button([saving ? 'Saving…' : 'Save', el('span', { class: 'kbd', 'aria-hidden': 'true' }, '⌘S')], persist,
       { id: 'save-config', class: review ? 'btn' : 'btn pri', disabled: saving || review || !isDirty(),
         'aria-expanded': String(review), 'aria-controls': 'tool-save-check' }));
@@ -3050,11 +3276,15 @@ async function persist(approval) {
     if (!await classTools.maySave(approval)) return;
     const config = structuredClone(draft);
     for (const group of config.groups ?? []) if (group.mode === 'manual') delete group.mode;
+    const change = adaptive.primaryEdit(selected);
     acceptConfig(await api('config', { method: 'PUT', data: { config, revision } }));
-    toast('✓ Saved. The next run uses it.');
-    announce('Saved. The next run uses it.');
     doctorReport = undefined;
-    void checkAccounts();
+    const checked = checkAccounts();
+    if (change) void adaptive.savedNotice(change, checked);
+    else {
+      toast('✓ Saved. The next run uses it.');
+      announce('Saved. The next run uses it.');
+    }
     void gatewayApps.load({ refresh: true });
     if (setupAccount) focusId = `account-check-${setupAccount.id}`;
   } catch (error) {
@@ -3197,11 +3427,12 @@ function selectClass(cls) {
   statuses = [];
   render(`class-select-${draft.classes.indexOf(cls)}`);
   if (matchMedia('(max-width:640px)').matches) byId('back-classes')?.focus();
+  else byId('adaptive-heading')?.focus();
   void checkRoutes();
 }
 
 function routeStrip(cls, index) {
-  return el('span', { class: 'strip', id: `class-strip-${index}` }, cls.routes.map((route, position) => {
+  return el('span', { class: 'strip', id: `class-strip-${index}`, 'aria-hidden': 'true' }, cls.routes.map((route, position) => {
     const group = groupByName(route.group);
     if (!group) return tile(accountById(route.account)?.provider, true);
     const auto = group.mode === 'auto';
@@ -3217,12 +3448,19 @@ function classButtons() {
     const original = saved.classes.find(item => item.name === classOrigins.get(cls));
     const toolsChange = classTools.classChanges(cls);
     const changed = JSON.stringify(original) !== JSON.stringify(cls);
-    return button([el('span', { class: 'n' }, trunc(cls.name || 'Untitled'),
+    const primary = cls.routes[0];
+    const group = groupByName(primary?.group);
+    const provider = primary && providers[routeAccount(primary)?.provider];
+    return button([el('span', { class: 'n' }, trunc(cls.name || 'Untitled'), adaptive.sourceBadge(cls, index),
       (changed || toolsChange) && el('span', { class: 'dirty', title: toolsChange ? 'Tools change when you save' : 'Not saved yet',
         'aria-label': toolsChange ? 'Tools change when you save' : 'Unsaved changes' }),
       cls.requires?.includes('browser') && chip('browser', 'tag')),
     el('span', { class: 'sub' }, routeStrip(cls, index),
-      cls.routes[0]?.model && trunc(`${modelLabel(cls.routes[0])} · ${cls.routes[0].effort ?? 'Default'}`))], () => selectClass(cls), {
+      provider && el('span', { class: 'sr-only' }, provider,
+        group && ` · Group · ${group.mode === 'auto' ? 'Auto' : 'Manual'} · ${group.accounts.length} accounts`),
+      primary?.model && trunc(`${modelLabel(primary)} · ${adaptive.name(primary.effort ?? 'default')}`),
+      primary?.model && !changed && el('span', { class: 'sr-only' }, ' saved')),
+    adaptive.row(cls, index)], () => selectClass(cls), {
       id: `class-select-${index}`, class: 'cl', 'aria-current': String(cls === selected && !selectedGroup && !selectedSet),
     });
   });
@@ -3234,7 +3472,7 @@ function classesPage() {
       ['Blank class', () => newClass()],
       ['From template…', launchSetup],
     ], 'new-class')),
-  el('div', { id: 'class-list', class: 'clist' }, classButtons()), groupsSidebar(), classTools.setSidebar());
+  adaptive.tally(), el('div', { id: 'class-list', class: 'clist' }, classButtons()), groupsSidebar(), classTools.setSidebar());
   return el('div', { class: `classes${mobileList ? ' list-view' : ''}` }, list,
     selectedSet ? classTools.setEditor(selectedSet) : selectedGroup ? groupEditor(selectedGroup) : selected && classEditor(selected));
 }
@@ -3815,7 +4053,7 @@ function classEditor(cls) {
     changed(prefix + '-account');
     byId(prefix + '-editor').classList.add('opening');
   }, { id: 'add-route', class: cls.routes.length ? 'addrt' : 'btn pri' });
-  return el('article', { class: 'card editor' },
+  return el('article', { class: 'card editor', onkeydown: event => adaptive.editorEscape(event, cls) },
     button('‹ Classes', () => {
       mobileList = true;
       render(`class-select-${index}`);
@@ -4016,7 +4254,7 @@ function routeCard(cls, route, index, classPath) {
     remove();
   };
   const message = key => errors.has(path + '.' + key);
-  const groupLabel = group?.mode === 'auto' ? 'Group · Auto' : 'Group';
+  const groupLabel = group && `Group${group.mode === 'auto' ? ' · Auto' : ''} · ${group.accounts.length} accounts`;
   const sentence = group ? el('span', { class: 'say break' }, el('b', {}, group.name), ' ', chip(groupLabel, 'tag nodot'),
     el('span', { class: 'route-model' }, el('span', { class: 'muted lead' }, ' · '),
       route.model ? [modelLabel(route), el('span', { class: 'muted' }, ' · ', route.effort ?? 'Default')]
@@ -4114,7 +4352,7 @@ function queueCatalogs() {
 }
 
 let modelQueue = Promise.resolve();
-async function loadCatalog(id) {
+async function loadCatalog(id, explicit = false) {
   const entry = { loading: true };
   catalog.set(id, entry);
   const pending = modelQueue.then(async () => {
@@ -4123,10 +4361,12 @@ async function loadCatalog(id) {
       entry.models = (await api(`models?account=${encodeURIComponent(id)}`)).filter(model => !model.id.startsWith('opencode/'));
     } catch (error) { entry.error = error.message; }
     entry.loading = false;
-    if (catalog.get(id) !== entry || pane !== 'classes' || !selected || selectedGroup || setup) return;
-    render();
+    if (catalog.get(id) !== entry) return;
+    if (saved.accounts.find(account => account.id === id)?.provider === 'codex') await adaptive.catalogChanged(id);
+    if (!explicit && pane === 'classes' && selected && !selectedGroup && !setup) render();
   });
   modelQueue = pending.catch(() => {});
+  return pending;
 }
 
 function stepTitle(number, label, id) {
@@ -5358,7 +5598,11 @@ function setupPage() {
   return el('div', { class: 'welcome' },
     el('div', { class: 'stack' }, el('div', { class: 'between' },
       el('h1', { id: 'template-heading', tabindex: -1 }, firstRun ? 'Create your first class' : 'Add a class from a template'),
+      firstRun && menuButton('+ New ▾', 'New class', [
+        ['Blank class', () => newClass()], ['From template…', () => byId('template-heading').focus()],
+      ], 'new-class'),
       !firstRun && button('Cancel', () => { setup = undefined; render('new-class'); }, { class: 'btn ghost' })),
+    firstRun && el('p', { class: 'muted' }, 'No saved classes yet. Save a class to see Adaptive Thinking.'),
     el('p', { class: 'muted' }, 'Platforms pick a class name as their model. Switchboard tries its routes in order.')),
     el('div', { class: 'between' },
       el('div', { class: 'row wrap' },
@@ -12322,10 +12566,837 @@ const adaptive = (() => {
   const beta = () => chip('Beta', 'tag nodot');
   // Disclosures that stay open when the results redraw with new data.
   const opened = new Set();
-  const kept = (id, attrs, ...children) => el('details', { ...attrs, id, open: opened.has(id),
-    ontoggle: event => { if (event.target.open) opened.add(id); else opened.delete(id); } }, ...children);
+  // A history response can redraw the section before its queued toggle event fires.
+  function kept(id, attrs, summary, ...children) {
+    summary.id = id + '-summary';
+    return el('details', { ...attrs, id, open: byId(id)?.open ?? opened.has(id),
+      ontoggle: event => { if (event.target.open) opened.add(id); else opened.delete(id); } }, summary, ...children);
+  }
 
   function savedClasses() { return saved?.classes ?? []; }
+
+  let list, listRequest, listRevision, listError;
+  const hints = {
+    Off: 'Saved levels run. No suggestions or trials.',
+    Recommend: 'Saved levels run. Suggests a level for each class from past runs.',
+    Experiment: 'Starts a trial on every class that can run one. You decide what to apply.',
+    Automatic: 'Starts trials and switches each class to its winner. No Apply needed.',
+  };
+  const nClasses = (n) => n + ' ' + (n === 1 ? 'class' : 'classes'),
+    nTrials = (n) => n + ' ' + (n === 1 ? 'trial' : 'trials');
+
+  const detailsText =
+    'Sets Adaptive Thinking for every class at once, including classes you add later. Classes you set yourself are marked Custom.';
+  const customText = 'You set this class yourself. A change to All classes asks before it changes this one.';
+  function primaryText(p, t) {
+    if (t === 'Stop') return 'Stop & revert all';
+    if (p.allKept || (p.trial && !p.start.length)) return 'Set All classes to ' + t;
+    if (p.trial) {
+      if (t === 'Experiment' && !p.running.length) return t + ' · Start ' + nTrials(p.start.length);
+      const action = t === 'Automatic' ? 'Turn on Automatic' : 'Set All classes to ' + t;
+      return action + ' · ' + nTrials(p.start.length + p.running.length);
+    }
+    return (t === 'Off' ? 'Turn off' : 'Use Recommend') + ' · ' + nClasses(p.total);
+  }
+  const isTrialMode = (t) => t === 'Experiment' || t === 'Automatic';
+  const canApply = (r) => !!r.winner;
+  function partition(rows, t, keep) {
+    const trial = isTrialMode(t);
+    const custom = rows.filter((r) => r.custom);
+    const kept = keep && t !== 'Stop' ? custom : [];
+    const targets = rows.filter((r) => !kept.includes(r));
+    const carry = trial ? targets.filter((r) => r.carry) : [];
+    const start = trial ? targets.filter((r) => r.eligibility.ok && !carry.includes(r)) : [];
+    const rec = trial ? targets.filter((r) => !start.includes(r) && !carry.includes(r)) : [];
+    const keptRecs = kept.filter((r) => mode(r) === 'Recommend');
+    const allRecs = [...rec, ...keptRecs];
+    const ends = targets.filter((r) => open(r) && !carry.includes(r));
+    const back = targets.filter((r) => applied(r) && !(t === 'Automatic' && carry.includes(r)));
+    const switches = t === 'Automatic' ? carry.filter((r) => canApply(r) && !applied(r)) : [];
+    const changes = targets.filter((r) => ends.includes(r) || back.includes(r) || switches.includes(r));
+    const total = targets.length + kept.filter((r) => mode(r) === t).length;
+    const allKept = !targets.length;
+    const existing = trial ? [...carry, ...kept].filter(open) : [];
+    const running = existing.filter((r) => !r.pause);
+    const paused = existing.filter((r) => r.pause);
+    const waiting = trial && !allKept && !start.length && !carry.length && !existing.length;
+    return {
+      trial,
+      custom,
+      targets,
+      kept,
+      start,
+      rec,
+      carry,
+      running,
+      paused,
+      keptRecs,
+      allRecs,
+      ends,
+      back,
+      switches,
+      changes,
+      total,
+      allKept,
+      waiting,
+    };
+  }
+  function keptText(kept, announce = false) {
+    if (!kept.length) return '';
+    const r = kept[0];
+    if (kept.length === 1) return r.name + (announce ? ' keeps ' + mode(r) + '.' : ' is Custom and keeps its setting.');
+    return kept.length + ' Custom classes keep their settings.';
+  }
+  function effects(p, after) {
+    const lines = [],
+      n = p.ends.length,
+      b = p.back.length;
+    if (n) lines.push(nTrials(n) + (after ? ' ended.' : n === 1 ? ' ends.' : ' end.'));
+    if (b === 1)
+      lines.push(p.back[0].name + (after ? ' runs ' + p.back[0].saved + ' next.' : ' goes back to ' + p.back[0].saved + '.'));
+    else if (b) lines.push(nClasses(b) + ' go back to their saved levels.');
+    if (p.switches.length === 1) lines.push(p.switches[0].name + ' runs ' + p.switches[0].candidate + ' next.');
+    else if (p.switches.length)
+      lines.push(nClasses(p.switches.length) + (after ? ' switched' : ' switch') + ' to their winners.');
+    return lines;
+  }
+  function summaryLines(p, t, rows, after = false) {
+    const n = p.start.length,
+      m = p.allRecs.length,
+      k = p.keptRecs.length;
+    const keptOutside = p.kept.filter((r) => !p.keptRecs.includes(r));
+    const out = [],
+      name = 'All classes set to ' + t + '.';
+    if (p.allKept)
+      return after
+        ? [name, 'No classes changed. New classes follow it.']
+        : [
+            'No classes change.',
+            keptText(p.kept),
+            t === 'Off' ? 'Classes you add later start Off.' : 'Classes you add later follow ' + t + '.',
+          ];
+    if (!p.trial) {
+      const single = rows.length === 1;
+      const all = after && p.total === rows.length && !single ? 'All ' : '';
+      const action =
+        t === 'Off' ? (p.total === 1 ? ' is' : ' are') + ' Off.' : (p.total === 1 ? ' uses' : ' use') + ' Recommend.';
+      out.push((single ? rows[0].name : all + nClasses(p.total)) + action, ...effects(p, after), keptText(p.kept, after));
+    } else {
+      const finished = p.carry.filter((r) => r.closed && !p.changes.includes(r));
+      const followsClasses = n && !p.running.length && !p.paused.length && !finished.length;
+      const recCount = !after && followsClasses && m > 1 ? String(m) : nClasses(m);
+      const verb = m === 1 ? ' uses' : ' use';
+      if (p.waiting) {
+        out.push(after ? name : 'No class can run a trial yet.');
+        if (k) out.push(recCount + verb + ' Recommend, including ' + k + ' Custom.');
+        else
+          out.push(
+            recCount +
+              (m === 1 ? ' uses Recommend until it can' : ' use Recommend until they can') +
+              (after ? ' run a trial.' : '.'),
+          );
+        if (!after && !p.kept.length) out.push('Each row below says why.');
+        out.push(keptText(keptOutside, after));
+      } else {
+        if (after && t === 'Automatic') out.push('Automatic is on.');
+        if (after && t === 'Experiment' && !n) out.push(name);
+        const running = p.running.length;
+        const paused = p.paused.length;
+        if (n)
+          out.push(
+            after
+              ? nTrials(n) + ' started' + (running ? ', ' + running + ' already running.' : '.')
+              : nClasses(n) + (n === 1 ? ' starts' : ' start') + ' a trial.',
+          );
+        if (running && (!n || !after)) out.push(nTrials(running) + (running === 1 ? ' is' : ' are') + ' already running.');
+        if (paused) out.push(nTrials(paused) + (paused === 1 ? ' stays' : ' stay') + ' paused.');
+        if (finished.length === 1) {
+          const r = finished[0];
+          if (applied(r)) out.push(r.name + ' keeps running ' + r.candidate + ', its trial winner.');
+          else if (r.corrected) out.push(r.name + '’s trial ended with no winner. ' + r.saved + ' still runs.');
+          else out.push(r.name + ' runs ' + r.saved + ' next.');
+        }
+        if (finished.length > 1) out.push(finished.length + ' finished trials keep their results.');
+        if (m) out.push(recCount + verb + ' Recommend' + (k ? ', including ' + k + ' Custom' : '') + '.');
+        out.push(keptText(keptOutside, after));
+      }
+      out.push(...effects(p, after));
+    }
+    return out.filter(Boolean);
+  }
+
+  let workspace,
+    retrying = false;
+  const pendingRows = () => list.filter((r) => r.source.kind === 'pending');
+  const follows = (view) => view.source?.kind === 'follows';
+  const waiting = (view) => follows(view) && view.mode === 'recommend' && ['experiment', 'automatic'].includes(view.workspace);
+  const automaticTrial = (view) => follows(view) && view.workspace === 'automatic' && view.mode === 'experiment';
+  const mode = (r) =>
+    r.applied && r.mode === 'experiment' ? 'Manual choice' : modeName(r.mode) + (r.paused ? ' · Paused' : '');
+  const open = (r) => r.mode === 'experiment' && !r.closed;
+  const applied = (r) => !!r.applied;
+  const reviewRows = () =>
+    list.map((r) => ({
+      ...r,
+      name: r.class,
+      saved: name(r.saved),
+      candidate: name(r.candidate),
+      custom: r.source.kind === 'custom',
+      pause: r.paused,
+      corrected: r.closed && !r.winner && !r.applied && !r.undone,
+      reason: rowReason(r),
+    }));
+
+  function topBar() {
+    const trialHelp = 'Experiment and Automatic wait until Codex confirms which level each job ran.';
+    const modeHints = workspace.trials ? hints : { ...hints, Experiment: trialHelp, Automatic: trialHelp };
+    const custom = list.filter((r) => r.source.kind === 'custom').length;
+    const pending = pendingRows().length;
+    const current = modeName(workspace.mode);
+    const summary = ['All classes', current, pending && pending + ' still on', custom && custom + ' Custom']
+      .filter(Boolean)
+      .join(' · ');
+    const disabled = readOnly();
+    const control = (target, unavailable, attrs) =>
+      button(
+        target === 'Stop' ? 'Stop & revert all' : target,
+        () => {
+          if (!unavailable && !disabled && !readOnly()) openSheet(target);
+        },
+        {
+          id: target === 'Stop' ? 'stopAll' : 'all' + target,
+          'aria-haspopup': 'dialog',
+          'aria-disabled': String(!!unavailable || disabled),
+          ...attrs,
+        },
+      );
+    return el(
+      'section',
+      { class: 'ws num', 'aria-label': 'Adaptive Thinking' },
+      el(
+        'div',
+        { class: 'between' },
+        el('h3', { id: 'scopeLabel' }, 'All classes'),
+        control('Stop', current === 'Off' && !custom && !list.some((r) => r.mode !== 'off'), { class: 'adp-link danger' }),
+      ),
+      el(
+        'div',
+        { class: 'ws-bar', role: 'group', 'aria-labelledby': 'scopeLabel', 'aria-describedby': 'scopeInfo' },
+        Object.entries(modeHints).map(([target, hint]) =>
+          control(target, (target === current && !custom && !pending) || (isTrialMode(target) && !workspace.trials), {
+            class: 'scopeChoice',
+            'aria-pressed': String(target === current),
+            'aria-describedby': 'help' + target,
+            title: hint,
+          }),
+        ),
+      ),
+      el('span', { class: 'sr-only', id: 'scopeInfo' }, summary + '. ' + detailsText),
+      Object.entries(modeHints).map(([target, hint]) =>
+        el('span', { class: 'sr-only', id: 'help' + target }, hint),
+      ),
+      !workspace.trials && el('div', { class: 'adp-fine' }, trialHelp),
+      pending
+        ? el(
+            'div',
+            { class: 'between recovery' },
+            el('span', { id: 'stopStatus', class: 'status' }, summary),
+            link('Try again', retryStops, {
+              id: 'tryStop',
+              'aria-describedby': 'stopStatus',
+              'aria-disabled': String(disabled || retrying),
+            }),
+          )
+        : current !== 'Off' || custom
+          ? el('div', { class: 'status' }, summary)
+          : el('div', { class: 'adp-fine' }, detailsText),
+    );
+  }
+
+  function modeCounts() {
+    const labels = [...new Set(list.map(mode))];
+    const order = ['Experiment', 'Experiment · Paused', 'Manual choice', 'Automatic', 'Recommend', 'Off'];
+    return el(
+      'div',
+      { class: 'modeList', 'aria-label': 'Current modes' },
+      labels
+        .sort((a, b) => order.indexOf(a) - order.indexOf(b))
+        .map((label) => el('span', {}, el('strong', {}, list.filter((r) => mode(r) === label).length), ' ' + label)),
+    );
+  }
+
+  function openSheet(target) {
+    const stop = target === 'Stop';
+    const origin = stop ? 'stopAll' : 'all' + target;
+    const dialog = el('dialog', { class: 'sheet', 'aria-labelledby': 'sheetTitle' });
+    const title = el('h2', { id: 'sheetTitle', tabindex: -1, autofocus: true });
+    const summary = el('div', { class: 'overview', id: 'summaryAll' });
+    const error = el('p', { id: 'sheetError', class: 'error', role: 'alert' });
+    const body = el('div', { class: 'sheetBody', tabindex: 0, role: 'region', 'aria-label': 'Review classes' });
+    const live = el('div', { class: 'sr-only', role: 'status', 'aria-atomic': 'true' });
+    const bounds = el(
+      'div',
+      { id: 'boundsAll', hidden: !isTrialMode(target) },
+      'Random order · Up to 100 pairs or 30 days per class · Each job runs once',
+    );
+    let keep = true,
+      rows = reviewRows(),
+      snapshot = workspace.revision,
+      busy = false;
+    const choices = new Map();
+    const close = () => {
+      dialog.close();
+      dialog.remove();
+      byId(origin)?.focus();
+    };
+    const cancel = button(
+      stop ? 'Keep running' : 'Cancel',
+      () => {
+        if (!busy) close();
+      },
+      { id: 'cancelAll' },
+    );
+    const commit = button('', submit, { id: 'commitAll', class: stop ? 'btn danger' : 'btn pri' });
+    dialog.append(
+      el('header', {}, el('small', {}, 'Adaptive Thinking · All classes'), title, summary, error),
+      body,
+      el('footer', {}, bounds, cancel, commit),
+      live,
+    );
+    dialog.oncancel = (event) => {
+      event.preventDefault();
+      if (!busy) close();
+    };
+    dialog.onkeydown = (event) => {
+      if (event.key !== 'Tab') return;
+      const stops = [...dialog.querySelectorAll('.sheetBody,input:checked,button:not(:disabled),summary')].filter(
+        (n) => n.getClientRects().length,
+      );
+      if (event.shiftKey && (event.target === stops[0] || event.target === title)) {
+        event.preventDefault();
+        stops.at(-1)?.focus();
+      }
+      if (!event.shiftKey && event.target === stops.at(-1)) {
+        event.preventDefault();
+        stops[0].focus();
+      }
+    };
+    const paragraph = (text, cls = '') => el('p', { class: cls }, text);
+    const mark = (r) => r.provider === 'group'
+      ? el('span', { class: 'strip' }, tile('claude', true, true), tile('claude', true, true))
+      : tile(r.provider, true, true);
+    const items = (arr, describe, label) =>
+      el(
+        'ul',
+        { 'aria-label': label },
+        arr.map((r) =>
+          el('li', {}, mark(r), el('span', { class: 'who' }, r.name), el('span', { class: 'cause' }, describe(r))),
+        ),
+      );
+    const option = (group, value, label, checked, change, id) =>
+      el('label', {}, el('input', { type: 'radio', name: group, value, checked, onchange: change, id }), label);
+    function pair(r) {
+      const picked = choices.get(r.name) ?? r.neighbours[0];
+      return el(
+        'li',
+        { class: 'trialPair' },
+        el('span', { class: 'who' }, mark(r), r.name, el('small', {}, r.model)),
+        el('span', { class: 'pin adp-pin' }, r.saved + ' · saved'),
+        el('span', { class: 'muted vs' }, 'vs'),
+        el(
+          'div',
+          {
+            class: 'opts',
+            role: 'radiogroup',
+            'aria-label': r.name + ', ' + r.model + ', ' + r.saved + ' saved. Compare with',
+          },
+          r.neighbours.map((level) =>
+            option('pair' + rows.indexOf(r), level, name(level), level === picked, () => choices.set(r.name, level)),
+          ),
+        ),
+      );
+    }
+    function renderPlan() {
+      const p = partition(rows, target, keep);
+      const auto = target === 'Automatic';
+      title.textContent = stop
+        ? rows.length === 1
+          ? 'Stop ' + rows[0].name + '?'
+          : 'Stop all ' + nClasses(rows.length) + '?'
+        : p.custom.length === rows.length || target === 'Off'
+          ? 'Set All classes to ' + target + '?'
+          : target + ' on all classes';
+      dialog.classList.toggle('narrow', !p.trial || p.allKept);
+      summary.replaceChildren(
+        ...(stop ? [] : summaryLines(p, target, rows)).map((line, i) => el('span', {}, i ? line : el('b', {}, line), ' ')),
+      );
+      commit.textContent = primaryText(p, target);
+      const description = stop ? 'stopBody' : p.trial ? 'summaryAll introAll' : 'summaryAll';
+      dialog.setAttribute('aria-describedby', description);
+      commit.setAttribute('aria-describedby', description + (p.trial ? ' boundsAll' : ''));
+      body.replaceChildren();
+      if (p.trial)
+        body.append(
+          el(
+            'div',
+            { id: 'introAll' },
+            auto
+              ? el(
+                  'div',
+                  { class: 'intro' },
+                  paragraph('When a trial picks a winner, that class switches to it. You don’t need to click Apply.'),
+                  paragraph(
+                    'A class without a winner keeps its saved level. If quality drops, that class goes back to its saved level on its own.',
+                  ),
+                )
+              : paragraph('You decide what to apply. Saved routes don’t change.'),
+            paragraph(
+              p.allKept
+                ? 'New classes start a trial when they can, without another confirmation.'
+                : 'New and waiting classes start a trial as soon as they can, without another confirmation.',
+              'newDefault',
+            ),
+          ),
+        );
+      if (p.custom.length && !stop) {
+        const toggle = (value) => () => {
+          keep = value;
+          renderPlan();
+          byId(keep ? 'keep' : 'replace').focus({ preventScroll: true });
+          live.textContent = summary.textContent + commit.textContent;
+        };
+        body.append(
+          el(
+            'section',
+            { class: 'exception' },
+            el(
+              'div',
+              { class: 'between' },
+              el('h3', { id: 'customTitle' }, 'Custom · ' + p.custom.length),
+              el('span', { class: 'muted' }, 'You set these yourself.'),
+            ),
+            el(
+              'div',
+              { class: 'overrideList' },
+              p.custom.map((r) => el('span', {}, el('b', {}, r.name), ' · ' + mode(r))),
+            ),
+            el(
+              'div',
+              { class: 'choices', role: 'radiogroup', 'aria-labelledby': 'customTitle' },
+              option('keep', 'yes', 'Keep their settings', keep, toggle(true), 'keep'),
+              option('keep', 'no', 'Set them to ' + target + ' too', !keep, toggle(false), 'replace'),
+            ),
+          ),
+        );
+      }
+      if (stop)
+        body.append(
+          el(
+            'div',
+            { class: 'adp-stack', id: 'stopBody' },
+            paragraph('Every class goes back to its saved level and Adaptive Thinking turns off, including Custom classes.'),
+            paragraph(
+              (p.changes.length ? '' : 'Trial results and feedback stay in Analytics. ') +
+                'Jobs already running finish as they are.',
+            ),
+          ),
+        );
+      else if (!p.trial && !p.allKept)
+        body.append(
+          el(
+            'div',
+            { class: 'adp-stack' },
+            paragraph(
+              (p.kept.length
+                ? 'Classes that follow this setting run their saved levels.'
+                : 'Saved levels run on every class.') +
+                (target === 'Recommend' ? ' Switchboard suggests a level for each one from past runs.' : ''),
+            ),
+            !p.changes.length &&
+              el(
+                'div',
+                { class: 'plainList muted' },
+                p.targets.map((r) => el('span', {}, r.name)),
+              ),
+          ),
+        );
+      if (p.changes.length)
+        body.append(
+          el(
+            'section',
+            { class: 'bucket impact' },
+            el('h3', {}, 'Changes · ' + p.changes.length),
+            items(
+              p.changes,
+              (r) =>
+                p.ends.includes(r)
+                  ? 'Trial ends · ' + r.saved + ' vs ' + r.candidate
+                  : p.switches.includes(r)
+                    ? r.saved + ' → ' + r.candidate
+                    : r.candidate + ' → ' + r.saved,
+              'Changes',
+            ),
+            paragraph('Trial results and feedback stay in Analytics.', 'hint'),
+          ),
+        );
+      if (!p.trial || p.allKept) return;
+      const existing = p.carry.filter((r) => !p.changes.includes(r));
+      if (existing.length)
+        body.append(
+          el(
+            'section',
+            { class: 'bucket' },
+            el('h3', {}, 'Existing trials · ' + existing.length),
+            items(existing, (r) => (open(r) && !r.pause ? r.saved + ' vs ' + r.candidate : r.reason)),
+          ),
+        );
+      const n = p.start.length,
+        m = p.allRecs.length;
+      body.append(
+        el(
+          'section',
+          { class: n && m ? 'columns' : 'columns single' },
+          n > 0 &&
+            el(
+              'div',
+              { class: 'bucket' },
+              el('h3', { class: 'positive' }, 'Trials · ' + n),
+              el('ul', { 'aria-label': 'Trials' }, p.start.map(pair)),
+              paragraph(
+                'Each class compares its saved level with one level next to it. Change any pair before you start.',
+                'hint',
+              ),
+            ),
+          m > 0 &&
+            el(
+              'div',
+              { class: 'bucket' },
+              el(
+                'h3',
+                {},
+                'Recommend · ' + m,
+                p.keptRecs.length > 0 && el('span', { class: 'muted' }, 'Includes ' + p.keptRecs.length + ' Custom'),
+              ),
+              items(p.allRecs, (r) => (r.custom && keep ? 'Custom · Keeps Recommend' : explanation(r)[0]), 'Recommend'),
+              p.rec.length > 0 &&
+                paragraph(
+                  p.rec.length === 1
+                    ? 'This class starts a trial when it can, with the same limits.'
+                    : p.keptRecs.length
+                      ? 'Classes waiting for a trial start one when they can, with the same limits.'
+                      : 'These can’t run a trial yet. Each starts one when it can, with the same limits.',
+                  'hint',
+                ),
+            ),
+        ),
+      );
+      if (auto)
+        body.append(
+          el(
+            'section',
+            { class: 'scope' },
+            paragraph('Every switch shows in Analytics, with Undo.'),
+            paragraph('Only thinking changes. Models, route order and group accounts stay as saved.'),
+          ),
+        );
+      body.append(rulesBlock('all-rules'));
+    }
+    async function submit() {
+      if (busy) return;
+      busy = true;
+      commit.disabled = cancel.disabled = true;
+      body.inert = true;
+      const p = partition(rows, target, keep);
+      const pairs = Object.fromEntries(p.start.map((r) => [r.name, choices.get(r.name) ?? r.neighbours[0]]));
+      const data = {
+        revision: snapshot,
+        confirm: true,
+        ...(stop ? { action: 'stop' } : { mode: target.toLowerCase(), keep, pairs }),
+      };
+      try {
+        await api('adaptive/all', { method: 'PUT', data });
+      } catch (err) {
+        if (err.status === 409) {
+          await readAvailability();
+          if (list) {
+            rows = reviewRows();
+            snapshot = workspace.revision;
+            choices.clear();
+            renderPlan();
+          }
+        }
+        error.textContent =
+          err.status === 409 && target === 'Experiment' && p.start.length
+            ? 'Some classes changed after you opened this. No trials started. Check the list and try again.'
+            : err.message;
+        busy = false;
+        commit.disabled = cancel.disabled = false;
+        body.inert = false;
+        body.scrollTop = 0;
+        title.focus();
+        return;
+      }
+      close();
+      await refreshWorkspace();
+      if (!list) return;
+      if (stop) reportStopped();
+      else if (modeName(workspace.mode) === target) {
+        byId('all' + target)?.focus();
+        announce(summaryLines(p, target, rows, true).join(' '));
+      }
+    }
+    document.body.append(dialog);
+    renderPlan();
+    dialog.showModal();
+    if (stop) cancel.focus();
+  }
+
+  async function refreshWorkspace() {
+    invalidate();
+    for (const cls of savedClasses()) primaryChanged(cls.name);
+    listRevision = revision;
+    await readAvailability();
+    refresh();
+  }
+
+  function reportStopped() {
+    const pending = pendingRows().length;
+    if (pending) {
+      byId('tryStop')?.focus();
+      announce('Adaptive Thinking is still on for ' + nClasses(pending) + '.');
+      return;
+    }
+    const rows = reviewRows(),
+      kept = rows.filter((r) => r.mode !== 'off'),
+      off = rows.length - kept.length;
+    byId('allOff')?.focus();
+    announce(
+      kept.length
+        ? [off ? nClasses(off) + (off === 1 ? ' is' : ' are') + ' Off.' : '', keptText(kept, true)].filter(Boolean).join(' ')
+        : rows.length === 1
+          ? 'Adaptive Thinking is off for ' + rows[0].name + '. ' + rows[0].saved + ' runs next.'
+          : 'Adaptive Thinking is off for all ' + nClasses(rows.length) + '. Saved levels run next.',
+    );
+  }
+
+  async function retryStops() {
+    if (retrying || readOnly()) return;
+    const ids = pendingRows().map((r) => r.source.id);
+    const started = workspace.revision;
+    retrying = true;
+    let stale = true;
+    for (const id of ids) {
+      try {
+        await api('adaptive/all', { method: 'PUT', data: { action: 'retry', id } });
+        stale = false;
+      } catch (error) {
+        if (error.status !== 409) stale = false;
+      }
+    }
+    retrying = false;
+    if (workspace.revision !== started || stale) {
+      await readAvailability();
+      refreshPausedPanels();
+      return;
+    }
+    await refreshWorkspace();
+    if (list && workspace.mode === 'off') reportStopped();
+  }
+
+  function primaryEdit(cls) {
+    if (!cls || !workspace?.configured) return;
+    const old = savedClasses().find(item => item.name === cls.name);
+    if (old && JSON.stringify(old.routes[0]) === JSON.stringify(cls.routes[0])) return;
+    const prior = list?.find(item => item.class === cls.name);
+    return { cls: cls.name, edit: !!old, wasOpen: prior && open(prior) };
+  }
+
+  async function savedNotice({ cls, edit, wasOpen }, checked) {
+    const savedRevision = revision;
+    const token = startEdit(cls);
+    // Use the fresh capacity check already started by Save. Never let its late
+    // response replace a newer edit, confirmation or check announcement.
+    await checked;
+    if (revision !== savedRevision || !latestEdit(cls, token)) return;
+    await readAvailability();
+    if (revision !== savedRevision || !latestEdit(cls, token)) return;
+    const r = list?.find(item => item.class === cls);
+    const intro = cls + (edit ? wasOpen ? ' changed, so its trial ended. ' : ' changed. ' : ' saved. ');
+    const message = !r || !follows(r) && r.source.kind !== 'custom' ? 'Saved. The next run uses it.'
+      : r.source.kind === 'custom' ? intro + 'It stays Custom: ' + mode(r) + '.'
+      : open(r) ? intro + (edit ? 'Its new trial starts with the next eligible job.' :
+        'It follows All classes, so its trial starts with the next eligible job.')
+      : waiting(r) ? (edit ? intro + 'It' : cls + ' saved and') + ' uses Recommend for now: ' + rowReason(r).replace(/\.$/, '') + '.'
+      : intro + 'It follows All classes: ' + modeName(r.workspace) + '.';
+    toast(el('span', { class: 'adp-save-note', 'aria-hidden': 'true' }, message));
+    announce(message);
+  }
+
+  function explanation(view) {
+    const { reason, modelOnly, remaining, resetAt } = view.eligibility;
+    const model = view.model;
+    const level = name(view.saved);
+    const meter = modelOnly ? model : 'Codex';
+    const subject = meter + ' has ' + Math.round(remaining) + '% left';
+    if (waiting(view)) {
+      const starts = 'Its trial starts once Codex reports more than 20%.';
+      if (reason === 'unchecked') return ['Levels not checked', `Switchboard hasn’t read ${model}’s levels yet. Its trial starts after you check models.`];
+      if (reason === 'low_capacity') return [subject, subject + '. Its trial starts above 20%.'];
+      if (reason === 'cap') return [meter + ' at its limit', meter + ' hit its usage limit. ' +
+        (resetAt ? 'Its trial starts after the reset ' + nowLabel(resetAt, true) + '.' : starts)];
+      if (reason === 'unknown_capacity') return [meter + ' usage unknown', meter + ' hasn’t reported how much is left. ' + starts];
+    }
+    return ({
+      no_route: ['Save the route first', 'Save the route first.'],
+      claude: ['No experiments on Claude Code yet', 'Switchboard can’t yet confirm which level Claude Code ran, so a trial can’t count its jobs.'],
+      group: ['No experiments on groups yet', 'A group can run each job on a different account. Trials can’t yet tell an account difference from a level difference.'],
+      agy: ['No experiments on Antigravity yet', 'Switchboard can’t yet confirm which model and level Antigravity ran, so a trial can’t count its jobs.'],
+      'opencode-go': ['No experiments on OpenCode Go yet', 'Switchboard can’t yet confirm which level OpenCode Go ran, so a trial can’t count its jobs.'],
+      unchecked: ['Levels not checked', `Switchboard hasn’t read ${model}’s levels yet.`],
+      failed: ['Couldn’t check models', 'Couldn’t check models. Try again.'],
+      default: ['No saved level', `This route uses ${model}’s default level. Save a level on the route to compare it.`],
+      ultra: ['Ultra can’t be compared', 'Ultra also delegates tasks on its own, so it changes more than thinking. Trials compare thinking only.'],
+      persistent: ['Persistent can’t be compared', 'Persistent keeps working on long tasks, so it changes more than thinking. Trials compare thinking only.'],
+      unranked: ['Level order unknown', `Switchboard doesn’t know where ${level} sits among ${model}’s levels, so it can’t pick one to compare.`],
+      singleton: [`No level next to ${level}`, `${model} offers only ${level}, so there’s no level to compare it with.`],
+      unsupported: [`${model} doesn’t list ${level}`, `Codex’s model list doesn’t include ${level} for ${model}. Check models again, or save a level it lists.`],
+      unconfirmed: ['Codex can’t confirm levels', 'Codex isn’t confirming which model and level ran, so a trial can’t count its jobs.'],
+      cap: [meter + ' at its limit', meter + ' hit its usage limit. You can start ' +
+        (resetAt ? 'after it resets ' + nowLabel(resetAt, true) + '.' : 'once it reports more than 20%.')],
+      unknown_capacity: [meter + ' usage unknown', meter + ' hasn’t reported how much is left. You can start once it reports more than 20%.'],
+      low_capacity: [subject, subject + '. You can start above 20%.'],
+    })[reason] ?? ['Experiment available', 'Overrides and fallbacks keep their settings.'];
+  }
+
+  function sourceBadge(cls, index) {
+    const item = list?.find(entry => entry.class === classOrigins.get(cls));
+    const kind = item?.source.kind;
+    return el('span', { id: 'source-' + index, hidden: !kind || kind === 'follows', class: kind },
+      kind === 'pending' ? 'Still on' : kind === 'custom' ? ['Custom', el('span', { class: 'sr-only' }, ', set on this class')] : '');
+  }
+
+  function row(cls, index) {
+    const original = classOrigins.get(cls);
+    const item = list?.find(entry => entry.class === original);
+    const label = el('span', { id: 'availability-' + index, class: 'adp-availability' });
+    if (!original) { label.textContent = 'Save the route first'; return label; }
+    if (!item) return label;
+    label.append(chip(mode(item), item.paused ? 'warn' : item.mode === 'off' ? '' : 'acc'));
+    label.append(el('span', { class: item.modes.experiment ? 'positive' : '' }, rowReason(item)));
+    return label;
+  }
+
+  function rowReason(item) {
+    if (item.paused) return ['low_capacity', 'unknown_capacity', 'cap'].includes(item.paused.code)
+      ? item.eligibility.reason ? explanation(item)[0] : 'Codex has ' + Math.round(item.eligibility.remaining) + '% left'
+      : pauseReason(item, item.paused.code);
+    if (item.applied || item.undone) return name(item.next) + ' runs next';
+    if (item.closed && !item.winner) return 'No winner · ' + name(item.saved) + ' still runs';
+    if (item.mode === 'experiment') return name(item.saved) + ' vs ' + name(item.candidate) +
+      (automaticTrial(item) && !item.closed ? ', then Automatic' : '');
+    return stateFor(item.class).checking ? 'Checking models…' : explanation(item)[0];
+  }
+
+  function availabilityCount(sentence = false) {
+    const count = list.filter(item => item.modes.experiment).length;
+    if (!count) return ['No class', ' can run an experiment yet.'];
+    return [`${count} of ${list.length}`, ` ${list.length === 1 ? 'class' : 'classes'} can run an experiment` + (sentence ? '.' : '')];
+  }
+
+  function tally() {
+    if (listRevision !== revision) {
+      listRevision = revision;
+      list = undefined;
+      listError = false;
+      void readAvailability();
+    }
+    const box = el('section', { id: 'availability', class: 'adp-tally' });
+    if (listError) box.append('Couldn’t load availability. ',
+      button('Try again', () => readAvailability(true), { id: 'availability-retry' }));
+    else if (!list) box.textContent = 'Loading availability…';
+    else if (!list.length) box.textContent = 'No saved classes yet. Save a class to see Adaptive Thinking.';
+    else {
+      const total = list.length;
+      const totals = workspace.configured || list.some(item => item.mode !== 'off');
+      box.append(topBar());
+      if (totals) box.append(modeCounts());
+      else {
+        const [count, description] = availabilityCount();
+        box.append(el('strong', {}, count), description);
+      }
+      if (total <= 30) box.append(el('div', { class: 'adp-ticks', 'aria-hidden': 'true' },
+        list.map(item => el('i', { class: !totals ? item.modes.experiment ? 'y' : '' : item.paused ? 'paused' :
+          item.mode !== 'experiment' ? item.mode : item.applied ? 'manual' : 'y' }))));
+      box.append(el('p', { class: 'muted' }, 'Recommend and History for every class'));
+    }
+    return box;
+  }
+
+  function drawList() {
+    const focus = byId('availability')?.contains(document.activeElement) && document.activeElement.id;
+    byId('availability')?.replaceWith(tally());
+    if (focus) byId(focus)?.focus({ preventScroll: true });
+    draft?.classes.forEach((cls, index) => {
+      byId('availability-' + index)?.replaceWith(row(cls, index));
+      byId('source-' + index)?.replaceWith(sourceBadge(cls, index));
+    });
+  }
+
+  async function readAvailability(retry = false) {
+    const token = listRequest = {};
+    const requested = revision;
+    try {
+      const result = await api('adaptive/availability');
+      if (listRequest !== token || revision !== requested) return;
+      if (result.configRevision !== requested || !Array.isArray(result.classes)) throw new Error();
+      workspace = result;
+      list = result.classes.map(row => ({ ...row, workspace: result.mode }));
+      listError = false;
+    } catch {
+      if (listRequest !== token || revision !== requested) return;
+      listError = true;
+      list = undefined;
+    }
+    const stayed = retry && document.activeElement.id === 'availability-retry';
+    drawList();
+    if (stayed && list?.length) {
+      byId('class-select-0')?.focus();
+      announce(availabilityCount(true).join(''));
+    }
+  }
+
+  // A single model check covers every class on this connection. Re-read hidden panels only on demand.
+  async function catalogChanged(id) {
+    const active = classOrigins.get(selected);
+    for (const cls of savedClasses()) {
+      if (cls.routes[0]?.account !== id) continue;
+      const current = views.get(cls.name);
+      if (current && !current.busy && cls.name !== active) current.for = undefined;
+    }
+    await Promise.all([readAvailability(), active && selected.routes[0]?.account === id && !views.get(active)?.busy && load(active)]);
+  }
+
+  async function checkModels(cls) {
+    const state = stateFor(cls);
+    const account = savedClasses().find(entry => entry.name === cls)?.routes[0]?.account;
+    if (!account || state.checking) return;
+    const edit = startEdit(cls);
+    state.checking = true;
+    refresh('adaptive-check');
+    drawList();
+    await loadCatalog(account, true);
+    state.checking = false;
+    const stayed = document.activeElement?.id === 'adaptive-check' && classOrigins.get(selected) === cls && latestEdit(cls, edit);
+    if (stayed) {
+      (byId('adaptive-mode-' + views.get(cls)?.view?.mode) ?? byId('adaptive-heading'))?.focus();
+      announce(catalog.get(account)?.error ? 'Couldn’t check models. Try again.' :
+        trialOpen(views.get(cls)?.view ?? {}) && follows(views.get(cls).view) ?
+          `Models checked. ${cls}’s trial starts with the next eligible job.` :
+          views.get(cls)?.view ? explanation(views.get(cls).view)[0] : 'Couldn’t load results.');
+    }
+    refresh();
+    drawList();
+  }
 
   function entry(cls) {
     const current = views.get(cls);
@@ -12376,6 +13447,7 @@ const adaptive = (() => {
   function invalidate() {
     for (const current of views.values()) current.token = undefined;
     views.clear();
+    listRevision = undefined;
   }
 
   function startEdit(cls) {
@@ -12420,8 +13492,13 @@ const adaptive = (() => {
 
   // Paused trials can resume once Codex reports enough capacity, so read them again after an account check.
   function refreshPaused() {
+    if (savedClasses().length) void readAvailability();
+    refreshPausedPanels();
+  }
+
+  function refreshPausedPanels() {
     for (const [cls, current] of views) {
-      if (current.view?.paused && !current.loading) void load(cls);
+      if (!current.busy && (current.view?.paused || cls === classOrigins.get(selected))) void load(cls);
     }
   }
 
@@ -12468,7 +13545,7 @@ const adaptive = (() => {
       el('div', {}, el('dt', {}, 'Runs next'),
         el('dd', { class: `adp-next${next.length > 6 ? ' adp-long' : ''}` }, next),
         // Off an eligible primary, the saved level runs every job, so the scope note would mislead.
-        view.eligibility.ok && el('dd', { class: 'adp-eligible' }, 'Eligible jobs only')),
+        (view.next === 'random' || view.applied && view.next !== view.saved) && el('dd', { class: 'adp-eligible' }, 'Eligible jobs only')),
       el('div', {}, el('dt', {}, 'Suggested'), el('dd', { class: suggested.length > 6 ? 'adp-long' : '' }, suggested)));
   }
 
@@ -12488,10 +13565,11 @@ const adaptive = (() => {
   // A pause belongs to the trial, so it names the trial's own levels, not the current primary's.
   function pauseReason(view, code) {
     const candidate = name(view.trial?.candidate ?? view.candidate);
+    const provider = providers[view.trial?.provider ?? view.provider];
     return ({
-      cap: 'Codex hit its usage limit',
-      unknown_capacity: 'Codex didn’t report how much is left',
-      mismatch: 'Codex didn’t confirm it ran the assigned model and level',
+      cap: provider + ' hit its usage limit',
+      unknown_capacity: provider + ' didn’t report how much is left',
+      mismatch: provider + ' didn’t confirm the assigned ' + (view.paused.field ?? 'model and level'),
       unsupported: 'the model no longer supports both levels',
       decline: `${candidate} fell 10 points behind after 10 evaluations each`,
       conflict: 'the checks disagree',
@@ -12523,7 +13601,7 @@ const adaptive = (() => {
   // Why history suggests nothing, in the order the checks run.
   function historyReason(view) {
     const result = view.history;
-    const candidate = name(view.candidate);
+    const candidate = name(result.candidate?.level);
     const failure = result.gates?.failure;
     if (!result.rows.some(row => row.eligible)) return 'No comparable past runs yet.';
     if (failure === 'sparse') return 'Too few comparable past runs. Each level needs 100 in the last 30 days.';
@@ -12538,7 +13616,7 @@ const adaptive = (() => {
 
   function historyDecision(view) {
     const saved = name(view.saved);
-    if (!view.eligibility.ok) return ['Recommend reads local history. Your saved level still runs.', false];
+    if (!view.history.gates) return ['Recommend reads local history. Your saved level still runs.', false];
     if (view.history.suggested) return [`Similar past runs suggest ${name(view.history.suggested)}. ${saved} still runs next.`, false];
     return [`${historyReason(view)} ${saved} still runs next.`, false];
   }
@@ -12547,21 +13625,18 @@ const adaptive = (() => {
   function decision(view, source = 'classes') {
     if (view.mode === 'off') return ['No trial is running. Your saved level applies.', false];
     if (view.paused) {
-      if (view.paused.code === 'low_capacity') {
-        // Only the latest account check counts. A missing reading is unknown, never the level at the pause.
-        const remaining = view.resume ? view.resume.remaining : view.paused.remaining;
-        if (!Number.isFinite(remaining)) {
-          return ['Paused · Codex hasn’t reported how much is left. You can resume once it reports more than 20%.', true];
-        }
-        if (view.resume?.allowed) return [`Paused · Codex now has ${Math.round(remaining)}% left. You can resume.`, true];
-        return [`Paused · Codex has ${Math.round(remaining)}% left. You can resume above 20%.`, true];
+      if (view.paused.code === 'mismatch') {
+        return [`Paused because ${pauseReason(view, 'mismatch')}. That job doesn’t count. ${name(view.saved)} runs next.`, true];
       }
+      if (view.resume && capacityPause(view)) return ['Paused · ' + resumeReason(view), true];
       if (view.mode === 'automatic') {
         return [`Automatic paused because ${pauseReason(view, view.paused.code)}. ${name(view.saved)} runs next.`, true];
       }
       return [`Paused because ${pauseReason(view, view.paused.code)}. ${name(view.saved)} runs next.`, true];
     }
-    if (running(view)) return ['Each eligible job runs once. Only thinking changes.', false];
+    if (running(view)) return [automaticTrial(view)
+      ? `Each eligible job runs once. When the trial picks a winner, ${view.class} switches to it.`
+      : 'Each eligible job runs once. Only thinking changes.', false];
     if (view.applied && !view.applied.qualifies) {
       const level = name(view.applied.level);
       return [`You chose ${level}, so ${level} still runs next. New feedback means it no longer qualifies.`, true];
@@ -12596,18 +13671,23 @@ const adaptive = (() => {
           ? `${gates.failure === 'conflict' ? 'Conflicting feedback' : 'Missing feedback'} · Worst-case gap ${pts(gates.quality.worstGap)} pts · Limit −5`
           : `First pass ${candidate.firstPass}/${candidate.evaluated} vs ${saved.firstPass}/${saved.evaluated} · Quality gap ${pts(gates.quality.gap)} pts · Limit −5`)),
       shown.length > 0 && el('div', { class: 'row wrap adp-mini' }, el('span', {}, behind.length === 1 ? 'From' : 'From runs'),
-        shown.map(job => runLink(job.root)),
+        shown.map(job => runLink(job.root, 'correction')),
         behind.length > shown.length && el('span', { class: 'adp-minor' }, `and ${behind.length - shown.length} more under Inspect evidence`)));
+  }
+
+  function undoMarksCustom(view) {
+    return view.mode === 'automatic' && (view.workspace !== 'off' || view.source?.kind === 'pending');
   }
 
   function hint(view, both, prefix) {
     const saved = name(view.saved);
     return el('div', { class: 'adp-help' },
       el('div', { class: both ? 'adp-both' : '' },
-        both && el('p', { id: prefix + '-undo-help' }, el('b', {}, 'Undo'), ` goes back to ${saved} and keeps Adaptive Thinking on.`),
-        el('p', { id: prefix + '-stop-help' }, el('b', {}, 'Stop & revert'), both
-          ? ` goes back to ${saved} and turns it off for this class.`
-          : ` turns Adaptive Thinking off for this class. ${saved} runs next.`)),
+        both && el('p', { id: prefix + '-undo-help' }, el('b', {}, 'Undo'), undoMarksCustom(view)
+          ? ` goes back to ${saved} for ${view.class} and marks it Custom, so Automatic leaves it alone.`
+          : ` goes back to ${saved} and keeps Adaptive Thinking on.`),
+        el('p', { id: prefix + '-stop-help' }, el('b', {}, 'Stop & revert'), ' turns Adaptive Thinking off for this class' +
+          (view.workspace !== 'off' ? ' and marks it Custom' : '') + `. ${saved} runs next.`)),
       el('p', { class: 'adp-fine', id: prefix + '-jobs-help' }, 'Jobs already running finish as they are.'));
   }
 
@@ -12624,12 +13704,14 @@ const adaptive = (() => {
         'Suggestion dismissed for these results.', prefix + '-heading'), { id: prefix + '-dismiss', disabled: busy }));
     }
     if (view.applied) {
-      buttons.push(button('Undo', () => act(cls, { action: 'undo' }, `${saved} runs next. Adaptive Thinking is still on.`, prefix + '-heading', true), {
+      const automatic = undoMarksCustom(view);
+      const undo = automatic ? undoText(cls, saved, view.workspace) : `${saved} runs next. Adaptive Thinking is still on.`;
+      buttons.push(button('Undo', () => act(cls, { action: 'undo' }, undo, prefix + '-heading', !automatic), {
         class: 'btn pri', id: prefix + '-undo', disabled: busy,
         'aria-label': `Undo and restore ${saved} for the next eligible job`,
         'aria-describedby': `${prefix}-undo-help ${prefix}-jobs-help` }));
     }
-    if (view.mode !== 'off') {
+    if (view.mode !== 'off' || view.source?.kind === 'pending') {
       buttons.push(button('Stop & revert', () => act(cls, { action: 'stop' }, `Adaptive Thinking is off. ${saved} runs next.`, prefix + '-heading', true), {
         id: prefix + '-stop', disabled: busy, 'aria-label': `Stop & revert to ${saved} and turn Adaptive Thinking off`,
         'aria-describedby': `${prefix}-stop-help ${prefix}-jobs-help` }));
@@ -12638,21 +13720,31 @@ const adaptive = (() => {
       const blocked = !view.resume?.allowed;
       buttons.unshift(button('Resume', () => act(cls, { action: 'resume' }, 'Each eligible job runs once. Only thinking changes.', prefix + '-heading'), {
         id: prefix + '-resume', disabled: busy || blocked,
-        'aria-describedby': prefix + '-reason' + (blocked && view.paused.code !== 'low_capacity' ? ` ${prefix}-resume-help` : '') }));
+        'aria-describedby': prefix + '-reason' + (blocked && !capacityPause(view) ? ` ${prefix}-resume-help` : '') }));
     }
     return el('div', { class: 'adp-actions' },
       analyticsView ? link('Class settings →', () => openClass(cls), { id: prefix + '-settings' })
-        : link('View results →', () => openResults(cls, view.mode === 'recommend'), { id: prefix + '-results' }),
+        : view.trial && link('View results →', () => openResults(cls, false), { id: prefix + '-results' }),
       buttons.length > 0 && el('div', { class: 'row wrap' }, buttons));
+  }
+
+  const capacityPause = view => ['low_capacity', 'unknown_capacity', 'cap'].includes(view.paused?.code);
+
+  function resumeReason(view) {
+    const { reason, modelOnly, remaining, resetAt } = view.eligibility;
+    const meter = modelOnly ? view.model : 'Codex';
+    if (view.resume?.allowed) return `${meter} now has ${Math.round(remaining)}% left. You can resume.`;
+    if (reason === 'cap') return meter + ' hit its usage limit. You can resume ' +
+      (resetAt ? 'after it resets ' + nowLabel(resetAt, true) + '.' : 'once it reports more than 20%.');
+    if (reason === 'low_capacity') return `${meter} has ${Math.round(remaining)}% left. You can resume above 20%.`;
+    if (reason === 'unknown_capacity') return meter + ' hasn’t reported how much is left. You can resume once it reports more than 20%.';
+    return reason ? explanation(view)[1] : pauseReason(view, 'decline') + '.';
   }
 
   // Why Resume is unavailable, unless the pause reason already says so.
   function resumeHelp(view, prefix) {
-    if (!trialOpen(view) || !view.paused || view.resume?.allowed || view.paused.code === 'low_capacity') return null;
-    const remaining = view.resume?.remaining;
-    return el('p', { class: 'adp-fine', id: prefix + '-resume-help' }, typeof remaining === 'number'
-      ? `Codex has ${Math.round(remaining)}% left. You can resume above 20%.`
-      : 'Codex hasn’t reported how much is left. You can resume once it reports more than 20%.');
+    if (!view.resume || view.resume.allowed || capacityPause(view)) return null;
+    return el('p', { class: 'adp-fine', id: prefix + '-resume-help' }, resumeReason(view));
   }
 
   // Actions check the saved settings, so unsaved edits would make them fail. Ask for a save first.
@@ -12670,11 +13762,13 @@ const adaptive = (() => {
   function progress(view) {
     const pairs = view.trial.pairs;
     return el('div', { class: 'adp-stack' },
-      el('div', { class: 'adp-prog' }, el('b', { class: 'num' }, `${pairs.complete}/100 pairs`),
-        el('progress', { max: 100, value: pairs.complete, 'aria-label': 'Completed pairs' })),
-      el('div', { class: 'between adp-minor' },
-        el('span', {}, `${pairs.incomplete} incomplete ${pairs.incomplete === 1 ? 'pair' : 'pairs'} · ${pairs.jobs} ${pairs.jobs === 1 ? 'job' : 'jobs'}`),
-        el('span', {}, `Ends ${day(view.trial.ends)} or at 100 pairs`)));
+      el('div', { class: 'adp-prog num' },
+        el('b', {}, pairs.complete ? `${pairs.complete}/100 pairs` : 'Up to 100 pairs'),
+        el('span', { class: 'adp-minor' }, `Ends ${day(view.trial.ends)}` + (pairs.jobs ? ' or at 100 pairs' : '')),
+        el('progress', { max: 100, value: pairs.complete, 'aria-label': 'Completed pairs', 'aria-hidden': !pairs.jobs && 'true' })),
+      pairs.jobs > 0 && el('span', { class: 'adp-minor' },
+        (pairs.incomplete ? `${pairs.incomplete} incomplete ${pairs.incomplete === 1 ? 'pair' : 'pairs'} · ` : '') +
+        `${pairs.jobs} ${pairs.jobs === 1 ? 'job' : 'jobs'}`));
   }
 
   function report(cls, view, prefix, analyticsView = false) {
@@ -12685,15 +13779,25 @@ const adaptive = (() => {
     return [
       el('div', { class: 'between' },
         el('div', { class: 'row' }, el('h2', { id: prefix + '-heading', tabindex: -1 }, 'Adaptive Thinking'), beta()),
-        badge(view, history)),
+        el('div', { class: 'row wrap' }, badge(view, history),
+          !analyticsView && link('History →', () => openResults(cls, true), { id: prefix + '-history' }))),
       !analyticsView && closedTrial(view) && el('p', { class: 'adp-fine' }, `Randomized trial · ${trialDates}`),
       trio(view, source),
+      view.prior && el('p', { class: 'adp-minor' }, `Earlier trial · ${providers[view.prior.provider]} · ${view.prior.model} · ` +
+        `${name(view.prior.saved)} vs ${name(view.prior.candidate)} · ${range(view.prior.started, view.prior.closed.at)}`),
+      view.source?.kind === 'pending' && el('p', { class: 'adp-warn' }, 'Stop & revert all didn’t finish here. Use Try again or Stop & revert.'),
+      view.source?.kind === 'custom' && el('p', { class: 'adp-minor' }, el('strong', {}, 'Custom'), ' · ' + customText),
+      follows(view) && running(view) && !view.trial.pairs.jobs &&
+        el('p', { class: 'adp-minor' }, `${cls} follows All classes: ${modeName(view.workspace)}. Its trial starts with the next eligible job.`),
       el('div', { class: 'adp-stack' },
         el('p', { id: prefix + '-reason', class: warning ? 'adp-warn' : 'adp-mini' }, text),
+        view.disabled?.code === 'upgrade' && view.mode === 'off' &&
+          el('p', { class: 'adp-fine' }, 'The update turned this class Off. Earlier results and feedback are kept.'),
         view.disabled?.code === 'route_changed' && view.mode === 'off' &&
           el('p', { class: 'adp-fine' }, 'Turned off because the primary route changed.'),
         !history && correction(view),
         readOnly(cls) && el('p', { class: 'adp-fine' }, 'Save or discard your changes to change Adaptive Thinking.'),
+        !analyticsView && trialOpen(view) && [progress(view), rulesBlock(prefix + '-progress-rules')],
         actionRow(cls, view, prefix, analyticsView),
         resumeHelp(view, prefix),
         view.mode !== 'off' && hint(view, Boolean(view.applied), prefix)),
@@ -12705,14 +13809,22 @@ const adaptive = (() => {
     const view = current?.view;
     if (!view || current.busy) return;
     current.busy = true;
-    // With an ineligible primary, such as Medium, every job runs the saved level, so the scope note doesn't apply.
-    scope &&= view.eligibility.ok;
+    current.token = undefined;
+    current.loading = false;
+    scope &&= view.eligibility.ok && !['recommend', 'off'].includes(view.mode) && action.mode !== 'recommend';
     const edit = startEdit(cls);
+    const origin = byId(focusId)?.closest('[data-adaptive]')?.dataset.adaptive;
+    const visible = () => latestEdit(cls, edit) && views.get(cls) === current && !!byId(focusId) &&
+      (origin === 'class' ? classOrigins.get(selected) === cls : resultsClass === cls);
     stateFor(cls).notice = undefined;
     refresh();
     try {
       current.view = await api('adaptive', { method: 'PUT',
         data: { class: cls, revision: view.revision, configRevision: view.configRevision, ...action } });
+      for (const [other, cached] of views) {
+        if (other !== cls && !cached.busy) cached.for = undefined;
+      }
+      void readAvailability();
       // What a run's feedback said runs next no longer holds.
       setRunNotice(cls, edit);
       Object.assign(stateFor(cls), { draft: undefined, levels: undefined });
@@ -12721,7 +13833,7 @@ const adaptive = (() => {
       const missed = wanted !== undefined && current.view.mode !== wanted;
       if (missed) message = wanted === 'off' ? 'Adaptive Thinking is still on. Try again.'
         : `${modeName(wanted)} didn’t turn on. Try again.`;
-      if (latestEdit(cls, edit)) {
+      if (visible()) {
         stateFor(cls).notice = missed ? { text: message, error: true } : { text: message, scope };
         // A rejected change is announced at once. Success stays polite and clears an earlier alert.
         announce(missed ? message : '', byId('alerter'));
@@ -12729,20 +13841,30 @@ const adaptive = (() => {
       }
     } catch (error) {
       stateFor(cls).notice = { text: error.message, error: true };
-      if (latestEdit(cls, edit)) announce(error.message, byId('alerter'));
+      if (visible()) announce(error.message, byId('alerter'));
       if (error.status === 409) {
+        Object.assign(stateFor(cls), { draft: undefined, levels: undefined, autoOpen: false });
+        void readAvailability();
         current.busy = false;
-        await load(cls, latestEdit(cls, edit) ? focusId : undefined);
+        await load(cls, visible() ? focusId : undefined);
         return;
       }
     } finally {
       current.busy = false;
     }
-    if (action.action === 'mode' && action.mode === 'recommend' && current.view.mode === 'recommend') historyOnly = true;
-    refresh(latestEdit(cls, edit) ? focusId : undefined);
+    if (visible() && action.action === 'mode' && action.mode === 'recommend' && current.view.mode === 'recommend') historyOnly = true;
+    refresh(visible() ? focusId : undefined);
   }
 
   // ----- Classes -----
+
+  function editorEscape(event, cls) {
+    if (event.key !== 'Escape' || event.defaultPrevented || dialog.open || openMenu || usagePopOpen) return;
+    event.preventDefault();
+    const original = classOrigins.get(cls);
+    if (original && stateFor(original).draft !== undefined) cancel(original, 'adaptive');
+    else { mobileList = true; render('class-select-' + draft.classes.indexOf(cls)); }
+  }
 
   function classPanel(cls) {
     const original = classOrigins.get(cls);
@@ -12763,17 +13885,22 @@ const adaptive = (() => {
       return el('section', attrs, head, el('p', { role: 'alert', class: 'adp-warn' },
         'Adaptive Thinking couldn’t read its saved state. Your saved level applies.'));
     }
+    const state = stateFor(original);
+    const canCheck = ['unchecked', 'failed', 'unsupported'].includes(view.eligibility.reason);
     return el('section', attrs, notice(original), report(original, view, prefix),
-      trialOpen(view) && progress(view), setup(original, view, prefix));
+      !readOnly() && (canCheck || state.checking) && el('div', { class: 'row wrap' },
+        button(state.checking ? 'Checking models…' : 'Check models', () => checkModels(original),
+          { id: 'adaptive-check', 'aria-disabled': String(!!state.checking) })),
+      setup(original, view, prefix));
   }
 
   function rulesBlock(id) {
-    return el('details', { class: 'adp-rules', id }, el('summary', {}, 'Trial rules'),
+    return kept(id, { class: 'adp-rules' }, el('summary', {}, 'Trial rules'),
       el('ul', { class: 'adp-mini' }, rules.map(rule => el('li', {}, rule))));
   }
 
   function setup(cls, view, prefix) {
-    if (view.applied || view.paused || readOnly(cls)) return null;
+    if (view.applied || view.paused || readOnly(cls) || follows(view) && trialOpen(view)) return null;
     const local = stateFor(cls);
     const candidate = name(view.candidate);
     const saved = name(view.saved);
@@ -12796,33 +13923,34 @@ const adaptive = (() => {
     }
     const locked = trialOpen(view);
     const eligible = view.eligibility.ok;
+    const unavailable = !eligible && !locked;
     const index = modeList.findIndex(([key]) => key === view.mode);
-    const chosen = local.draft ?? index;
+    const chosen = local.draft === 2 && !eligible ? index : local.draft ?? index;
     const disabled = position => position !== index && (locked || (!eligible && position > 1) || position === 3 ||
       (position === 0 && index !== 0));
-    const line = !eligible ? 'Trials need a direct Codex primary that supports High and XHigh.'
-      : locked ? 'Use Stop & revert before switching modes.'
-      : 'Automatic requires a qualifying trial. Overrides and fallbacks keep their settings.';
-    const levels = local.levels ?? new Set();
+    const line = locked ? 'Use Stop & revert before switching modes.' : explanation(view)[1];
     let extra = null;
     if (chosen === 2 && index !== 2 && !locked) {
-      const start = button('Start experiment', () => act(cls, { action: 'mode', mode: 'experiment', levels: [...(local.levels ?? [])], confirm: true },
-        'Experiment started. Each eligible job runs once.', prefix + '-heading'), {
-        class: 'btn pri', id: prefix + '-start', disabled: busy || levels.size !== 2, 'aria-describedby': prefix + '-bounds' });
-      const box = (level, label) => el('label', { class: 'adp-check' }, el('input', { type: 'checkbox', name: prefix + '-levels',
-        value: level, checked: levels.has(level), onchange: event => {
-          const next = new Set(local.levels ?? []);
-          if (event.target.checked) next.add(level); else next.delete(level);
-          local.levels = next;
-          start.disabled = busy || next.size !== 2;
-        } }), label);
-      const order = [view.candidate, view.saved].sort((a, b) => (a === 'high' ? 0 : 1) - (b === 'high' ? 0 : 1));
+      const choices = view.eligibility.neighbours;
+      const picked = choices.includes(local.levels) ? local.levels : undefined;
+      const pair = picked ? `${saved} and ${name(picked)} in random order` : 'Pick one level';
+      const start = button('Start experiment', () => act(cls, { action: 'mode', mode: 'experiment',
+        levels: [view.saved, picked], catalogRevision: view.eligibility.catalogRevision, confirm: true },
+        `Experiment started. ${saved} and ${name(picked)} run in random order. Each eligible job runs once.`, prefix + '-heading'), {
+        class: 'btn pri', id: prefix + '-start', disabled: busy || !picked, 'aria-describedby': prefix + '-bounds' });
       extra = el('div', { class: 'adp-stack' },
-        el('div', { class: 'row wrap' }, el('b', {}, 'Compare'),
-          order.map(level => box(level, level === view.saved ? `${name(level)} · saved` : name(level)))),
-        el('p', { class: 'adp-minor', id: prefix + '-bounds' }, 'Choose both levels · Up to 100 pairs or 30 days · Each job runs once'),
+        el('fieldset', { class: 'adp-pair' }, el('legend', {}, el('b', {}, 'Compare with')),
+          el('p', { class: 'adp-minor' }, choices.length === 1
+            ? `${name(choices[0])} is the only level next to ${saved}.` : `Pick one level next to ${saved}.`),
+          el('div', { class: 'row wrap' }, el('span', { class: 'adp-pin' }, `${saved} · saved`),
+            choices.map(level => el('label', { class: 'adp-check' }, el('input', {
+              type: 'radio', id: prefix + '-choice-' + level, name: prefix + '-levels', value: level,
+              checked: level === picked, disabled: busy,
+              onchange: () => { local.levels = level; refresh(prefix + '-choice-' + level); },
+            }), name(level))))),
+        el('p', { class: 'adp-minor', id: prefix + '-bounds' }, pair + ' · Up to 100 pairs or 30 days · Each job runs once'),
         rulesBlock(prefix + '-rules'),
-        el('div', { class: 'row wrap' }, start, button('Cancel', () => cancel(cls, prefix), { id: prefix + '-cancel' })));
+        el('div', { class: 'row wrap' }, button('Cancel', () => cancel(cls, prefix), { id: prefix + '-cancel' }), start));
     } else if (chosen === 1 && index !== 1) {
       extra = el('div', { class: 'row wrap' },
         button('Use Recommend', () => act(cls, { action: 'mode', mode: 'recommend' }, `Recommend is on. ${saved} still runs next.`,
@@ -12832,17 +13960,20 @@ const adaptive = (() => {
       extra = el('p', { class: 'adp-minor' }, 'Choose Stop & revert above to turn this off.');
     }
     return el('div', { class: 'adp-setup' },
-      el('fieldset', { class: 'adp-modes', 'aria-describedby': prefix + '-eligibility' },
+      el('fieldset', { class: unavailable ? 'adp-modes two' : 'adp-modes', 'aria-describedby': prefix + '-eligibility' },
         el('legend', {}, el('b', {}, 'Choose a mode'), chosen !== index && el('span', { class: 'adp-fine' }, ' · Awaiting confirmation')),
-        modeList.map(([key, label, explanation], position) => el('label', {},
-          el('input', { type: 'radio', name: prefix + '-mode', value: key, id: `${prefix}-mode-${key}`, checked: chosen === position,
-            disabled: disabled(position), onchange: () => {
-              local.draft = position;
-              local.levels = undefined;
-              refresh(`${prefix}-mode-${key}`);
-            } }),
-          el('span', {}, el('b', {}, label), el('small', {}, explanation))))),
-      el('p', { class: 'adp-minor', id: prefix + '-eligibility' }, line), extra);
+        modeList.map(([key, label, explanation], position) => unavailable && key === 'experiment'
+          ? el('p', { class: 'adp-minor', id: prefix + '-eligibility' }, el('strong', {}, label), ' · ', line)
+          : el('label', {},
+            el('input', { type: 'radio', name: prefix + '-mode', value: key, id: `${prefix}-mode-${key}`, checked: chosen === position,
+              disabled: busy || disabled(position), onchange: () => {
+                local.draft = position;
+                local.levels = undefined;
+                refresh(`${prefix}-mode-${key}`);
+              } }),
+            el('span', {}, position !== 3 && el('b', {}, label), el('small', {}, position === 3 ? 'Automatic needs a finished trial with a winner.' :
+              position === 1 && waiting(view) ? 'Suggests a level from past runs until this class can run a trial.' : explanation))))),
+      !unavailable && el('p', { class: 'adp-minor', id: prefix + '-eligibility' }, line), extra);
   }
 
   function cancel(cls, prefix) {
@@ -12912,8 +14043,8 @@ const adaptive = (() => {
     return user && check ? 'Feedback and check' : check ? 'User-supplied check' : user ? 'Your feedback' : 'No feedback';
   }
 
-  function runLink(id) {
-    return link(`Run ${id}`, () => void openRun(id), { class: 'adp-link mono' });
+  function runLink(id, section = 'evidence') {
+    return link(`Run ${id}`, () => void openRun(id), { id: `adaptive-${section}-run-${id}`, class: 'adp-link mono' });
   }
 
   function evidenceCards(view) {
@@ -12952,7 +14083,7 @@ const adaptive = (() => {
           el('span', {}, 'Quality gap ', el('b', {}, `${pts(gates.quality.gap)} pts`), ' · Limit −5'),
           el('span', {}, 'Worst case ', el('b', {}, `${pts(gates.quality.worstGap)} pts`)),
           chip(gates.quality.ok ? 'Meets quality checks' : 'Quality check failed', gates.quality.ok ? 'ok' : 'warn')),
-        el('details', {}, el('summary', {}, 'How quality is checked'),
+        kept('adaptive-quality', {}, el('summary', {}, 'How quality is checked'),
           el('div', { class: 'adp-stack adp-mini' },
             el('p', {}, 'First pass = accepted without correction ÷ evaluated jobs.'),
             el('p', {}, `Gap = ${name(candidate.level)}’s lower 95% Wilson bound minus ${name(saved.level)}’s upper bound.`),
@@ -12995,44 +14126,52 @@ const adaptive = (() => {
 
   function historyCard(view) {
     const history = view.history;
-    if (!view.eligibility.ok) {
-      return el('section', { class: 'card adp adp-card' }, el('h2', {}, 'No comparison'),
-        el('p', { class: 'adp-minor' }, 'History needs a direct Codex primary with High or XHigh saved. ' +
-          (view.saved && view.saved !== 'default' ? `${name(view.saved)} still runs next.` : 'Your saved level still runs next.')));
-    }
+    const unconfirmed = history.unconfirmed.map(({ provider, model, level, both }) => {
+      const total = model + level + both;
+      const counts = [['Model', model], ['Level', level], ['Both', both]].filter(([, count]) => count > 0);
+      const mixed = counts.length > 1;
+      const field = model ? 'model' : level ? 'level' : 'model or level';
+      const detail = mixed ? 'the model, the level or both for these runs' : `which ${field} these runs used`;
+      return el('div', { class: 'adp-stack adp-mini' },
+        el('b', {}, `Unconfirmed · ${total} ${total === 1 ? 'run' : 'runs'}`),
+        el('p', {}, `${providers[provider]} didn’t confirm ${detail}, so they aren’t counted.`),
+        mixed && el('div', { class: 'row wrap' }, counts.map(([label, count]) => chip(label + ' · ' + count))));
+    });
     if (!history.rows.some(row => row.eligible)) {
-      return el('section', { class: 'card adp adp-card' }, el('h2', {}, 'No eligible runs yet'),
-        el('p', { class: 'adp-minor' }, 'History counts finished primary runs on this class’s Codex route.'));
+      return el('section', { class: 'card adp adp-card' }, el('h2', {}, 'No comparable past runs yet'),
+        el('p', { class: 'adp-minor' }, `History counts this class’s finished primary runs on ${view.model} from the last 30 days, at a confirmed level.`),
+        unconfirmed);
     }
     const off = view.mode === 'off';
     const suggested = !off && history.suggested;
-    const arms = [history.candidate, history.saved].filter(Boolean)
-      .sort((a, b) => (a.level === 'high' ? 0 : 1) - (b.level === 'high' ? 0 : 1));
+    const arms = history.rows;
+    const candidate = name(history.candidate?.level);
     const groups = history.gates?.coverage.groups ?? [];
     const saving = history.gates?.timing.saving;
     return el('section', { class: 'card adp adp-card', 'aria-labelledby': 'adaptive-history' },
       el('div', { class: 'between' }, el('h2', { id: 'adaptive-history' }, 'History'),
         suggested ? chip(`Suggests ${name(suggested)}`, 'acc') : off ? chip('No suggestion') : chip('Insufficient evidence', 'warn')),
-      table(['Level', 'First pass', 'Evaluated / eligible', 'Unknown', '95% interval', 'Time / accepted'], arms.map(arm => [name(arm.level),
+      table(['Level', 'First pass', 'Evaluated / eligible', 'Unknown', '95% interval', 'Time / accepted'], arms.map(arm => [arm.member ? `Account ${arm.member} · ${name(arm.level)}` : name(arm.level),
         `${arm.firstPass}/${arm.evaluated}`, `${arm.evaluated}/${arm.eligible} · ${arm.eligible ? Math.round(100 * arm.evaluated / arm.eligible) : 0}%`,
         arm.unknown, interval(arm.interval), seconds(arm.secondsPerAcceptance)]), 'Local history only'),
+      unconfirmed,
       history.gates && el('div', { class: 'between adp-strip adp-mini' },
         el('span', {}, 'Quality gap ', el('b', {}, `${pts(history.gates.quality.gap)} pts`), ' · Limit −5'),
         el('span', {}, 'Time ', el('b', {}, saving === null || saving === undefined ? 'Unknown'
-          : `${Math.abs(share(saving))}% ${saving >= 0 ? 'less' : 'more'}`), ` for ${name(view.candidate)}`)),
+          : `${Math.abs(share(saving))}% ${saving >= 0 ? 'less' : 'more'}`), ` for ${candidate}`)),
       // Off keeps the counts but suggests nothing. A warning appears only when a check actually failed.
       el('p', { class: suggested || off || !history.gates?.failure ? 'adp-mini' : 'adp-warn' }, suggested
         ? `${name(suggested)} matched first-pass quality in similar past runs and used ${Math.round(saving * 100)}% less time.`
         : off ? 'Adaptive Thinking is off for this class, so History doesn’t suggest a level. Choose Recommend in Classes to get one.'
           : historyReason(view)),
       el('p', { class: 'adp-minor' }, 'History isn’t randomized, so it can only suggest. To switch levels, run an experiment. Apply appears if the trial picks a winner.'),
-      el('details', {}, el('summary', {}, 'How history is compared'),
+      kept('adaptive-history-comparison', {}, el('summary', {}, 'How history is compared'),
         el('div', { class: 'adp-stack adp-mini' },
-          el('p', {}, `Finished primary runs of this class on Codex ${view.model}, at the level Codex confirmed, in the last 30 days.`),
+          el('p', {}, `Finished primary runs of this class on ${view.model}, at the confirmed level, in the last 30 days.`),
           el('p', {}, 'Trial runs, fallbacks, linked fixes and other models are left out. Reruns of one task count once.'),
           el('p', {}, 'A suggestion uses the trial checks: 100 runs per level, feedback coverage, first pass overall and in every group, the 95% quality gap and 15% less time per acceptance.'),
           groups.map(group => el('p', {}, `Matched group · ${groupLabel(group.group)} · ` +
-            `${name(view.candidate)} ${group.candidate[0]}/${group.candidate[1]} · ${name(view.saved)} ${group.saved[0]}/${group.saved[1]}`)))));
+            `${candidate} ${group.candidate[0]}/${group.candidate[1]} · ${name(view.saved)} ${group.saved[0]}/${group.saved[1]}`)))));
   }
 
   function results() {
@@ -13054,7 +14193,7 @@ const adaptive = (() => {
     // Trial evidence keeps the model it ran on, always Codex. History and the summary follow the current primary.
     const trialScope = !historyOnly && view?.trial?.model;
     const model = trialScope || view?.model;
-    const via = trialScope ? 'Codex' : view?.provider === 'group' ? 'Group' : providers[view?.provider] ?? view?.provider;
+    const via = trialScope ? providers[view.trial.provider] : view?.provider === 'group' ? 'Group' : providers[view?.provider] ?? view?.provider;
     const scope = model && el('div', { class: 'row adp-minor' }, el('code', {}, cls), via ? ` · ${via} · ` : ' · ', el('code', {}, model));
     if (!view) {
       return el('div', attrs, el('section', { class: 'card adp adp-card', 'aria-labelledby': prefix + '-heading',
@@ -13070,7 +14209,9 @@ const adaptive = (() => {
         el('p', { role: 'alert', class: 'adp-warn' }, 'Adaptive Thinking couldn’t read its saved state. Your saved level applies.')));
     }
     const trialLabel = historyOnly ? 'Observational · Last 30 days'
-      : view.trial ? `Randomized · ${range(view.trial.started, view.trial.closed?.at ?? view.trial.ends)}` : 'No trial';
+      : !view.trial ? 'No trial' : (view.mode === 'off' || view.mode === 'recommend'
+        ? `Earlier trial · ${via} · ${name(view.trial.saved)} vs ${name(view.trial.candidate)}` : 'Randomized') +
+        ' · ' + range(view.trial.started, view.trial.closed?.at ?? view.trial.ends);
     const switcher = el('div', { class: 'between' },
       el('div', { role: 'group', 'aria-label': 'Evidence source', class: 'row' },
         button('Trial', () => { historyOnly = false; refresh(prefix + '-trial'); }, { id: prefix + '-trial', 'aria-pressed': String(!historyOnly) }),
@@ -13091,7 +14232,41 @@ const adaptive = (() => {
         el('div', { class: 'between adp-filter' }, scope || el('span'), picker),
         el('div', { class: 'adp-status' }, switcher),
         notice(cls), report(cls, view, prefix, true)),
-      body);
+      automaticChanges(view), body);
+  }
+
+  function undoText(cls, saved, workspaceMode) {
+    return `${cls} runs ${saved} next. ` + (workspaceMode === 'automatic' && list?.some(row => row.class !== cls && follows(row))
+      ? 'Automatic is still on for the other classes.' : 'It’s now Custom.');
+  }
+
+  function automaticChanges(view) {
+    if (!view.changes?.length && view.workspace !== 'automatic') return null;
+    return el('section', { class: 'adp card adp-card events' },
+      el('h2', { id: 'changesTitle', tabindex: -1 }, 'Automatic changes'),
+      !view.changes?.length && el('p', { class: 'adp-minor' }, 'No automatic changes yet. Each switch to a winner, and each switch back, shows here.'),
+      view.changes?.map((event, index) => {
+        const saved = name(event.saved);
+        const level = name(event.level);
+        const why = { quality: level + ' fell below the quality limit', undo: 'You chose Undo · Now Custom',
+          stop: 'Stopped on this class', stop_all: 'Stop & revert all', route_changed: 'Primary route changed' }[event.reason]
+          ?? 'All classes set to ' + modeName(event.reason);
+        const line = event.reason === 'winner' ? saved + ' → ' + level + ' · Trial winner' : 'back to ' + saved + ' · ' + why;
+        const help = 'undo-explain-' + index;
+        return el('div', { class: 'event' }, el('div', { class: 'row wrap' },
+          el('span', { class: 'muted' }, day(event.at)), el('b', {}, event.class),
+          el('span', { class: event.reason === 'quality' ? 'adp-warn' : '' }, line),
+          event.live && button('Undo', async () => {
+            resultsClass = event.class;
+            await load(event.class);
+            // The event's revision must still own the decision, even after switching classes.
+            if (views.get(event.class)?.view?.revision !== event.revision) return;
+            await act(event.class, { action: 'undo' }, undoText(event.class, saved, view.workspace), 'changesTitle');
+          }, { id: `adaptive-change-undo-${event.class}-${event.revision}`,
+            'aria-label': 'Undo for ' + event.class, 'aria-describedby': help, disabled: readOnly() })),
+          event.live && el('p', { class: 'adp-minor', id: help }, el('b', {}, 'Undo'),
+            ` goes back to ${saved} for ${event.class} and marks it Custom, so Automatic leaves it alone.`));
+      }));
   }
 
   // ----- Runs -----
@@ -13396,7 +14571,7 @@ const adaptive = (() => {
     }
   }
 
-  return { classPanel, results, runFeedback, invalidate, refreshPaused, primaryChanged, reload: cls => load(cls) };
+  return { classPanel, editorEscape, name, tally, row, sourceBadge, primaryEdit, savedNotice, readAvailability, results, runFeedback, invalidate, refreshPaused, primaryChanged, catalogChanged };
 })();
 
 function analyticsPage() {

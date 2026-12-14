@@ -1153,7 +1153,7 @@ test('acp: Adaptive Thinking keeps two jobs from one ACP host apart by local run
   // Host-style variables in the environment must not become a task, agent or issue for ACP jobs.
   const acp = spawnAcp(env, 'coding', {
     MULTICA_TASK_ID: 'task-from-env', MULTICA_AGENT_ID: 'agent-from-env', MULTICA_AGENT_NAME: 'Agent From Env',
-  });
+  }, ['--import', goUsageStub, '--import', new URL('./adaptive-fixtures.mjs', import.meta.url).href]);
   await acp.request('initialize', { protocolVersion: 1, clientInfo: { name: 'openbot', title: 'OpenBot' } });
 
   const sessions = [];

@@ -183,7 +183,7 @@ test('Keep the selected fix and the trial result independent of other edits', as
       await press(page, 'adaptive-mode-recommend', 'Space');
       await press(page, 'adaptive-recommend');
       await ready(panel(page), 'Recommend is on. XHigh still runs next.');
-      await press(page, 'adaptive-results');
+      await press(page, 'adaptive-history');
       await page.locator('#adaptive-results-history[aria-pressed=true]').waitFor();
       assert.equal((await trio(results(page)))[2], strong ? 'High' : 'Insufficient evidence');
       await press(page, 'adaptive-results-trial');

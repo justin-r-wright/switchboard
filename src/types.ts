@@ -33,7 +33,8 @@ export type Config = {
   version: 1; accounts: Account[]; classes: Class[]; groups?: Group[];
   toolServers?: ToolServer[]; toolSets?: ToolSet[];
 };
-export type Model = { id: string; label: string; efforts: string[] };
+export type Comparison = { exactModel: string; ordered: string[]; confirmable: boolean };
+export type Model = { id: string; label: string; efforts: string[]; comparison?: Comparison };
 export type UsageFailure = 'extra_usage_unverified' | 'paid_usage_enabled';
 export type ClaudeRefusalKind = 'overage_on' | 'spend_on' | 'unreadable' | 'signed_out' | 'identity_mismatch'
   | 'usage_cap' | 'route_policy';
@@ -126,6 +127,7 @@ export type Preflight = (
     binding?: import('./adapters/claude.js').ClaudeBinding;
     /** Thinking levels the provider's catalog lists for the route's model. */
     efforts?: string[];
+    comparison?: Comparison;
   }
   | ({ ok: false; kind: Failure['outcome']; subscription?: boolean; windows?: Window[] } & Omit<Failure, 'outcome'>)
 ) & { claudeAccountEmail?: string };

@@ -2,8 +2,9 @@
 // Every profile, run and verdict is synthetic and lives in a temporary folder. Nothing here calls a real provider.
 // Install Playwright separately, then run: node test/browser/adaptive.mjs
 import assert from 'node:assert/strict';
+import { primaryKey } from '../../dist/adaptive-policy.js';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -111,14 +112,15 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await ready(panel(page), 'No trial is running. Your saved level applies.');
   for (const text of ['Saved thinking runs. Nothing changes.', 'Suggests a level from past runs. Never changes what runs.',
     'Runs each eligible job once, at one of your two levels, picked at random.',
-    'Uses the trial’s winner. Goes back to saved thinking if quality drops.']) await ready(panel(page), text);
+    'Automatic needs a finished trial with a winner.']) await ready(panel(page), text);
   assert.equal(await page.locator('#adaptive-mode-off').isChecked(), true);
   assert.equal(await page.locator('#adaptive-mode-automatic').isDisabled(), true, 'Automatic needs a qualifying trial');
   assert.equal(existsSync(adaptivePath()), false, 'loading the page enrolls nothing');
   await analytics(page);
   await ready(results(page), 'No trial yet');
   await page.locator('#adaptive-results-history').click();
-  await ready(results(page), 'No eligible runs yet');
+  await ready(results(page), 'No comparable past runs yet');
+  await ready(results(page), 'History counts this class’s finished primary runs on gpt-6.2-sol from the last 30 days, at a confirmed level.');
   assert.equal(await results(page).getByText(/\d+\/\d+/).count(), 0, 'an empty profile shows no sample figures');
 
   // Off and Recommend send the same request and leave saved settings alone.
@@ -145,12 +147,12 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await page.locator('#adaptive-mode-experiment').check();
   assert.equal(await page.locator('#adaptive-start').isDisabled(), true);
   await page.locator('input[name=adaptive-levels][value=high]').check();
-  assert.equal(await page.locator('#adaptive-start').isDisabled(), true, 'one level is not enough');
-  await page.locator('input[name=adaptive-levels][value=xhigh]').check();
+  assert.equal(await page.locator('#adaptive-start').isEnabled(), true);
+  await ready(panel(page), 'XHigh · saved');
   await page.locator('#adaptive-start').click();
-  await ready(panel(page), 'Experiment started. Each eligible job runs once.');
+  await ready(panel(page), 'Experiment started. XHigh and High run in random order. Each eligible job runs once.');
   assert.deepEqual(await trio(panel(page)), ['XHigh', 'High or XHigh at random', 'Trial in progress']);
-  await ready(panel(page), '0/100 pairs');
+  await ready(panel(page), 'Up to 100 pairs');
   assert.equal(await page.locator('#adaptive-mode-off').isDisabled(), true, 'a running trial changes mode only through Stop & revert');
   await shot(page, '#adaptive-panel', 'adaptive-experiment');
 
@@ -249,10 +251,12 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   seedTrial(stateHome);
   await page.reload();
   await analytics(page);
+  await page.locator('#adaptive-results-apply').waitFor();
+  await page.waitForLoadState('networkidle');
   const high = seeded.runs.find(run => run.attempts[0].adaptive.level === 'high');
   assert.equal((await post('adaptive/evidence', { run: high.run, source: 'user', id: 'first-pass', revision: 2, verdict: 'fixes' })).status, 200);
   await page.locator('#adaptive-results-apply').click();
-  await ready(results(page), "Results changed, so High wasn't applied. XHigh still runs next.");
+  await ready(results(page), "Results changed. High wasn’t applied.");
   assert.equal(await page.locator('#adaptive-results-apply').count(), 0, 'the stale suggestion is withdrawn');
 
   // Automatic is its own opt-in. A correction in Runs pauses it, and every view shows XHigh without a reload.
@@ -263,6 +267,7 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await page.locator('#adaptive-enable').click();
   await ready(panel(page), 'Automatic is on. High runs next.');
   await ready(panel(page), 'Automatic · High');
+  await ready(panel(page), 'Undo goes back to XHigh and keeps Adaptive Thinking on.');
   await job('automatic-1');
   const automaticRun = latest();
   assert.equal(efforts().at(-1), 'high');
@@ -372,7 +377,17 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   // Resume needs Codex to report more than 20% left, in Classes and Analytics alike.
   seedTrial(stateHome, { pairs: 99, closed: false,
     classState: { paused: { code: 'low_capacity', at: new Date().toISOString(), remaining: 10 } } });
-  save(adaptiveConfig({ home: 'adaptive-low' }));
+  const low = join(configHome, 'switchboard', 'adaptive', 'config.json');
+  const refreshCapacity = async () => {
+    // A page reload starts a full check. A targeted check queues behind it instead of sharing its older reading.
+    const { revision } = await (await fetch(url + '/api/config', { headers })).json();
+    const check = await fetch(url + '/api/account-check', { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account: 'codex', revision }) });
+    assert.equal(check.status, 200);
+    return (await check.json()).accounts[0].windows[0].remainingPercent;
+  };
+  writeFileSync(low, JSON.stringify({ low: true }));
+  assert.equal(await refreshCapacity(), 10);
   await page.reload();
   await classes(page);
   for (const [where, prefix, go] of [[panel, 'adaptive', classes], [results, 'adaptive-results', analytics]]) {
@@ -386,7 +401,8 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   const refused = await fetch(url + '/api/adaptive', { method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' },
     body: JSON.stringify({ class: 'coding', revision: viewNow.revision, configRevision: viewNow.configRevision, action: 'resume' }) });
   assert.equal(refused.status, 409);
-  save(adaptiveConfig());
+  unlinkSync(low);
+  assert.equal(await refreshCapacity(), 95);
   await page.reload();
   for (const [where, prefix, go] of [[panel, 'adaptive', classes], [results, 'adaptive-results', analytics]]) {
     await go(page);
@@ -402,11 +418,11 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await ready(panel(page), 'Off');
 
   // A level Codex didn't confirm pauses the trial with a reason that doesn't claim what Codex ran.
-  seedTrial(stateHome, { closed: false, classState: { paused: { code: 'mismatch', at: new Date().toISOString() } } });
   save(adaptiveConfig());
+  seedTrial(stateHome, { closed: false, classState: { paused: { code: 'mismatch', at: new Date().toISOString() } } });
   await page.reload();
   await panel(page).locator('.adp-trio').waitFor();
-  await ready(panel(page), 'Paused because Codex didn’t confirm it ran the assigned model and level. XHigh runs next.');
+  await ready(panel(page), 'Paused because Codex didn’t confirm the assigned model and level. That job doesn’t count. XHigh runs next.');
 
   // Recommend: strong same-model history suggests High, XHigh still runs, and nothing offers to apply it.
   const history = buildHistory();
@@ -470,7 +486,7 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await shot(narrow, '#adaptive-results', 'adaptive-results-375');
   // The History card fits too, with a suggestion on screen.
   const narrowHistory = buildHistory();
-  writeState(stateHome, narrowHistory.runs, { version: 1, classes: { coding: { mode: 'recommend', revision: 1 } },
+  writeState(stateHome, narrowHistory.runs, { version: 2, classes: { coding: { mode: 'recommend', revision: 1, route: primaryKey(adaptiveConfig(), adaptiveConfig().classes[0]) } },
     evidence: narrowHistory.evidence });
   await narrow.reload();
   await analytics(narrow);
@@ -481,6 +497,27 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await shot(narrow, '#adaptive-results', 'adaptive-history-375');
   assert.equal(await narrow.locator('.adp-transpose').first().isVisible(), true);
   assert.equal(await narrow.locator('.adp-breaks').first().isVisible(), false);
+
+  // Only a mix of missing confirmations needs a breakdown. Never show a zero chip.
+  for (const [missing, reason, chips] of [
+    [['model'], 'which model these runs used', []],
+    [['level'], 'which level these runs used', []],
+    [['both'], 'which model or level these runs used', []],
+    [['model', 'level'], 'the model, the level or both for these runs', ['Model · 1', 'Level · 1']],
+    [['level', 'both', 'both'], 'the model, the level or both for these runs', ['Level · 1', 'Both · 2']],
+  ]) {
+    const sample = buildHistory({ count: { high: missing.length }, patch: (_, index) => ({
+      attempt: { modelConfirmed: missing[index] === 'level', effortConfirmed: missing[index] === 'model' },
+    }) });
+    writeState(stateHome, sample.runs, { version: 2, classes: {}, evidence: sample.evidence });
+    await narrow.reload();
+    await analytics(narrow);
+    await narrow.locator('#adaptive-results-history').click();
+    const block = results(narrow).locator('.adp-stack').filter({ hasText: 'Unconfirmed ·' });
+    await ready(block, `Codex didn’t confirm ${reason}, so they aren’t counted.`);
+    assert.deepEqual(await block.locator('.chip').allTextContents(), chips);
+    assert.equal(await fits('#adaptive-results'), 0);
+  }
   // Run feedback fits at 375px with two checks that disagree and a failed save waiting for Retry.
   writeState(stateHome, [...seeded.runs, checked]);
   for (const [source, verdict] of [['test', 'worked'], ['verifier', 'failed']]) {
