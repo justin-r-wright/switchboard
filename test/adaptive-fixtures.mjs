@@ -1,25 +1,10 @@
 // Synthetic Adaptive Thinking fixtures. Every run, verdict and timing here is made up for tests.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { adapters } from '../dist/adapters/index.js';
 import { primaryEligibility, primaryKey } from '../dist/adaptive-policy.js';
 import { settingsSnapshot } from '../dist/config.js';
-
-// Only a synthetic adapter can attest the positive path. Keep production's proof gate intact.
-const real = adapters.codex;
-const attest = (account, entry) => {
-  if (entry.comparison && account.bin === codexBin && basename(account.home) !== 'adaptive-unconfirmed') {
-    entry.comparison.confirmable = true;
-  }
-  return entry;
-};
-adapters.codex = {
-  ...real,
-  async listModels(account) { return (await real.listModels(account)).map(entry => attest(account, entry)); },
-  async preflight(account, route, job) { return attest(account, await real.preflight(account, route, job)); },
-};
 
 export const model = 'gpt-6.2-sol';
 export const codexBin = fileURLToPath(new URL('./fake-cli/codex', import.meta.url));
@@ -149,7 +134,7 @@ export function buildHistory({
 export function allClassesConfig() {
   const config = adaptiveConfig({ home: 'adaptive-full' });
   const fake = (id, provider, home) => ({ id, provider, home, bin: fileURLToPath(
-    new URL('../fake-cli/' + (provider === 'opencode-go' ? 'opencode' : provider), import.meta.url)) });
+    new URL('./fake-cli/' + (provider === 'opencode-go' ? 'opencode' : provider), import.meta.url)) });
   config.accounts.push(fake('one', 'claude', 'usage-demo'), fake('two', 'claude', 'usage-soon'),
     fake('go', 'opencode-go', 'go'), fake('google', 'agy', 'google'));
   config.groups = [{ name: 'pair', accounts: ['one', 'two'], mode: 'auto' }];
@@ -164,4 +149,20 @@ export function allClassesConfig() {
   config.classes = primaries.map((primary, index) => ({ name: 'sample-' + index,
     routes: index === 12 ? [primary] : [primary, index < 8 ? claude('high') : codex('high')] }));
   return config;
+}
+
+// Only the synthetic CLI can opt into the unproven Claude stream contract in tests.
+export function confirmingClaude(adapters) {
+  const original = adapters.claude;
+  const fake = fileURLToPath(new URL('./fake-cli/claude', import.meta.url));
+  const confirm = (account, entry) => {
+    if (account.bin === fake && entry.comparison) entry.comparison.confirmable = true;
+    return entry;
+  };
+  adapters.claude = {
+    ...original,
+    async listModels(account) { return (await original.listModels(account)).map(entry => confirm(account, entry)); },
+    async preflight(account, route, job) { return confirm(account, await original.preflight(account, route, job)); },
+  };
+  return () => { adapters.claude = original; };
 }

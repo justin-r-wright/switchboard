@@ -38,6 +38,7 @@ export function scopedCapacity(account: Account, route: Route, windows: Window[]
     matchesUsageScope(appliesTo, 'pool' in appliesTo ? capScope(account, route) : route.model));
   const empty = relevant.find(window => window.remainingPercent === 0);
   if (empty) return { code: 'cap', remaining: 0, resetAt: empty.resetAt, modelOnly: !!empty.appliesTo };
+  if (account.provider === 'claude' && !relevant.some(window => !window.appliesTo)) return { code: 'unknown_capacity' };
   if (!relevant.length || relevant.some(({ remainingPercent: value }) =>
     value === undefined || !Number.isFinite(value) || value < 0 || value > 100)) return { code: 'unknown_capacity' };
   const lowest = relevant.reduce((a, b) => a.remainingPercent! <= b.remainingPercent! ? a : b);
@@ -45,30 +46,44 @@ export function scopedCapacity(account: Account, route: Route, windows: Window[]
   return { remaining, modelOnly: !!lowest.appliesTo, code: remaining <= 20 ? 'low_capacity' : undefined };
 }
 
-export type Facts = { catalog?: Model[] | null; capacity?: Capacity };
+type MemberFacts = { catalog?: Model[] | null; capacity?: Capacity };
+export type Facts = MemberFacts & { members?: MemberFacts[]; selected?: number };
 type Reason = 'no_route' | 'group' | Provider | 'unchecked' | 'failed' | 'default' | 'ultra' | 'persistent' |
   'unranked' | 'singleton' | 'unconfirmed' | 'unsupported' | Capacity['code'];
-export type Eligibility = Capacity & { ok: boolean; reason?: Reason; neighbours: string[]; catalogRevision?: string };
+export type Eligibility = Capacity & { ok: boolean; reason?: Reason; neighbours: string[]; catalogRevision?: string;
+  provider?: Provider; exactModel?: string };
 
-export function primaryEligibility(config: Config, cls: Class, { catalog, capacity }: Facts): Eligibility {
+export function primaryEligibility(config: Config, cls: Class, facts: Facts, pausedMember?: number): Eligibility {
   const route = cls.routes[0];
   const unavailable = (reason: Reason) => ({ ok: false, reason, neighbours: [] });
   if (!route) return unavailable('no_route');
-  if ('group' in route) return unavailable('group');
-  const account = config.accounts.find(item => item.id === route.account);
-  if (account?.provider !== 'codex') return unavailable(account?.provider ?? 'no_route');
-  if (!catalog) return unavailable(catalog === null ? 'failed' : 'unchecked');
-  const entry = catalog.find(model => model.id === route.model);
+  const group = 'group' in route ? config.groups?.find(item => item.name === route.group) : undefined;
+  const ids = 'account' in route ? [route.account] : group?.accounts ?? [];
+  const provider = config.accounts.find(item => item.id === ids[0])?.provider;
+  if (group && provider !== 'claude') return unavailable('group');
+  if (provider !== 'codex' && provider !== 'claude') return unavailable(provider ?? 'no_route');
+  const members = group ? facts.members ?? [] : [facts];
+  if (members.some(item => item.catalog === null)) return unavailable('failed');
+  if (members.length !== ids.length || members.some(item => !item.catalog)) return unavailable('unchecked');
   const saved = route.effort;
-  if (!saved || saved === 'default') return unavailable('default');
-  if (saved === 'ultra' || saved === 'persistent') return unavailable(saved);
-  if (!entry || !isModel(route.model) || !entry.efforts.includes(saved)) return unavailable('unsupported');
-  if (!entry.comparison?.ordered.includes(saved) || !isLevel(saved)) return unavailable('unranked');
-  if (entry.comparison.exactModel !== route.model) return unavailable('unsupported');
-  const choices = neighbours(entry, saved);
-  if (!choices.length) return unavailable('singleton');
-  const catalogRevision = digest([route.model, entry.comparison.ordered, entry.comparison.confirmable, choices]);
-  const reason = !entry.comparison.confirmable ? 'unconfirmed' : capacity?.code ??
+  const entries = members.flatMap(item => item.catalog!.find(model => model.id === route.model) ?? []);
+  if (entries.length !== ids.length || !isModel(route.model)) return unavailable('unsupported');
+  const exactModel = entries[0].comparison?.exactModel;
+  if (!isModel(exactModel) || (provider === 'codex' && exactModel !== route.model) ||
+      entries.some(entry => entry.comparison?.exactModel !== exactModel)) return unavailable('unsupported');
+  const limited = (reason: Reason) => ({ ...unavailable(reason), provider, exactModel });
+  if (!saved || saved === 'default') return limited('default');
+  if (saved === 'ultra' || saved === 'persistent') return limited(saved);
+  if (entries.some(entry => !entry.efforts.includes(saved))) return limited('unsupported');
+  if (!isLevel(saved) || entries.some(entry => !entry.comparison!.ordered.includes(saved))) return limited('unranked');
+  // Intersect neighbours, not catalogs. One member's intermediate step must never be skipped.
+  const choices = neighbours(entries[0], saved).filter(level => entries.every(entry => neighbours(entry, saved).includes(level)));
+  if (!choices.length) return limited(group ? 'unsupported' : 'singleton');
+  const confirmable = entries.every(entry => entry.comparison!.confirmable);
+  const catalogRevision = digest(provider === 'codex' ? [route.model, entries[0].comparison!.ordered, confirmable, choices]
+    : [provider, exactModel, entries.map(entry => entry.comparison!.ordered), confirmable, choices]);
+  const capacity = group ? members[(pausedMember ?? facts.selected ?? 1) - 1]?.capacity : facts.capacity;
+  const reason = !confirmable ? (provider === 'claude' ? 'claude' : 'unconfirmed') : capacity?.code ??
     (capacity?.remaining === undefined || !(capacity.remaining > 20 && capacity.remaining <= 100) ? 'unknown_capacity' : undefined);
-  return { ...capacity, ok: !reason, reason, neighbours: choices, catalogRevision };
+  return { ...capacity, ok: !reason, reason, neighbours: choices, catalogRevision, provider, exactModel };
 }

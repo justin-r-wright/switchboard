@@ -147,7 +147,7 @@ function category(run: RunLog | undefined, level: Level): Category {
   if (run.attempts.length > 1) return 'fallback';
   if (first.outcome !== 'ok' || run.outcome !== 'ok') return 'error';
   if (first.adaptive?.level !== level || first.effortRan !== level || first.effortConfirmed !== true ||
-      first.modelConfirmed !== true || first.modelRan !== first.model) return 'mismatch';
+      first.modelConfirmed !== true || first.modelRan !== (first.resolvedModel ?? first.model)) return 'mismatch';
   return 'eligible';
 }
 
@@ -207,7 +207,8 @@ export function jobResult(root: string, level: Level, runs: Map<string, RunLog>,
     .sort((a, b) => Date.parse(a.started) - Date.parse(b.started));
   const last = chain.at(-1);
   const agents = new Set(chain.map(run => run.origin?.agentId ?? ''));
-  const jobCategory = agents.size > 1 ? 'ambiguous' as const
+  const accounts = new Set(chain.map(run => run.attempts[0]?.account));
+  const jobCategory = agents.size > 1 || accounts.size > 1 ? 'ambiguous' as const
     : chain.some(run => classify(run, level) === 'mismatch') ? 'mismatch' as const : classify(last, level);
   const records = chain.flatMap(run => evidence.verdicts.get(run.run) ?? []);
   const { verdict, sources } = combine(records);
@@ -400,8 +401,8 @@ function historyCategory(model: string) {
 }
 
 // Count each task once. Only confirmed observations from a single saved member can support a comparison.
-export function evaluateHistory({ className, model, accounts, saved, neighbours, runs, records, since }: {
-  className: string; model: string; accounts: { id: string; provider: Provider }[]; saved: string; neighbours: Level[];
+export function evaluateHistory({ className, model, alias, accounts, saved, neighbours, runs, records, since }: {
+  className: string; model: string; alias?: string; accounts: { id: string; provider: Provider }[]; saved: string; neighbours: Level[];
   runs: Iterable<RunLog>; records: Iterable<Evidence>; since: number;
 }): HistoryResult {
   const all = new Map([...runs].map(run => [run.run, run]));
@@ -412,7 +413,7 @@ export function evaluateHistory({ className, model, accounts, saved, neighbours,
   for (const run of all.values()) {
     const first = run.attempts[0];
     if (run.class !== className || !(Date.parse(run.started) >= since) || run.trial || !first ||
-        first.adaptive?.kind === 'trial' || first.model !== model || fixRuns.has(run.run) ||
+        first.adaptive?.kind === 'trial' || ((first.resolvedModel ?? first.model) !== model && first.model !== alias) || fixRuns.has(run.run) ||
         !accounts.some(account => account.id === first.account && account.provider === first.provider)) continue;
     const key = run.origin?.taskId ? `${run.platform}:${run.origin.taskId}` : run.run;
     (chains.get(key) ?? chains.set(key, []).get(key)!).push(run);
@@ -436,7 +437,7 @@ export function evaluateHistory({ className, model, accounts, saved, neighbours,
     }
     const level = first.effortRan;
     if (!isLevel(level) || later.some(run => run.attempts[0].effortRan !== level)) continue;
-    const group = [root.platform, root.origin?.agentId ?? '', root.size ?? 'unknown'].join('|');
+    const group = [root.platform, root.origin?.agentId ?? '', root.size ?? 'unknown', ...(accounts.length > 1 ? [member + 1] : [])].join('|');
     const job = jobResult(root.run, level, all, new Map([[root.run, later]]), evidence, { group, pair: 0, slot: 0 }, classify);
     if (chain.some(run => run.attempts.length > 1)) job.category = 'fallback';
     byMember[member].push(job);
@@ -450,8 +451,8 @@ export function evaluateHistory({ className, model, accounts, saved, neighbours,
     });
   });
   const result: HistoryResult = { rows, unconfirmed: [...missing.values()], suggested: null };
-  if (accounts.length !== 1) return result;
-  const jobs = byMember[0];
+  if (!accounts.length || (accounts.length > 1 && accounts.some(account => account.provider !== 'claude'))) return result;
+  const jobs = byMember.flat();
   const baseline = arm(saved, jobs);
   // Neighbours arrive in rank order. Equal savings retain the lower rank.
   for (const level of neighbours) {
