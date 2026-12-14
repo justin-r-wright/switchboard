@@ -41,6 +41,8 @@ export function scopedCapacity(account: Account, route: Route, windows: Window[]
   if (empty) return { code: 'cap', remaining: 0, resetAt: empty.resetAt, modelOnly: !!empty.appliesTo };
   if (account.provider === 'claude' && !relevant.some(window => !window.appliesTo)) return { code: 'unknown_capacity' };
   if (account.provider === 'agy' && !relevant.some(window => window.appliesTo)) return { code: 'unknown_capacity' };
+  if (account.provider === 'opencode-go' && ['five_hour', 'weekly', 'monthly'].some(name =>
+    !relevant.some(window => !window.appliesTo && window.name === name))) return { code: 'unknown_capacity' };
   if (!relevant.length || relevant.some(({ remainingPercent: value }) =>
     value === undefined || !Number.isFinite(value) || value < 0 || value > 100)) return { code: 'unknown_capacity' };
   const lowest = relevant.reduce((a, b) => a.remainingPercent! <= b.remainingPercent! ? a : b);
@@ -64,7 +66,8 @@ export function primaryEligibility(config: Config, cls: Class, facts: Facts, pau
   const account = config.accounts.find(item => item.id === ids[0]);
   const provider = account?.provider;
   if (group && provider !== 'claude') return unavailable('group');
-  if (provider !== 'codex' && provider !== 'claude' && !(provider === 'agy' && account?.riskAccepted)) {
+  if (provider !== 'codex' && provider !== 'claude' && !(provider === 'agy' && account?.riskAccepted) &&
+      !(provider === 'opencode-go' && account?.overageOffConfirmed)) {
     return unavailable(provider ?? 'no_route');
   }
   const members = group ? facts.members ?? [] : [facts];
