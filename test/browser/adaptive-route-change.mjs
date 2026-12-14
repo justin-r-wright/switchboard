@@ -137,9 +137,15 @@ test('Adaptive Thinking respects changed primaries after a return to the origina
       await page.locator('#route-0-summary').press('Enter');
       await page.locator('#route-0-effort-' + level).press('Space');
       await ready(panel(page), 'Save or discard your changes to change Adaptive Thinking.');
-      const saved = page.waitForResponse(r => r.url() === url + '/api/config' && r.request().method() === 'PUT');
-      await page.locator('#save-config').press('Enter');
-      assert.equal((await saved).status(), 200);
+      // Route validation redraws the save bar. Send Enter only once the refreshed control is enabled.
+      await page.waitForLoadState('networkidle');
+      const saveButton = page.locator('#save-config:enabled');
+      await saveButton.waitFor();
+      const [saved] = await Promise.all([
+        page.waitForResponse(r => r.url() === url + '/api/config' && r.request().method() === 'PUT'),
+        saveButton.press('Enter'),
+      ]);
+      assert.equal(saved.status(), 200);
       await page.waitForLoadState('networkidle');
       await page.locator('#route-0-summary[aria-label*="' + level + '"]').waitFor();
       await panel(page).locator('.adp-trio').waitFor();

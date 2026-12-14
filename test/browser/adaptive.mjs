@@ -377,7 +377,10 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
     classState: { paused: { code: 'low_capacity', at: new Date().toISOString(), remaining: 10 } } });
   const low = join(configHome, 'switchboard', 'adaptive', 'config.json');
   const refreshCapacity = async () => {
-    const check = await fetch(url + '/api/doctor', { headers });
+    // A page reload starts a full check. A targeted check queues behind it instead of sharing its older reading.
+    const { revision } = await (await fetch(url + '/api/config', { headers })).json();
+    const check = await fetch(url + '/api/account-check', { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account: 'codex', revision }) });
     assert.equal(check.status, 200);
     return (await check.json()).accounts[0].windows[0].remainingPercent;
   };
