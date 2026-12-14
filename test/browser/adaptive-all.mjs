@@ -62,9 +62,9 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
     const [name, value] = headers.Cookie.split('=');
     await page.context().addCookies([{ name, value, url }]);
     await page.addInitScript(proof => localStorage.setItem('switchboard-browser-proof', proof), headers['Switchboard-Browser-Proof']);
-    const shot = async key => {
+    const shot = async (key, target = page) => {
       const dir = process.env.SWITCHBOARD_BROWSER_SCREENSHOTS;
-      if (dir) await page.screenshot({ path: join(dir, key + '-' + width + '.png') });
+      if (dir) await target.screenshot({ path: join(dir, key + '-' + width + '.png') });
     };
     const rows = page.locator('#class-list .cl');
     const compose = rows.first();
@@ -81,6 +81,8 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
       if (width === 375 && await page.locator('#back-classes').isVisible()) await back();
     };
     await open();
+    const trialHelp = 'Experiment and Automatic wait until Codex confirms which level each job ran.';
+    assert.equal(await page.locator('.ws').getByText(trialHelp, { exact: true }).count(), 0);
     await page.locator('#allExperiment').press('Enter');
     await focus('sheetTitle');
     assert.equal(await page.locator('[aria-label="Trials"] li').count(), 7);
@@ -149,6 +151,7 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
       }
       await compose.click();
       await expectText('#adaptive-panel', 'Stop & revert all didn’t finish here.');
+      await expectText('#adaptive-undo-help', 'Undo goes back to Medium for compose and marks it Custom, so Automatic leaves it alone.');
       if (branch === 'retry') {
         await page.locator('#adaptive-undo').click();
         await expectText('#adaptive-panel', 'You set this class yourself.');
@@ -203,6 +206,20 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
         await expectText('#class-select-0', 'Medium runs next');
         await page.evaluate(() => window.scrollTo(0, 0));
         await shot('inherited');
+        await rows.nth(1).click();
+        await expectText('#adaptive-panel', 'Each eligible job runs once. When the trial picks a winner, draft-16 switches to it.');
+        const progress = page.locator('#adaptive-panel .adp-prog');
+        await expectText('#adaptive-panel .adp-prog', 'Ends ');
+        if (width === 375) assert.ok(await progress.evaluate(node => {
+          const bar = node.querySelector('progress').getBoundingClientRect();
+          return bar.width === node.clientWidth && bar.width === 283 && bar.height === 12 &&
+            bar.top >= node.querySelector('span').getBoundingClientRect().bottom;
+        }));
+        await page.locator('#adaptive-panel summary').filter({ hasText: 'Trial rules' }).press('Enter');
+        await expectText('#adaptive-panel details[open]', 'Random order within each pair');
+        if (process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) await page.locator('#toast').waitFor({ state: 'hidden' });
+        await shot('trial-rules', page.locator('#adaptive-panel'));
+        await back();
       }
     }
     // No eligible trials, then an entirely Custom list. The selected mode remains
@@ -239,6 +256,42 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
     await expectText('#sheetTitle', 'Stop compose?');
     await confirm();
     await expectText('#announcer', 'Adaptive Thinking is off for compose. Persistent runs next.');
+
+    // Without execution confirmation, the reason stays visible even when mode counts replace the tally.
+    const unconfirmed = structuredClone(config);
+    unconfirmed.accounts[0].home = 'adaptive-unconfirmed';
+    saveConfig(unconfirmed);
+    makeCodexHomes(process.env.XDG_CONFIG_HOME, unconfirmed);
+    rmSync(adaptivePath(), { force: true });
+    await open();
+    await expectText('#availability', 'No class can run an experiment yet.');
+    await expectText('#class-select-1', 'gpt-6.2-sol doesn’t list Max');
+    for (const mode of ['Off', 'Recommend']) {
+      if (mode === 'Recommend') {
+        await page.locator('#allRecommend').press('Enter');
+        await confirm();
+        await expectText('#availability', '15 Recommend');
+      }
+      const reason = page.locator('.ws .adp-fine').filter({ hasText: trialHelp });
+      assert.ok(await reason.isVisible());
+      for (const target of ['Experiment', 'Automatic']) {
+        const button = page.locator('#all' + target);
+        assert.ok(await button.isDisabled());
+        assert.equal(await button.getAttribute('title'), trialHelp);
+        const help = await button.getAttribute('aria-describedby');
+        assert.equal(await page.locator('#' + help).textContent(), trialHelp);
+      }
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await shot('production-' + mode);
+    }
+    await rows.nth(1).click();
+    await expectText('#adaptive-panel', 'Codex’s model list doesn’t include Max for gpt-6.2-sol. Check models again, or save a level it lists.');
+    await back();
+    await compose.click();
+    await expectText('#adaptive-eligibility', 'Experiment · Codex isn’t confirming which model and level ran');
+    assert.equal(await page.locator('#adaptive-mode-experiment').count(), 0);
+    await shot('production-panel', page.locator('#adaptive-panel'));
     assert.deepEqual(errors, []);
     await page.context().close();
   }

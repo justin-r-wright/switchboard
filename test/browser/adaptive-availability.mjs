@@ -60,12 +60,38 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
     assert.equal(await rows.getByText('No experiments on OpenCode Go yet').count(), 2);
     assert.equal(await rows.getByText('No experiments on Antigravity yet').count(), 1);
     assert.equal(await rows.getByText('Persistent can’t be compared').count(), 1);
-    const shot = async key => {
+    const shot = async (key, target = page) => {
       const dir = process.env.SWITCHBOARD_BROWSER_SCREENSHOTS;
-      if (dir) await page.screenshot({ path: join(dir, key + '-' + width + '.png') });
+      if (dir) await target.screenshot({ path: join(dir, key + '-' + width + '.png') });
     };
     await shot('classes');
-    await rows.first().focus();
+    assert.equal(await page.getByRole('button', {
+      name: /^sample-8 Claude Code · Group · Auto · 2 accounts haiku · High saved Off No experiments on groups yet$/,
+    }).count(), 1);
+
+    const availability = '**/api/adaptive/availability';
+    for (const stay of [false, true]) {
+      await page.route(availability, route => route.abort());
+      await page.reload();
+      await page.waitForLoadState('networkidle');
+      await page.unroute(availability);
+      const retry = page.locator('#availability').getByRole('button', { name: 'Try again' });
+      await retry.focus();
+      await page.evaluate(() => {
+        window.messages = [];
+        const live = document.querySelector('#announcer');
+        new MutationObserver(() => window.messages.push(live.textContent)).observe(live, { childList: true });
+      });
+      await page.route(availability, async route => {
+        if (!stay) await rows.nth(2).focus();
+        await route.continue();
+      }, { times: 1 });
+      await retry.press('Enter');
+      await page.locator('#availability').getByText('7 of 15').waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement.id), stay ? 'class-select-0' : 'class-select-2');
+      assert.deepEqual(await page.evaluate(() => window.messages), stay ? ['7 of 15 classes can run an experiment.'] : []);
+      if (stay) await shot('availability-retry');
+    }
     for (let i = 0; i < 15; i++) {
       assert.equal(await page.evaluate(() => document.activeElement.id), 'class-select-' + i);
       await page.keyboard.press(i % 2 ? 'Space' : 'Enter');
@@ -74,7 +100,12 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
       assert.equal(await page.evaluate(() => document.activeElement.id), width === 375 ? 'back-classes' : 'adaptive-heading');
       assert.equal(await panel.locator('#adaptive-mode-recommend').isEnabled(), true);
       assert.equal(await panel.locator('#adaptive-history').isVisible(), true);
-      assert.equal(await panel.locator('#adaptive-mode-experiment').isEnabled(), i < 7, width + ' row ' + i + ': ' + await panel.innerText());
+      assert.equal(await panel.locator('#adaptive-mode-experiment:enabled').count(), i < 7 ? 1 : 0);
+      if (i >= 7) {
+        assert.equal(await panel.locator('#adaptive-mode-experiment').count(), 0);
+        assert.match(await panel.locator('.adp-modes').innerText(), /Off.*Recommend.*Experiment · .*Automatic needs/s);
+        if (i === 8) await shot('group', panel);
+      }
       assert.equal(await panel.getByText('Automatic needs a finished trial with a winner.').count(), 1);
       if (i < 2) {
         await page.locator('#adaptive-mode-experiment').press('Space');
@@ -86,10 +117,11 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
         await shot(i ? 'edge' : 'compare');
         await page.keyboard.press('Escape');
         assert.equal(await panel.locator('#adaptive-start').count(), 0);
+        assert.ok(await panel.isVisible());
       }
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-      if (width === 375) await page.locator('#back-classes').press('Enter');
-      else await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'class-select-' + i);
       await page.keyboard.press('Tab');
     }
     assert.deepEqual(errors, []);

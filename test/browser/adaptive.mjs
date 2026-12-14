@@ -119,7 +119,8 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await analytics(page);
   await ready(results(page), 'No trial yet');
   await page.locator('#adaptive-results-history').click();
-  await ready(results(page), 'No comparable past runs yet.');
+  await ready(results(page), 'No comparable past runs yet');
+  await ready(results(page), 'History counts this class’s finished primary runs on gpt-6.2-sol from the last 30 days, at a confirmed level.');
   assert.equal(await results(page).getByText(/\d+\/\d+/).count(), 0, 'an empty profile shows no sample figures');
 
   // Off and Recommend send the same request and leave saved settings alone.
@@ -266,6 +267,7 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await page.locator('#adaptive-enable').click();
   await ready(panel(page), 'Automatic is on. High runs next.');
   await ready(panel(page), 'Automatic · High');
+  await ready(panel(page), 'Undo goes back to XHigh and keeps Adaptive Thinking on.');
   await job('automatic-1');
   const automaticRun = latest();
   assert.equal(efforts().at(-1), 'high');
@@ -420,7 +422,7 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   seedTrial(stateHome, { closed: false, classState: { paused: { code: 'mismatch', at: new Date().toISOString() } } });
   await page.reload();
   await panel(page).locator('.adp-trio').waitFor();
-  await ready(panel(page), 'Codex didn’t confirm the assigned model and level. This job was excluded.');
+  await ready(panel(page), 'Paused because Codex didn’t confirm the assigned model and level. That job doesn’t count. XHigh runs next.');
 
   // Recommend: strong same-model history suggests High, XHigh still runs, and nothing offers to apply it.
   const history = buildHistory();
@@ -495,6 +497,27 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await shot(narrow, '#adaptive-results', 'adaptive-history-375');
   assert.equal(await narrow.locator('.adp-transpose').first().isVisible(), true);
   assert.equal(await narrow.locator('.adp-breaks').first().isVisible(), false);
+
+  // Only a mix of missing confirmations needs a breakdown. Never show a zero chip.
+  for (const [missing, reason, chips] of [
+    [['model'], 'which model these runs used', []],
+    [['level'], 'which level these runs used', []],
+    [['both'], 'which model or level these runs used', []],
+    [['model', 'level'], 'the model, the level or both for these runs', ['Model · 1', 'Level · 1']],
+    [['level', 'both', 'both'], 'the model, the level or both for these runs', ['Level · 1', 'Both · 2']],
+  ]) {
+    const sample = buildHistory({ count: { high: missing.length }, patch: (_, index) => ({
+      attempt: { modelConfirmed: missing[index] === 'level', effortConfirmed: missing[index] === 'model' },
+    }) });
+    writeState(stateHome, sample.runs, { version: 2, classes: {}, evidence: sample.evidence });
+    await narrow.reload();
+    await analytics(narrow);
+    await narrow.locator('#adaptive-results-history').click();
+    const block = results(narrow).locator('.adp-stack').filter({ hasText: 'Unconfirmed ·' });
+    await ready(block, `Codex didn’t confirm ${reason}, so they aren’t counted.`);
+    assert.deepEqual(await block.locator('.chip').allTextContents(), chips);
+    assert.equal(await fits('#adaptive-results'), 0);
+  }
   // Run feedback fits at 375px with two checks that disagree and a failed save waiting for Retry.
   writeState(stateHome, [...seeded.runs, checked]);
   for (const [source, verdict] of [['test', 'worked'], ['verifier', 'failed']]) {

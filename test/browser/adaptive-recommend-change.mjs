@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { capturePanel } from './capture-panel.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'switchboard-adaptive-browser-'));
 const configHome = join(root, 'config');
@@ -110,20 +111,6 @@ test('Recommend belongs to the current saved primary, with or without an earlier
       console.log(width, ok ? 'PASS' : 'FAIL', id, JSON.stringify(observed));
       if (!ok) failures.push(width + ' ' + id);
     }
-    async function capture(page, key, area = page.locator('.card.rt:has(#adaptive-panel)')) {
-      if (!process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) return;
-      await area.waitFor();
-      await page.getByText('Loading run history…',{exact:true}).waitFor({ state:'hidden' });
-      await area.waitFor();
-      const overflow = await area.evaluate(n => Math.max(n.scrollWidth - n.clientWidth, document.documentElement.scrollWidth - innerWidth));
-      assert.ok(overflow <= 1, key + ' overflow ' + overflow);
-      const clip = await area.evaluate(n => {
-        const r = n.getBoundingClientRect();
-        return { x:r.left + scrollX, y:r.top + scrollY, width:r.width, height:r.height };
-      });
-      await page.screenshot({ animations: 'disabled', fullPage:true, clip,
-        path: join(process.env.SWITCHBOARD_BROWSER_SCREENSHOTS, key + '-' + width + '.png') });
-    }
     async function setEffort(page, level) {
       await page.locator('#route-0-summary').press('Enter');
       // The route redraws once its model scan settles, which can move focus between Space keydown and keyup.
@@ -162,7 +149,7 @@ test('Recommend belongs to the current saved primary, with or without an earlier
         alert:await page.locator('#alerter').textContent(),
         oldTrial:state.trial?.saved,
       };
-      await capture(page, key, where);
+      await capturePanel(page, width, key, where);
       return info;
     };
     for (const [key, level, start] of [['A','high','automatic'],['B','medium','automatic'],
@@ -183,7 +170,7 @@ test('Recommend belongs to the current saved primary, with or without an earlier
       } else if(start === 'fresh'){
         assert.equal(await optIn(page),'recommend');
       }
-      await capture(page,key+'1');
+      await capturePanel(page, width, key+'1');
       await setEffort(page,level);
       const changed = await read(page,key+'2');
       check(key+'2 Saving a changed primary turns the class Off',
