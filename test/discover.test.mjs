@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { discoverAccounts, saveConfig } from '../dist/index.js';
 import { configPath } from '../dist/config.js';
 import { recordCap, statePath } from '../dist/state.js';
+import { fakeAgySignIn } from './fixtures/agy.mjs';
 
 const childProcess = createRequire(import.meta.url)('node:child_process');
 
@@ -37,7 +38,7 @@ function isolate(t) {
     process.chdir(cwd);
     rmSync(root, { recursive: true, force: true });
   });
-  mkdirSync(home);
+  fakeAgySignIn(home);
   return { root, home, config, state };
 }
 
@@ -195,7 +196,7 @@ test('discovery probes sign-in and billing state for unconfirmed OpenCode Go and
   assert.equal(agy.check.blocked, false);
 
   const enabledHome = join(root, 'enabled');
-  mkdirSync(enabledHome, { recursive: true });
+  fakeAgySignIn(enabledHome);
   process.env.HOME = enabledHome;
   const withCredits = await discoverAccounts([]);
   const agyCredits = withCredits.find(account => account.provider === 'agy');

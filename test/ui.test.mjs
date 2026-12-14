@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { connectUi, uiHeaders } from './ui-access.mjs';
 import { startOAuthMcpFixture } from './fixtures/oauth-mcp-server.mjs';
+import { fakeAgySignIn } from './fixtures/agy.mjs';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -503,8 +504,8 @@ test('usage coalesces cached reads and retains the last capped snapshot after a 
   const root = isolate(t);
   const home = join(root, 'usage-fixture');
   const second = join(root, 'other', 'usage-fixture');
-  mkdirSync(home);
-  mkdirSync(second, { recursive: true });
+  fakeAgySignIn(home);
+  fakeAgySignIn(second);
   mkdirSync(join(root, 'go', 'data', 'opencode'), { recursive: true });
   writeFileSync(
     join(root, 'go', 'data', 'opencode', 'auth.json'),
@@ -2044,7 +2045,7 @@ test('Analytics records provider switch when preflight outage skips primary and 
   const root = isolate(t);
   const agyHome = join(root, 'preflight-outage');
   const claudeHome = join(root, 'ok');
-  mkdirSync(agyHome);
+  fakeAgySignIn(agyHome);
   mkdirSync(claudeHome);
   saveConfig({
     version: 1,
@@ -2115,6 +2116,7 @@ test('Analytics reports token categories and coverage across providers, capped a
   const claudeCappedHome = join(root, 'claude-capped', 'usage-capped');
   const claudeOkHome = join(root, 'claude-ok', 'ok');
   for (const dir of [agyHome, goHome, claudeCappedHome, claudeOkHome]) mkdirSync(dir, { recursive: true });
+  fakeAgySignIn(agyHome);
   mkdirSync(join(goHome, 'data', 'opencode'), { recursive: true });
   writeFileSync(
     join(goHome, 'data', 'opencode', 'auth.json'),
@@ -2531,6 +2533,7 @@ test('Claude hashes primary and late child session IDs on disk and over authenti
 
 test('Antigravity session IDs are hashed in stored and served run telemetry', async t => {
   const root = isolate(t);
+  fakeAgySignIn(join(root, 'usage-private'));
   const parent = '781a3967-41cd-4893-a2d9-753834d6e2fb';
   const child = '047eaa5c-f418-441d-bc7e-f5ec3e774a40';
   const parentHash = createHash('sha256').update(parent).digest('hex');
@@ -2888,7 +2891,8 @@ test('saved account checks return provider-specific sign-in instructions and kee
     { id: 'broken', provider: 'claude', home: '~/broken', bin: '/missing/claude' },
     { id: 'setup', provider: 'agy', home: '~/agy-available' },
   ];
-  const { requestApi, revision } = await recoveryServer(t, accounts);
+  const { root, requestApi, revision } = await recoveryServer(t, accounts);
+  fakeAgySignIn(join(root, 'home', 'agy-available'));
   const { accounts: checked } = await (await requestApi('doctor')).json();
   assert.deepEqual(checked.slice(0, 4).map(({ signIn }) => signIn.reason + ' ' + signIn.folder + '.'), [
     'No Claude Code sign-in in ~/.config/claude-signed-out.',

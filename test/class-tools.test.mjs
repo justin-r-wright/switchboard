@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
+import { fakeAgySignIn } from './fixtures/agy.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { appReferences, classToolsView, defaultToolCwd, mergeRunTools, resolveClassTools, toolReferences } from '../dist/class-tools.js';
@@ -145,6 +146,7 @@ function isolated(t, routes = [['claude', 'mcp-snapshot']]) {
       ...(opencode && { overageOffConfirmed: true }), ...(provider === 'agy' && { riskAccepted: true }) };
     const accountDir = join(config, 'switchboard', mode);
     mkdirSync(accountDir, { recursive: true });
+    if (provider === 'agy') fakeAgySignIn(accountDir);
     if (opencode) atomicJson(join(accountDir, 'data/opencode/auth.json'), { 'opencode-go': { type: 'api', key: 'fixture-go-key' } });
     return account;
   });

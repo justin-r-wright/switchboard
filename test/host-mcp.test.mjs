@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { claudeConfigServers } from '../dist/mcp.js';
+import { fakeAgySignIn } from './fixtures/agy.mjs';
 
 const shim = fileURLToPath(new URL('../dist/shim/claude.js', import.meta.url));
 const goUsageStub = fileURLToPath(new URL('./go-usage-stub.mjs', import.meta.url));
@@ -39,6 +40,7 @@ function fixture(t, routes, requiredHostTools) {
     const opencode = provider === 'opencode-go';
     const bin = fileURLToPath(new URL('./fake-cli/' + (opencode ? 'opencode' : provider), import.meta.url));
     mkdirSync(join(config, mode), { recursive: true });
+    if (provider === 'agy') fakeAgySignIn(join(config, mode));
     if (opencode) {
       const auth = join(config, mode, 'data', 'opencode');
       mkdirSync(auth, { recursive: true });
