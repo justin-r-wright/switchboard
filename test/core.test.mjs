@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { fakeAgySignIn } from './fixtures/agy.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -59,6 +60,9 @@ function fixture(t, accounts, classes, { git = false, nodeArgs: fixtureNodeArgs 
   if (git) execFileSync('git', ['init', '-q', ...(git === 'empty' ? ['--template='] : [])], { cwd });
   function config(next = classes) { saveConfig({ version: 1, accounts, classes: next }); }
   if (classes) config();
+  for (const account of accounts.filter(account => account.provider === 'agy')) {
+    if (!account.home.startsWith('/')) fakeAgySignIn(join(root, 'config', 'switchboard', account.home));
+  }
   for (const account of accounts.filter(account => account.provider === 'codex')) {
     if (!account.home.startsWith('/')) mkdirSync(join(root, 'config', 'switchboard', account.home), { recursive: true });
   }
@@ -2221,6 +2225,7 @@ test('catchable signals stop each provider and clean its root, while SIGKILL lea
       mkdirSync(home, { recursive: true });
       const sentinel = join(home, 'fixture');
       writeFileSync(sentinel, 'account data');
+      const accountFiles = readdirSync(home, { recursive: true }).sort();
       for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM', 'SIGKILL']) {
         const run = startGatedShim(f);
         const active = await run.ready();
@@ -2239,7 +2244,7 @@ test('catchable signals stop each provider and clean its root, while SIGKILL lea
           }
           assert.equal(git(f.cwd, 'status', '--porcelain'), '');
           assert.equal(existsSync(join(f.cwd, '.git', 'info')), false);
-          assert.deepEqual(readdirSync(home), ['fixture']);
+          assert.deepEqual(readdirSync(home, { recursive: true }).sort(), accountFiles);
           assert.equal(readFileSync(sentinel, 'utf8'), 'account data');
         } finally {
           if (signal === 'SIGKILL') {
@@ -4664,6 +4669,7 @@ exit 0
   function makeHome(provider, name) {
     const dir = join(root, 'accounts', provider, name);
     mkdirSync(dir, { recursive: true });
+    if (provider === 'agy') fakeAgySignIn(dir);
     if (provider === 'opencode-go') {
       const data = join(dir, 'data', 'opencode');
       mkdirSync(data, { recursive: true });
@@ -4745,6 +4751,7 @@ test('saved accounts without bin, discovered accounts, and templates launch trus
   }
 
   // (b) Find accounts -> Add -> Save -> reload.
+  fakeAgySignIn(ctx.home);
   mkdirSync(join(ctx.home, '.claude'), { recursive: true });
   writeFileSync(join(ctx.home, '.claude', '.claude.json'), '{}');
   mkdirSync(join(ctx.home, '.codex'), { recursive: true });

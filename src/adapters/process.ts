@@ -1,5 +1,6 @@
 // Process-group handling adapted from rodolfonobrega/agentbridge @4cbffb1, src/core/spawn.ts (MIT).
 import { spawn, type ChildProcess } from 'node:child_process';
+import { statSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
@@ -28,7 +29,17 @@ export function gitLookupEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-export function environment(account: Account): NodeJS.ProcessEnv {
+function hasAgySignIn(home: string | undefined): boolean {
+  if (!home) return false;
+  try {
+    const token = statSync(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'));
+    return token.isFile() && token.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function environment(account: Account, overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env = gitLookupEnv();
   for (const [key, value] of Object.entries(process.env)) {
     if (key.startsWith('MULTICA_')) env[key] = value;
@@ -52,7 +63,13 @@ export function environment(account: Account): NodeJS.ProcessEnv {
       env.HOME = account.home;
       break;
   }
-  return env;
+  const childEnv = { ...env, ...overrides };
+  // Even a headless probe can open a browser before agy reports that authentication is required.
+  // Check the child HOME for both adapter launches and CLI version/update commands.
+  if (account.provider === 'agy' && !hasAgySignIn(childEnv.HOME)) {
+    throw new ProviderError({ outcome: 'other', reason: 'agy not signed in' });
+  }
+  return childEnv;
 }
 
 export async function killTree(child: ChildProcess): Promise<void> {
@@ -126,7 +143,7 @@ export function launch(account: RunAccount, args: string[], options: Options = {
       terminalPreflight: true,
     });
   }
-  const env: NodeJS.ProcessEnv = { ...environment(account), ...options.env };
+  const env = environment(account, options.env);
   env.PATH = childPath(env.PATH, checkout);
   const child = spawn(bin, args, {
     cwd: options.cwd,

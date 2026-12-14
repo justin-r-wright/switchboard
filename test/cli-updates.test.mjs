@@ -8,6 +8,7 @@ import { delimiter, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { fakeAgySignIn } from './fixtures/agy.mjs';
 import { detectMethod, lookupLatest } from '../dist/cli-versions.js';
 import { saveConfig } from '../dist/config.js';
 import { runClass } from '../dist/router.js';
@@ -44,6 +45,7 @@ function isolate(t) {
     const home = join(root, 'accounts', id, mode);
     mkdirSync(home, { recursive: true });
     if (provider === 'claude') writeFileSync(join(home, 'cli-version'), '1.0.0');
+    if (provider === 'agy') fakeAgySignIn(home);
     return { id, provider, home, ...(bin && { bin }) };
   }
   return { root, account };
