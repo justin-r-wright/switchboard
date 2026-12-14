@@ -1,25 +1,10 @@
 // Synthetic Adaptive Thinking fixtures. Every run, verdict and timing here is made up for tests.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { adapters } from '../dist/adapters/index.js';
 import { primaryEligibility, primaryKey } from '../dist/adaptive-policy.js';
 import { settingsSnapshot } from '../dist/config.js';
-
-// Only a synthetic adapter can attest the positive path. Keep production's proof gate intact.
-const real = adapters.codex;
-const attest = (account, entry) => {
-  if (entry.comparison && account.bin === codexBin && basename(account.home) !== 'adaptive-unconfirmed') {
-    entry.comparison.confirmable = true;
-  }
-  return entry;
-};
-adapters.codex = {
-  ...real,
-  async listModels(account) { return (await real.listModels(account)).map(entry => attest(account, entry)); },
-  async preflight(account, route, job) { return attest(account, await real.preflight(account, route, job)); },
-};
 
 export const model = 'gpt-6.2-sol';
 export const codexBin = fileURLToPath(new URL('./fake-cli/codex', import.meta.url));
