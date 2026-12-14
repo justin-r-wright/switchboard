@@ -3241,7 +3241,7 @@ function renderSaveBar() {
     errors.size && triedSave ? button('Show first', focusProblem, { class: 'lnk' }) :
       note && el('span', { class: 'muted small lbl-long' }, note),
     el('span', { class: 'sp' }),
-    button('Discard', discard, { class: 'btn ghost', disabled: saving || review }),
+    button('Discard', discard, { id: 'discard-config', class: 'btn ghost', disabled: saving || review }),
     button([saving ? 'Saving…' : 'Save', el('span', { class: 'kbd', 'aria-hidden': 'true' }, '⌘S')], persist,
       { id: 'save-config', class: review ? 'btn' : 'btn pri', disabled: saving || review || !isDirty(),
         'aria-expanded': String(review), 'aria-controls': 'tool-save-check' }));

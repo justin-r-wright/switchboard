@@ -293,11 +293,16 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
     assert.equal(await page.locator('#adaptive-mode-experiment').count(), 0);
     await shot('production-panel', page.locator('#adaptive-panel'));
 
-    // Finish discovery after the user tabs to Save. A locator press would refocus a replaced button.
-    for (const mode of ['Recommend', 'Automatic']) {
-      saveConfig(config);
+    // Finish discovery on either footer button. A locator press would refocus a replaced button.
+    for (const [profile, mode, target] of [
+      [config, 'Recommend', 'Discard'], [config, 'Recommend', 'Save'],
+      [config, 'Automatic', 'Discard'], [config, 'Automatic', 'Save'],
+      [unconfirmed, 'Recommend', 'Discard'],
+    ]) {
+      saveConfig(profile);
       rmSync(adaptivePath(), { force: true });
       await open();
+      if (profile === unconfirmed) assert.ok(await page.locator('#allAutomatic').isDisabled());
       await page.locator('#all' + mode).press('Enter');
       await confirm();
       await compose.click();
@@ -308,13 +313,17 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
       }, { times: 1 });
       await page.locator('#route-0-summary').press('Enter');
       await page.locator('#route-0-effort-high').press('Space');
-      const save = page.locator('#save-config:focus');
-      for (let i = 0; i < 30 && !await save.count(); i++) await page.keyboard.press('Tab');
-      assert.ok(await save.isEnabled());
+      const focused = page.locator('#savebar button:focus').filter({ hasText: target });
+      for (let i = 0; i < 30 && !await focused.count(); i++) await page.keyboard.press('Tab');
+      assert.equal(await focused.count(), 1, 'Tab reaches ' + target);
       assert.ok(await page.locator('#route-0-scan').isDisabled());
       discovery.resolve();
       await page.locator('#route-0-scan:enabled').waitFor({ state: 'attached' });
-      assert.equal(await save.count(), 1, mode + ' retains Save focus at ' + width);
+      assert.equal(await focused.count(), 1, mode + ' retains ' + target + ' focus at ' + width);
+      if (profile === unconfirmed) await shot('discard-focus');
+      if (target === 'Discard') await page.keyboard.press('Tab');
+      assert.equal(await page.locator('#save-config:enabled:focus').count(), 1);
+      if (profile === unconfirmed) await shot('save-focus');
       const puts = [];
       const record = req => {
         if (req.url() === url + '/api/config' && req.method() === 'PUT') puts.push(req);
@@ -326,6 +335,8 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
       assert.equal(puts.length, 1);
       assert.equal((await puts[0].response()).status(), 200);
       assert.equal(JSON.parse(readFileSync(configPath())).classes[0].routes[0].effort, 'high');
+      await open();
+      await expectText('#class-select-0 .sub', '· High saved');
     }
     assert.deepEqual(errors, []);
     await page.context().close();
