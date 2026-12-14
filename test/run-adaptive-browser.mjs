@@ -9,7 +9,7 @@ const tests = fileURLToPath(new URL('./browser/', import.meta.url));
 const stub = new URL('./go-usage-stub.mjs', import.meta.url);
 accessSync(fileURLToPath(stub), constants.R_OK);
 const cases = readdirSync(tests).filter(name => /^adaptive.*\.mjs$/.test(name)).sort();
-for (const name of ['route-change', 'recommend-change', 'prior-trial', 'availability', 'all']) {
+for (const name of ['route-change', 'recommend-change', 'prior-trial', 'availability', 'all', 'claude']) {
   if (!cases.includes('adaptive-' + name + '.mjs')) throw new Error('Missing adaptive case ' + name);
 }
 for (const name of cases) {
