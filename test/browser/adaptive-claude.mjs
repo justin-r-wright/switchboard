@@ -85,7 +85,8 @@ test('Claude group eligibility, exact model, observed history and assigned pair 
     await results.locator('th:visible').filter({ hasText: 'Account 2 · High' }).waitFor();
     assert.match(await results.locator('.adp-filter').textContent(), /Claude Code · Group · claude-opus-example/);
     if (process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) {
-      await results.screenshot({ path: join(process.env.SWITCHBOARD_BROWSER_SCREENSHOTS, 'claude-history-' + width + '.png') });
+      // Usage refreshes can replace the results node while Playwright is waiting for fonts.
+      await page.screenshot({ fullPage: true, path: join(process.env.SWITCHBOARD_BROWSER_SCREENSHOTS, 'claude-history-' + width + '.png') });
     }
     await results.locator('#adaptive-results-trial').click();
     assert.match(await results.locator('.adp-filter').textContent(), /Claude Code · claude-opus-example/);
