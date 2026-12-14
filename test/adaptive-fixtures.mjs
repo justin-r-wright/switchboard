@@ -149,7 +149,7 @@ export function buildHistory({
 export function allClassesConfig() {
   const config = adaptiveConfig({ home: 'adaptive-full' });
   const fake = (id, provider, home) => ({ id, provider, home, bin: fileURLToPath(
-    new URL('../fake-cli/' + (provider === 'opencode-go' ? 'opencode' : provider), import.meta.url)) });
+    new URL('./fake-cli/' + (provider === 'opencode-go' ? 'opencode' : provider), import.meta.url)) });
   config.accounts.push(fake('one', 'claude', 'usage-demo'), fake('two', 'claude', 'usage-soon'),
     fake('go', 'opencode-go', 'go'), fake('google', 'agy', 'google'));
   config.groups = [{ name: 'pair', accounts: ['one', 'two'], mode: 'auto' }];
@@ -164,4 +164,20 @@ export function allClassesConfig() {
   config.classes = primaries.map((primary, index) => ({ name: 'sample-' + index,
     routes: index === 12 ? [primary] : [primary, index < 8 ? claude('high') : codex('high')] }));
   return config;
+}
+
+// Only the synthetic CLI can opt into the unproven Claude stream contract in tests.
+export function confirmingClaude(adapters) {
+  const original = adapters.claude;
+  const fake = fileURLToPath(new URL('./fake-cli/claude', import.meta.url));
+  const confirm = (account, entry) => {
+    if (account.bin === fake && entry.comparison) entry.comparison.confirmable = true;
+    return entry;
+  };
+  adapters.claude = {
+    ...original,
+    async listModels(account) { return (await original.listModels(account)).map(entry => confirm(account, entry)); },
+    async preflight(account, route, job) { return confirm(account, await original.preflight(account, route, job)); },
+  };
+  return () => { adapters.claude = original; };
 }
