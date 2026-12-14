@@ -1,13 +1,15 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import {
-  evaluateHistory, evaluateTrial, evidenceSources, isLevel, sizeBand, jobResult, activeEvidence, recentDrop, rerunIndex, trialDays, trialPairs,
+  evaluateHistory, evaluateTrial, evidenceSources, sizeBand, jobResult, activeEvidence, recentDrop, rerunIndex, trialDays, trialPairs,
   verdicts, type Evidence, type FailureCode, type HistoryResult, type Level, type Trial, type TrialResult,
 } from './adaptive.js';
-import { loadConfig, settingsSnapshot } from './config.js';
+import { isLevel, isModel, primaryEligibility, primaryKey, scopedCapacity, type Eligibility, type Facts } from './adaptive-policy.js';
+import { usageConnection } from './usage.js';
+import { absoluteAccount, loadConfig, settingsSnapshot } from './config.js';
 import type { Repo } from './handoff.js';
 import { readRuns, runIdPattern, statePath, withConfigWrite, type AdaptiveSlot, type RouteLog, type RunLog } from './state.js';
 import { atomicJson, readPrivate, withLock } from './storage.js';
-import type { Class, Config, Job, Preflight, Provider, Route } from './types.js';
+import type { Account, Class, Config, Job, Preflight, Route } from './types.js';
 
 // Adaptive Thinking keeps its own private record. Missing state means Off, so upgrades and new classes
 // never enroll on their own. Config is never rewritten from here.
@@ -22,19 +24,18 @@ export type ClassState = {
   route?: string;
   trial?: Trial;
   applied?: { level: Level; evidence: string; source: 'manual' | 'automatic'; at: string; runs?: string[] };
-  paused?: { code: PauseCode; at: string; remaining?: number };
+  paused?: { code: PauseCode; at: string; remaining?: number; field?: 'model' | 'level' | 'model and level' };
   dismissed?: string;
   undone?: string;
-  disabled?: { code: 'route_changed'; at: string };
+  disabled?: { code: 'route_changed' | 'upgrade'; at: string };
 };
-export type AdaptiveFile = { version: 1; classes: Record<string, ClassState>; evidence: Record<string, Evidence> };
+export type AdaptiveFile = { version: 2; classes: Record<string, ClassState>; evidence: Record<string, Evidence> };
 
 const maxBytes = 16 * 1024 * 1024;
 const maxEvidence = 50_000;
 const maxAdoptedRuns = 200;
-const lowCapacity = 20;
 const dayMs = 24 * 60 * 60 * 1000;
-const empty = (): AdaptiveFile => ({ version: 1, classes: {}, evidence: {} });
+const empty = (): AdaptiveFile => ({ version: 2, classes: {}, evidence: {} });
 
 export class AdaptiveStateError extends Error {}
 export class AdaptiveConflict extends Error {}
@@ -51,10 +52,11 @@ function validRun(value: unknown): value is string | null {
 
 function validTrial(trial: unknown): trial is Trial {
   if (!record(trial) || typeof trial.id !== 'string' || !isLevel(trial.saved) || !isLevel(trial.candidate) ||
-      trial.saved === trial.candidate || typeof trial.model !== 'string' || !Number.isFinite(Date.parse(String(trial.started))) ||
+      trial.saved === trial.candidate || !isModel(trial.model) || trial.provider !== 'codex' ||
+      (trial.catalogRevision !== undefined && !/^[a-f0-9]{64}$/.test(String(trial.catalogRevision))) || !Number.isFinite(Date.parse(String(trial.started))) ||
       !Number.isFinite(Date.parse(String(trial.ends))) || !Array.isArray(trial.pairs) || trial.pairs.length > trialPairs) return false;
   return trial.pairs.every(pair => record(pair) && typeof pair.group === 'string' && Array.isArray(pair.order) &&
-    pair.order.length === 2 && pair.order.every(isLevel) && pair.order[0] !== pair.order[1] &&
+    pair.order.length === 2 && pair.order.includes(trial.saved) && pair.order.includes(trial.candidate) &&
     Array.isArray(pair.runs) && pair.runs.length === 2 && pair.runs.every(validRun) &&
     (pair.tasks === undefined || (Array.isArray(pair.tasks) && pair.tasks.length === 2 &&
       pair.tasks.every(task => task === null || typeof task === 'string'))));
@@ -63,9 +65,12 @@ function validTrial(trial: unknown): trial is Trial {
 function validClass(state: unknown): state is ClassState {
   if (!record(state) || !modes.includes(state.mode as Mode) || !Number.isSafeInteger(state.revision)) return false;
   if (state.trial !== undefined && !validTrial(state.trial)) return false;
+  if (state.mode !== 'off' && (typeof state.route !== 'string' || !/^v2:[a-f0-9]{64}$/.test(state.route))) return false;
+  if ((state.mode === 'automatic' || state.mode === 'experiment') && !state.trial?.catalogRevision) return false;
   const applied = state.applied;
-  if (applied !== undefined && (!record(applied) || !isLevel(applied.level) || typeof applied.evidence !== 'string' ||
-    !['manual', 'automatic'].includes(applied.source as string))) return false;
+  if (applied !== undefined && (!record(applied) || !state.trial || applied.level !== state.trial.candidate || typeof applied.evidence !== 'string' ||
+    !state.trial.closed || (state.mode === 'automatic' ? applied.source !== 'automatic' :
+      state.mode !== 'experiment' || applied.source !== 'manual'))) return false;
   return state.paused === undefined || (record(state.paused) && typeof state.paused.code === 'string');
 }
 
@@ -88,7 +93,25 @@ export function readAdaptive({ readOnly = true } = {}): AdaptiveFile {
   try { parsed = JSON.parse(text); } catch (error) {
     throw new AdaptiveStateError('Adaptive Thinking state is not valid JSON', { cause: error });
   }
-  if (!record(parsed) || parsed.version !== 1 || !record(parsed.classes) || !record(parsed.evidence) ||
+  // A v1 route was neither bound to its connection nor proven for this catalog. Upgrade in
+  // memory only, preserving feedback and dated results without reactivating old decisions.
+  if (record(parsed) && parsed.version === 1 && record(parsed.classes)) {
+    for (const state of Object.values(parsed.classes)) {
+      if (!record(state)) continue;
+      const at = new Date().toISOString();
+      if (record(state.trial)) {
+        state.trial.provider = 'codex';
+        state.trial.closed ??= { at, reason: 'stopped' };
+      }
+      if (state.mode !== 'off') state.disabled = { code: 'upgrade', at };
+      state.mode = 'off';
+      delete state.route;
+      delete state.applied;
+      delete state.paused;
+    }
+    parsed.version = 2;
+  }
+  if (!record(parsed) || parsed.version !== 2 || !record(parsed.classes) || !record(parsed.evidence) ||
       !Object.values(parsed.classes).every(validClass) || !Object.values(parsed.evidence).every(validEvidence)) {
     throw new AdaptiveStateError('Adaptive Thinking state has an unexpected shape');
   }
@@ -109,31 +132,6 @@ export const evidenceKey = (entry: Pick<Evidence, 'run' | 'source' | 'id'>) => `
 
 // ---------- Eligibility ----------
 
-export type Eligibility = { ok: true; route: Route; saved: Level; candidate: Level } |
-  { ok: false; reason: 'no_route' | 'group' | 'provider' | 'level' };
-
-export function primaryEligibility(config: Config, cls: Class): Eligibility {
-  const route = cls.routes[0];
-  if (!route) return { ok: false, reason: 'no_route' };
-  if ('group' in route) return { ok: false, reason: 'group' };
-  const account = config.accounts.find(candidate => candidate.id === route.account);
-  if (account?.provider !== 'codex') return { ok: false, reason: 'provider' };
-  if (!isLevel(route.effort)) return { ok: false, reason: 'level' };
-  return { ok: true, route, saved: route.effort, candidate: route.effort === 'high' ? 'xhigh' : 'high' };
-}
-
-export const fingerprint = (route: Route) => JSON.stringify(['codex', route.account, route.model, route.effort]);
-
-/**
- * The class's current primary, in the form `ClassState.route` stores. Any primary has one, so Recommend binds to a Medium
- * or non-Codex primary too. A direct Codex primary keys the same as `fingerprint`, which open trials already store.
- */
-export function primaryKey(cls: Class): string | undefined {
-  const route = cls.routes[0];
-  if (!route) return;
-  return 'group' in route ? JSON.stringify(['group', route.group, route.model, route.effort]) : fingerprint(route);
-}
-
 function closeIfDone(trial: Trial | undefined, now = Date.now()) {
   if (!trial || trial.closed) return;
   if (now >= Date.parse(trial.ends)) trial.closed = { at: new Date(now).toISOString(), reason: 'time' };
@@ -142,10 +140,9 @@ function closeIfDone(trial: Trial | undefined, now = Date.now()) {
   }
 }
 
-/** Route edits win over any older decision. Recommend only needs the same primary. Trials and adoption also need it eligible. */
-function reconcileRoute(state: ClassState, cls: Class | undefined, eligibility: Eligibility, now = Date.now()): boolean {
-  if (state.mode === 'off' || !state.route) return false;
-  if (cls && primaryKey(cls) === state.route && (state.mode === 'recommend' || eligibility.ok)) return false;
+function reconcileRoute(state: ClassState, config: Config, cls: Class | undefined, now = Date.now()): boolean {
+  if (state.mode === 'off') return false;
+  if (cls && state.route && primaryKey(config, cls) === state.route) return false;
   state.mode = 'off';
   state.disabled = { code: 'route_changed', at: new Date(now).toISOString() };
   delete state.applied;
@@ -171,8 +168,7 @@ export async function reconcileSavedRoutes(config: Config, now = Date.now()): Pr
     let changed = false;
     for (const [name, state] of Object.entries(file.classes)) {
       const cls = config.classes.find(candidate => candidate.name === name);
-      const eligibility: Eligibility = cls ? primaryEligibility(config, cls) : { ok: false, reason: 'no_route' };
-      if (reconcileRoute(state, cls, eligibility, now)) {
+      if (reconcileRoute(state, config, cls, now)) {
         state.revision++;
         changed = true;
       }
@@ -226,16 +222,15 @@ function pause(state: ClassState, code: PauseCode, now: number, remaining?: numb
   state.paused = { code, at: new Date(now).toISOString(), ...(remaining === undefined ? {} : { remaining }) };
 }
 
-function capacity(preflight: Extract<Preflight, { ok: true }>): { code?: PauseCode; remaining?: number } {
-  const windows = preflight.windows ?? [];
-  if (!windows.length || windows.some(window => !Number.isFinite(window.remainingPercent))) return { code: 'unknown_capacity' };
-  const remaining = Math.min(...windows.map(window => window.remainingPercent!));
-  return remaining <= lowCapacity ? { code: 'low_capacity', remaining } : {};
+function supported(trial: Trial, eligibility: Eligibility) {
+  return eligibility.ok && eligibility.neighbours.includes(trial.candidate) &&
+    trial.catalogRevision === eligibility.catalogRevision;
 }
 
 type DispatchInput = {
-  provider: Provider;
+  account: Account;
   route: Route;
+  resolved: Route;
   preflight: Extract<Preflight, { ok: true }>;
   job: Job;
   run: string;
@@ -262,18 +257,29 @@ export async function adaptiveDispatch(className: string, input: DispatchInput):
     const config = loadConfig();
     const cls = config?.classes.find(candidate => candidate.name === className);
     if (!config || !cls) return;
-    const eligibility = primaryEligibility(config, cls);
-    if (reconcileRoute(state, cls, eligibility, now)) state.revision++;
-    if (!eligibility.ok || state.mode === 'off' || input.provider !== 'codex' ||
-        fingerprint(input.route) !== state.route) return;
-    const { saved, candidate } = eligibility;
+    if (reconcileRoute(state, config, cls, now)) state.revision++;
+    const primary = cls.routes[0];
+    const account = config.accounts.find(item => item.id === input.account.id);
+    const trial = state.trial;
+    if (!trial || !primary || !('account' in primary) || primary.account !== input.account.id ||
+        !account || usageConnection(absoluteAccount(account)) !== usageConnection(input.account) ||
+        account.provider !== trial.provider || input.route.model !== primary.model || input.route.effort !== primary.effort ||
+        state.mode === 'off' || state.mode === 'recommend') return;
+    const { saved, candidate } = trial;
     if (state.mode === 'automatic') {
       if (reconcileAutomatic(state, file, runs, now)) { state.revision++; return; }
       if (state.paused || !state.applied) return;
     }
     if (state.paused) return;
-    if (!input.preflight.efforts?.includes(saved) || !input.preflight.efforts.includes(candidate)) {
-      if (state.mode === 'experiment' && state.trial && !state.trial.closed) { pause(state, 'unsupported', now); state.revision++; }
+    closeIfDone(trial, now);
+    if (trial.closed && !state.applied) return;
+    const { comparison, efforts, windows } = input.preflight;
+    const capacity = scopedCapacity(account, input.resolved, windows);
+    const eligibility = primaryEligibility(config, cls, { capacity,
+      catalog: [{ id: input.resolved.model, label: '', efforts: efforts ?? [], comparison }] });
+    if (trial.model !== input.resolved.model || saved !== primary.effort || !supported(trial, eligibility)) {
+      pause(state, capacity.code ?? 'unsupported', now, capacity.code ? capacity.remaining : undefined);
+      state.revision++;
       return;
     }
     if (state.applied) {
@@ -282,12 +288,6 @@ export async function adaptiveDispatch(className: string, input: DispatchInput):
       if (adopted.length > maxAdoptedRuns) adopted.splice(0, adopted.length - maxAdoptedRuns);
       return { kind: state.applied.source, level: state.applied.level, saved };
     }
-    const trial = state.trial;
-    if (state.mode !== 'experiment' || !trial) return;
-    closeIfDone(trial, now);
-    if (trial.closed) return;
-    const { code, remaining } = capacity(input.preflight);
-    if (code) { pause(state, code, now, remaining); state.revision++; return; }
     const result = evaluateTrial(trial, runs, Object.values(file.evidence));
     if (result.decline) { pause(state, 'decline', now); state.revision++; return; }
     const task = taskKey(input.job);
@@ -320,25 +320,27 @@ export async function adaptiveDispatch(className: string, input: DispatchInput):
 export async function adaptiveFinished(className: string, attempt: RouteLog, now = Date.now()): Promise<void> {
   const slot = attempt.adaptive;
   if (!slot || slot.kind !== 'trial') return;
-  const mismatch = attempt.started !== undefined && attempt.outcome === 'ok' && (attempt.effortConfirmed !== true ||
-    attempt.effortRan !== slot.level || attempt.modelConfirmed !== true || attempt.modelRan !== attempt.model);
+  const model = attempt.modelConfirmed !== true || attempt.modelRan !== attempt.model;
+  const level = attempt.effortConfirmed !== true || attempt.effortRan !== slot.level;
+  const mismatch = attempt.outcome === 'ok' && (model || level);
   const code: PauseCode | undefined = attempt.outcome === 'cap' ? 'cap' : mismatch ? 'mismatch' : undefined;
   if (!code) return;
   await updateAdaptive(file => {
     const state = file.classes[className];
-    if (!state?.trial || state.trial.id !== slot.trial || state.trial.closed || state.paused) return;
+    if (!state?.trial || state.trial.id !== slot.trial || state.mode !== 'experiment' || state.paused || state.applied) return;
     pause(state, code, now);
+    if (mismatch) state.paused!.field = model && level ? 'model and level' : model ? 'model' : 'level';
     state.revision++;
   });
 }
 
-/** The primary was skipped for a cap before it could run. */
-export async function adaptivePrimaryCapped(className: string, now = Date.now()): Promise<void> {
+/** A refusal on the primary must not let a fallback reserve a trial slot. */
+export async function adaptivePrimaryRefused(className: string, code: 'cap' | 'unsupported' = 'cap', now = Date.now()): Promise<void> {
   if (quickMode(className) !== 'experiment') return;
   await updateAdaptive(file => {
     const state = file.classes[className];
     if (!state || state.mode !== 'experiment' || !state.trial || state.trial.closed || state.paused || state.applied) return;
-    pause(state, 'cap', now);
+    pause(state, code, now);
     state.revision++;
   });
 }
@@ -369,7 +371,7 @@ export type View = {
   revision: number;
   configRevision: string;
   mode: Mode;
-  eligibility: Eligibility | { ok: false; reason: 'unknown_class' };
+  eligibility: Eligibility;
   /** The primary route's saved thinking level, whatever it is (`default` when the route uses the model's default). */
   saved?: string;
   candidate?: Level;
@@ -391,20 +393,59 @@ export type View = {
   /** For a paused trial: Resume needs the primary's last checked capacity above 20%. */
   resume?: { allowed: boolean; remaining?: number };
   result?: Omit<TrialResult, 'jobs'> & { jobs: TrialResult['jobs'] };
-  history: { since: string; rows: HistoryResult['rows']; suggested: Level | null } &
-    Partial<Pick<HistoryResult, 'candidate' | 'saved' | 'gates'>>;
+  history: HistoryResult & { since: string };
   error?: string;
 };
 
-/** `remaining` is the primary route's lowest window from the last account check, when one reported it. */
-export type Capacity = { now?: number; remaining?: number };
+type Context = Facts & { now?: number };
+type Snapshot = ReturnType<typeof settingsSnapshot>;
 
-const canResume = (remaining?: number) => typeof remaining === 'number' && Number.isFinite(remaining) && remaining > lowCapacity;
+// One config/state snapshot for the list. Read runs only if a current decision needs evaluation.
+export function availability(snapshot: Snapshot, facts: (snapshot: Snapshot, cls: Class) => Facts) {
+  const { config, revision: configRevision } = snapshot;
+  const file = readAdaptive();
+  const now = Date.now();
+  let byClass: Map<string, Map<string, RunLog>> | undefined;
+  function classRuns(name: string) {
+    if (!byClass) {
+      byClass = new Map();
+      for (const run of readRuns(Number.MAX_SAFE_INTEGER, { readOnly: true })) {
+        if (!byClass.has(run.class)) byClass.set(run.class, new Map());
+        byClass.get(run.class)!.set(run.run, run);
+      }
+    }
+    return byClass.get(name) ?? new Map<string, RunLog>();
+  }
+  const classes = config.classes.map(cls => {
+    const route = cls.routes[0];
+    const provider = !route ? undefined : 'group' in route ? 'group' :
+      config.accounts.find(account => account.id === route.account)?.provider;
+    const state: ClassState = Object.hasOwn(file.classes, cls.name) ? file.classes[cls.name] : { mode: 'off', revision: 0 };
+    reconcileRoute(state, config, cls, now);
+    closeIfDone(state.trial, now);
+    const eligibility = primaryEligibility(config, cls, facts(snapshot, cls));
+    const trial = state.trial;
+    const current = trial && (state.mode === 'experiment' || state.mode === 'automatic');
+    const valid = current && supported(trial, eligibility);
+    if (state.mode === 'automatic') reconcileAutomatic(state, file, classRuns(cls.name), now);
+    const result = valid && trial.closed && !state.applied && !state.paused ? trialResult(state, file, classRuns(cls.name)) : undefined;
+    const automatic = state.mode === 'experiment' && !!result?.gates.qualifies && result.evidence !== state.dismissed;
+    const experiment = eligibility.ok && !current;
+    return { class: cls.name, provider, model: route?.model, saved: route?.effort ?? 'default', mode: state.mode,
+      candidate: current ? trial.candidate : undefined, applied: valid && !state.paused ? state.applied?.level : undefined,
+      paused: state.paused, neighbours: eligibility.neighbours, eligibility,
+      modes: { off: true, recommend: true, history: true, experiment, automatic },
+      reasons: { experiment: eligibility.reason, automatic: automatic ? undefined : 'winner_required' } };
+  });
+  return { configRevision, classes };
+}
 
-export function adaptiveView(className: string, { now = Date.now(), remaining }: Capacity = {}): View {
-  const { config, revision: configRevision } = settingsSnapshot({ readOnly: true });
+export function adaptiveView(className: string, facts: Context = {}, snapshot = settingsSnapshot({ readOnly: true })): View {
+  const now = facts.now ?? Date.now();
+  const remaining = facts.capacity?.remaining;
+  const { config, revision: configRevision } = snapshot;
   const cls = config.classes.find(candidate => candidate.name === className);
-  const eligibility = cls ? primaryEligibility(config, cls) : { ok: false as const, reason: 'unknown_class' as const };
+  const eligibility = primaryEligibility(config, cls ?? { name: className, routes: [] }, facts);
   const since = now - trialDays * dayMs;
   let file: AdaptiveFile;
   try {
@@ -412,12 +453,12 @@ export function adaptiveView(className: string, { now = Date.now(), remaining }:
   } catch {
     return {
       class: className, revision: 0, configRevision, mode: 'off', eligibility, next: null, suggested: null, suggestedSource: null,
-      dismissed: false, undone: false, history: { since: new Date(since).toISOString(), rows: [], suggested: null }, error: 'state',
+      dismissed: false, undone: false, history: { since: new Date(since).toISOString(), rows: [], unconfirmed: [], suggested: null }, error: 'state',
     };
   }
-  const state: ClassState = structuredClone(file.classes[className] ?? { mode: 'off', revision: 0 });
+  const state: ClassState = Object.hasOwn(file.classes, className) ? file.classes[className] : { mode: 'off', revision: 0 };
   const revision = state.revision;
-  if (cls) reconcileRoute(state, cls, eligibility as Eligibility, now);
+  reconcileRoute(state, config, cls, now);
   closeIfDone(state.trial, now);
   const runs = runIndex();
   reconcileAutomatic(state, file, runs, now);
@@ -426,22 +467,26 @@ export function adaptiveView(className: string, { now = Date.now(), remaining }:
   const primary = cls?.routes[0];
   const provider = !primary ? undefined : 'group' in primary ? 'group'
     : config.accounts.find(account => account.id === primary.account)?.provider;
-  const saved = eligibility.ok ? eligibility.saved : primary ? primary.effort ?? 'default' : undefined;
+  const saved = primary ? primary.effort ?? 'default' : undefined;
+  const validPair = state.trial && supported(state.trial, eligibility);
   const qualifies = Boolean(result?.gates.qualifies && state.trial?.closed);
-  const fromTrial = qualifies && result && state.mode !== 'off' && state.mode !== 'recommend' &&
+  const fromTrial = qualifies && validPair && !state.paused && result && state.mode !== 'off' && state.mode !== 'recommend' &&
     state.dismissed !== result.evidence ? state.trial!.candidate : null;
-  const history = eligibility.ok ? evaluateHistory({ className, model: eligibility.route.model, saved: eligibility.saved,
-    candidate: eligibility.candidate, runs: runs.values(), records: Object.values(file.evidence), since }) : undefined;
+  const members = !primary ? [] : 'group' in primary
+    ? config.groups?.find(group => group.name === primary.group)?.accounts ?? [] : [primary.account];
+  const accounts = members.flatMap(id => config.accounts.find(account => account.id === id) ?? []);
+  const history = evaluateHistory({ className, accounts, model: primary?.model ?? '', saved: saved ?? 'default',
+    neighbours: eligibility.neighbours, runs: runs.values(), records: Object.values(file.evidence), since });
   // History is advisory: it shows only once a class opts in, and only Recommend puts it in the class summary.
   const fromHistory = state.mode !== 'off' ? history?.suggested ?? null : null;
   const suggested = state.mode === 'recommend' ? fromHistory : fromTrial;
-  const next: View['next'] = !eligibility.ok || state.mode === 'off' ? saved ?? null
+  const next: View['next'] = !validPair || state.mode === 'off' ? saved ?? null
     : state.applied && !state.paused ? state.applied.level
     : state.mode === 'experiment' && state.trial && !state.trial.closed && !state.paused ? 'random'
     : saved ?? null;
   return {
     class: className, revision, configRevision, mode: state.mode, eligibility,
-    saved, candidate: eligibility.ok ? eligibility.candidate : state.trial?.candidate,
+    saved, candidate: state.mode === 'recommend' ? history.candidate?.level : state.trial?.candidate,
     // History and the summary follow the current primary, eligible or not. A past trial keeps its own model in `trial`.
     model: primary?.model, provider,
     next, suggested, suggestedSource: suggested ? state.mode === 'recommend' ? 'history' : 'trial' : null,
@@ -457,40 +502,44 @@ export function adaptiveView(className: string, { now = Date.now(), remaining }:
     } },
     result,
     ...(state.mode === 'experiment' && state.paused && state.trial && !state.trial.closed
-      ? { resume: { allowed: canResume(remaining), ...(remaining === undefined ? {} : { remaining }) } } : {}),
-    history: { since: new Date(since).toISOString(), rows: history?.rows ?? [], suggested: fromHistory,
-      candidate: history?.candidate, saved: history?.saved, gates: history?.gates },
+      ? { resume: { allowed: !!validPair && !result?.decline, ...(remaining === undefined ? {} : { remaining }) } } : {}),
+    history: { ...history, since: new Date(since).toISOString(), suggested: fromHistory },
   };
 }
 
 export type Action =
   | { action: 'mode'; mode: 'recommend' }
-  | { action: 'mode'; mode: 'experiment'; levels: Level[]; confirm: true }
+  | { action: 'mode'; mode: 'experiment'; levels: Level[]; confirm: true; catalogRevision: string }
   | { action: 'mode'; mode: 'automatic'; evidence: string; confirm: true }
   | { action: 'apply' | 'dismiss'; evidence: string }
   | { action: 'undo' | 'stop' | 'resume' };
 
 export async function adaptiveAction(className: string, revision: number, configRevision: string, action: Action,
-  { now = Date.now(), remaining }: Capacity = {}): Promise<void> {
-  const runs = runIndex();
+  context: Context | ((snapshot: Snapshot, cls: Class) => Context) = {}): Promise<void> {
   await updateAdaptive(file => {
     const snapshot = settingsSnapshot();
-    if (snapshot.revision !== configRevision) throw new AdaptiveConflict('Saved classes changed. Reload and try again.');
+    if (snapshot.revision !== configRevision) throw new AdaptiveConflict(action.action === 'mode' && action.mode === 'experiment'
+      ? 'The route or its levels changed. The experiment didn’t start.' : 'Saved classes changed. Reload and try again.');
     const cls = snapshot.config.classes.find(candidate => candidate.name === className);
     if (!cls) throw new AdaptiveInvalid('Unknown class');
-    const current = file.classes[className];
-    if ((current?.revision ?? 0) !== revision) throw new AdaptiveConflict('Adaptive Thinking changed. Reload and try again.');
+    const facts = typeof context === 'function' ? context(snapshot, cls) : context;
+    const now = facts.now ?? Date.now();
+    const remaining = facts.capacity?.remaining;
+    const runs = runIndex();
+    const current = Object.hasOwn(file.classes, className) ? file.classes[className] : undefined;
+    if ((current?.revision ?? 0) !== revision) throw new AdaptiveConflict(action.action === 'mode' && action.mode === 'experiment'
+      ? 'The results changed. The experiment didn’t start.' : 'Adaptive Thinking changed. Reload and try again.');
     const state: ClassState = current ?? { mode: 'off', revision: 0 };
-    const eligibility = primaryEligibility(snapshot.config, cls);
-    reconcileRoute(state, cls, eligibility, now);
+    const eligibility = primaryEligibility(snapshot.config, cls, facts);
+    reconcileRoute(state, snapshot.config, cls, now);
     closeIfDone(state.trial, now);
     reconcileAutomatic(state, file, runs, now);
     const at = new Date(now).toISOString();
     const result = trialResult(state, file, runs);
     const qualifying = (evidence: string) => {
-      if (state.mode !== 'experiment' || !state.trial?.closed || !result || result.evidence !== evidence ||
-          !result.gates.qualifies || state.applied || state.paused) {
-        throw new AdaptiveConflict(`Results changed, so ${label(state.trial?.candidate)} wasn't applied. ${label(state.trial?.saved)} still runs next.`);
+      if (state.mode !== 'experiment' || !state.trial?.closed || !result || result.evidence !== evidence || state.dismissed === evidence ||
+          !result.gates.qualifies || state.applied || state.paused || !supported(state.trial, eligibility)) {
+        throw new AdaptiveConflict(`Results changed. ${label(state.trial?.candidate)} wasn’t applied.`);
       }
       return { level: state.trial.candidate, evidence, at };
     };
@@ -500,19 +549,26 @@ export async function adaptiveAction(className: string, revision: number, config
           if (state.mode !== 'off') throw new AdaptiveConflict('Use Stop & revert before switching modes.');
           // Recommend belongs to the primary saved now, never to an earlier trial's route, so a later primary edit turns it off.
           state.mode = 'recommend';
-          state.route = primaryKey(cls);
+          state.route = primaryKey(snapshot.config, cls);
           delete state.disabled;
         } else if (action.mode === 'experiment') {
-          if (!eligibility.ok) throw new AdaptiveInvalid('Trials need a direct Codex primary that supports High and XHigh.');
-          if (state.mode !== 'off' && state.mode !== 'recommend') throw new AdaptiveConflict('Use Stop & revert before switching modes.');
-          if (action.levels.length !== 2 || !action.levels.includes('high') || !action.levels.includes('xhigh')) {
-            throw new AdaptiveInvalid('Choose both levels.');
+          const primary = cls.routes[0];
+          const saved = primary?.effort;
+          if (action.levels.length !== 2 || !action.levels.every(isLevel) || !saved ||
+              !action.levels.includes(saved) || action.levels[0] === action.levels[1]) throw new AdaptiveInvalid('Choose one neighbour.');
+          if (action.catalogRevision !== eligibility.catalogRevision) {
+            throw new AdaptiveConflict('The route or its levels changed. The experiment didn’t start.');
+          }
+          const candidate = action.levels.find(level => level !== saved)!;
+          if (!eligibility.neighbours.includes(candidate)) throw new AdaptiveInvalid('Choose one neighbour.');
+          if (!eligibility.ok || (state.mode !== 'off' && state.mode !== 'recommend')) {
+            throw new AdaptiveConflict('The results changed. The experiment didn’t start.');
           }
           state.mode = 'experiment';
-          state.route = fingerprint(eligibility.route);
+          state.route = primaryKey(snapshot.config, cls);
           state.trial = {
             id: `t_${randomUUID()}`, started: at, ends: new Date(now + trialDays * dayMs).toISOString(),
-            saved: eligibility.saved, candidate: eligibility.candidate, model: eligibility.route.model, pairs: [],
+            saved, candidate, model: primary.model, provider: 'codex', catalogRevision: eligibility.catalogRevision, pairs: [],
           };
           delete state.disabled;
           delete state.dismissed;
@@ -550,7 +606,8 @@ export async function adaptiveAction(className: string, revision: number, config
           throw new AdaptiveConflict('Nothing to resume.');
         }
         // A trial would pause again at the next job, so Resume waits for a confirmed reading above the limit.
-        if (!canResume(remaining)) {
+        if (!supported(state.trial, eligibility) || result?.decline) {
+          if (remaining !== undefined && remaining > 20) throw new AdaptiveConflict('The trial can’t resume until its checks pass.');
           throw new AdaptiveConflict(remaining === undefined
             ? 'Codex hasn’t reported how much is left. Check the Codex account, then resume.'
             : `Codex has ${Math.round(remaining)}% left. You can resume above 20%.`);
@@ -563,7 +620,7 @@ export async function adaptiveAction(className: string, revision: number, config
   });
 }
 
-const label = (level?: Level) => level === 'xhigh' ? 'XHigh' : level === 'high' ? 'High' : 'The saved level';
+const label = (level?: Level) => level === 'xhigh' ? 'XHigh' : level ? level[0].toUpperCase() + level.slice(1) : 'The saved level';
 
 // ---------- Evidence ----------
 

@@ -185,7 +185,7 @@ test('Past trial labels and immediate announcements when mode changes fail', asy
       await capture(page,scenario+'2',panel(page));
       assert.equal(await optIn(page),'recommend');
       await capture(page,scenario+'3',panel(page));
-      await page.locator('#adaptive-results').press('Enter');
+      await page.locator('#adaptive-history').press('Enter');
       await page.locator('#adaptive-results-history[aria-pressed=true]').waitFor();
       await capture(page,scenario+'4',results(page));
       const historyScope = await results(page).locator('.adp-filter').innerText();
@@ -233,7 +233,7 @@ test('Past trial labels and immediate announcements when mode changes fail', asy
       if(step==='Recommend')await optIn(p);
       if(step==='Experiment'){
         await press(p,'adaptive-mode-experiment','Space');
-        for(const v of ['high','xhigh'])await p.locator('input[name=adaptive-levels][value='+v+']').press('Space');
+        await p.locator('input[name=adaptive-levels][value=high]').press('Space');
         await press(p,'adaptive-start');
       }
       if(step==='Automatic'){

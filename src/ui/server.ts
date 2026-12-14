@@ -2,9 +2,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { analyticsHistory } from './analytics.js';
-import { evidenceSources, isLevel, verdicts, type Evidence } from '../adaptive.js';
+import { capScope } from '../adapters/index.js';
+import { isLevel, scopedCapacity, type Facts } from '../adaptive-policy.js';
+import { evidenceSources, verdicts, type Evidence } from '../adaptive.js';
 import {
-  AdaptiveConflict, AdaptiveInvalid, AdaptiveStateError, adaptiveAction, adaptiveView, evidenceFor, reconcileSavedRoutes, recordEvidence,
+  AdaptiveConflict, AdaptiveInvalid, AdaptiveStateError, adaptiveAction, adaptiveView, availability, evidenceFor, reconcileSavedRoutes, recordEvidence,
   type Action,
 } from '../adaptive-state.js';
 import { detectCapabilities } from '../capabilities.js';
@@ -24,7 +26,7 @@ import { SecretStoreError } from '../secret-store.js';
 import { applyToolAdd, checkToolAdd, chooseToolAdd, dismissToolAdd, listToolAdds, prepareToolAdd, setSavedToolKey,
   setToolAddKey, sweepStagedCredentials, ToolAddError } from '../tool-adds.js';
 import { toolChat } from '../tool-chat.js';
-import { keepParsedRuns, readClaudePreflights, withConfigWrite, type RunLog } from '../state.js';
+import { activeCaps, keepParsedRuns, readClaudePreflights, withConfigWrite, type RunLog } from '../state.js';
 import { hasProviderLog, readProviderLog, readTimeline, runIdPattern } from '../timeline.js';
 import type { UsageFailure } from '../types.js';
 import { usageCacheMs, usageConnection as connection } from '../usage.js';
@@ -141,8 +143,11 @@ function className(value: unknown): string {
 }
 
 function adaptiveRequest(input: Record<string, unknown>): { name: string; revision: number; configRevision: string; action: Action } {
-  only(input, ['class', 'revision', 'configRevision', 'action', 'mode', 'levels', 'evidence', 'confirm']);
   const { revision, configRevision, action, mode, levels, evidence, confirm } = input;
+  const fields = action === 'mode' ? mode === 'experiment' ? ['mode', 'levels', 'confirm', 'catalogRevision']
+    : mode === 'automatic' ? ['mode', 'evidence', 'confirm'] : ['mode']
+    : action === 'apply' || action === 'dismiss' ? ['evidence'] : [];
+  only(input, ['class', 'revision', 'configRevision', 'action', ...fields]);
   if (!Number.isSafeInteger(revision) || (revision as number) < 0 || typeof configRevision !== 'string') {
     throw new HttpError(400, 'Expected the class and config revisions.');
   }
@@ -160,7 +165,11 @@ function adaptiveRequest(input: Record<string, unknown>): { name: string; revisi
       if (mode === 'recommend') return { ...base, action: { action, mode } };
       if (mode === 'experiment') {
         if (!Array.isArray(levels) || levels.length !== 2 || !levels.every(isLevel)) throw new HttpError(400, 'Choose both levels.');
-        return { ...base, action: { action, mode, levels, confirm: confirmed() } };
+        const { catalogRevision } = input;
+        if (levels[0] === levels[1] || typeof catalogRevision !== 'string' || !/^[a-f0-9]{64}$/.test(catalogRevision)) {
+          throw new HttpError(400, 'Choose one neighbour from the checked levels.');
+        }
+        return { ...base, action: { action, mode, levels, catalogRevision, confirm: confirmed() } };
       }
       if (mode === 'automatic') return { ...base, action: { action, mode, evidence: evidenceId(), confirm: confirmed() } };
       throw new HttpError(400, 'Unknown mode. Use Stop & revert to turn Adaptive Thinking off.');
@@ -285,18 +294,34 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
   const probing = new Map<string, ReturnType<typeof listModels>>();
   const cli = cliVersions(latest);
 
-  // What the class's direct primary has left, as its route card shows it from the last account check.
-  function primaryCapacity(name: string): { remaining?: number } {
-    const { config } = configSnapshot();
-    const cls = config.classes.find(item => item.name === name);
-    const route = cls?.routes[0];
-    if (!cls || !route || !('account' in route) || !report) return {};
-    const account = config.accounts.find(item => item.id === route.account);
-    if (!account || !report.connections.has(connection(account))) return {};
-    const checked = { ...report.result, accounts: report.result.accounts.filter(row => row.id === account.id) };
-    const [status] = routeStatus({ ...cls, routes: [route] }, checked, config.accounts, undefined, config.groups ?? []);
-    if (status?.state === 'capped') return { remaining: 0 };
-    return status?.state === 'ready' && typeof status.percentLeft === 'number' ? { remaining: status.percentLeft } : {};
+  const catalogs = new Map<string, Facts['catalog']>();
+  const catalogKey = (revision: string, account: Account) => revision + ':' + connection(account);
+
+  function primaryCapacity(snapshot: ReturnType<typeof configSnapshot>, cls: Class,
+    caps = activeCaps({ readOnly: true })): Facts {
+    const route = cls.routes[0];
+    if (!route || !('account' in route)) return {};
+    const account = snapshot.config.accounts.find(item => item.id === route.account);
+    if (!account) return {};
+    const catalog = catalogs.get(catalogKey(snapshot.revision, account));
+    const status = usageStatuses.get(connection(account));
+    const row = report?.revision === snapshot.revision && report.result.accounts.find(item => item.id === account.id);
+    if (!row || !status || Date.now() - status.attemptedAt >= usageCacheMs || row.blocked) return { catalog };
+    const cap = caps.find(item => item.account === account.id &&
+      (item.scope === '*' || item.scope === capScope(account, route)));
+    if (cap || row.failureKind === 'cap') {
+      return { catalog, capacity: { code: 'cap', remaining: 0, resetAt: cap?.resetAt ?? row.failedResetAt,
+        modelOnly: !!cap && cap.scope !== '*' } };
+    }
+    // Account cards may retain an old reading after an error. Only this check can authorize a trial.
+    if (status.recovery || !row.usable || status.reading?.updatedAt !== status.attemptedAt) return { catalog };
+    return { catalog, capacity: scopedCapacity(account, route, row.windows) };
+  }
+
+  function viewFor(name: string) {
+    const snapshot = configSnapshot({ readOnly: true });
+    const cls = snapshot.config.classes.find(item => item.name === name);
+    return adaptiveView(name, cls ? primaryCapacity(snapshot, cls) : {}, snapshot);
   }
 
   function savedAccount(snapshot: ReturnType<typeof configSnapshot>, id: unknown, revision: unknown) {
@@ -317,7 +342,13 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
   async function checkSnapshot(snapshot: ReturnType<typeof configSnapshot>, accountId?: string) {
     // A provider check started before a passing run must not restore an older refusal.
     const startedAt = Date.now();
-    const result = await doctor({ accountId, probeOptIn: true, includeClaudeEmail: true });
+    const result = await doctor({ accountId, probeOptIn: true, includeClaudeEmail: true }).catch(error => {
+      // A failed probe must not leave the last successful account check eligible.
+      if (report?.revision === snapshot.revision) {
+        report.result.accounts = report.result.accounts.filter(row => accountId && row.id !== accountId);
+      }
+      throw error;
+    });
     if (configSnapshot().revision !== snapshot.revision) throw new HttpError(409, 'Saved accounts changed. Try Check again.');
     const connections = new Map(snapshot.config.accounts.map(account => [account.id, connection(account)]));
     const connectionSet = new Set(connections.values());
@@ -540,14 +571,18 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
       }
       case 'GET /api/config':
         return json(response, 200, configSnapshot());
+      case 'GET /api/adaptive/availability': {
+        const caps = activeCaps({ readOnly: true });
+        return json(response, 200, availability(configSnapshot({ readOnly: true }), (snapshot, cls) => primaryCapacity(snapshot, cls, caps)));
+      }
       case 'GET /api/adaptive': {
         const name = className(url.searchParams.get('class'));
-        return json(response, 200, adaptiveView(name, primaryCapacity(name)));
+        return json(response, 200, viewFor(name));
       }
       case 'PUT /api/adaptive': {
         const { name, revision, configRevision, action } = adaptiveRequest(await body(request, adaptiveBody));
-        await adaptiveAction(name, revision, configRevision, action, primaryCapacity(name));
-        return json(response, 200, adaptiveView(name, primaryCapacity(name)));
+        await adaptiveAction(name, revision, configRevision, action, primaryCapacity);
+        return json(response, 200, viewFor(name));
       }
       case 'GET /api/adaptive/evidence': {
         const run = url.searchParams.get('run') ?? '';
@@ -609,6 +644,7 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
             if (prevHttp.get(name) !== newUrl) gatewayApps.invalidate(newUrl);
           }
           report = undefined;
+          catalogs.clear();
           return json(response, 200, configSnapshot());
         });
       }
@@ -666,15 +702,26 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
       }
       case 'GET /api/models': {
         const account = url.searchParams.get('account') ?? '';
-        const key = `${configSnapshot().revision}:${account}`;
+        const snapshot = configSnapshot({ readOnly: true });
+        const target = snapshot.config.accounts.find(item => item.id === account);
+        if (!target) throw new HttpError(422, 'Model list unavailable');
+        const key = catalogKey(snapshot.revision, target);
         let models = probing.get(key);
         if (!models) {
           if (probing.size >= maxModelProbes) {
             response.setHeader('Retry-After', '2');
             throw new HttpError(429, 'Other model lists are loading. Try again in a moment.');
           }
-          models = listModels(account).catch((error: unknown) => {
-            throw new HttpError(422, error instanceof Error ? error.message : 'Model list unavailable');
+          // A second window can refresh this connection while another class is being edited.
+          // Replace the last completed catalog atomically on success or failure.
+          models = listModels(account).then(result => {
+            if (configSnapshot({ readOnly: true }).revision !== snapshot.revision) throw new HttpError(409, 'Saved classes changed.');
+            catalogs.set(key, result);
+            return result;
+          }, (error: unknown) => {
+            catalogs.set(key, null);
+            throw new HttpError(422, target.provider === 'codex' ? 'Model list unavailable' :
+              error instanceof Error ? error.message : 'Model list unavailable');
           }).finally(() => { probing.delete(key); });
           probing.set(key, models);
         }

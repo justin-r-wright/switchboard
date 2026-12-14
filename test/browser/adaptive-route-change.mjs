@@ -193,7 +193,7 @@ test('Adaptive Thinking respects changed primaries after a return to the origina
     writeState(stateHome,[],{version:1,classes:{},evidence:{}});
     const page=await cleanPage();
     await capture(page,'V1');
-    assert.ok(await page.locator('#adaptive-mode-experiment').isDisabled());
+    assert.ok(await page.locator('#adaptive-mode-experiment').isEnabled());
     if (await page.locator('#adaptive-mode-recommend').isEnabled()) {
       await page.locator('#adaptive-mode-recommend').press('Space');
       await page.locator('#adaptive-recommend').press('Enter');
@@ -202,7 +202,7 @@ test('Adaptive Thinking respects changed primaries after a return to the origina
       await capture(page,'V2');
       check('Recommend message for Medium', !/— (still )?runs next/.test(await notice()), await notice());
       check('Recommend names Medium with no eligible-jobs note', await notice() === 'Recommend is on. Medium still runs next.', await notice());
-      await page.locator('#adaptive-results').press('Enter');
+      await page.locator('#adaptive-history').press('Enter');
       await page.locator('#adaptive-results-history[aria-pressed=true]').waitFor();
       await page.getByText('Loading run history…',{exact:true}).waitFor({state:'hidden'});
       await capture(page,'V3',results(page));

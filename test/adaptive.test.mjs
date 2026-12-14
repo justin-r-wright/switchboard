@@ -17,7 +17,7 @@ import { readRuns } from '../dist/state.js';
 import { uiAccess } from '../dist/ui/access.js';
 import { createUiServer } from '../dist/ui/server.js';
 import {
-  adaptiveConfig, buildHistory, buildTrial, group, makeCodexHomes, requestedEfforts, seedTrial, seededRun, trialId, writeState,
+  adaptiveConfig, facts, buildHistory, buildTrial, group, makeCodexHomes, requestedEfforts, seedTrial, seededRun, trialId, writeState,
 } from './adaptive-fixtures.mjs';
 import { uiHeaders } from './ui-access.mjs';
 
@@ -46,11 +46,11 @@ function isolate(t, config = adaptiveConfig()) {
   return {
     root, cwd, configHome, stateHome, save, job,
     efforts: home => requestedEfforts(cwd, home),
-    view: (name = 'coding', capacity) => adaptiveView(name, capacity),
+    view: (name = 'coding', capacity) => adaptiveView(name, facts(capacity)),
     act: async (action, name = 'coding', capacity) => {
-      const view = adaptiveView(name);
-      await adaptiveAction(name, view.revision, view.configRevision, action, capacity);
-      return adaptiveView(name, capacity);
+      const view = adaptiveView(name, facts(capacity));
+      await adaptiveAction(name, view.revision, view.configRevision, { catalogRevision: view.eligibility.catalogRevision, ...action }, facts(capacity));
+      return adaptiveView(name, facts(capacity));
     },
     configText: () => readFileSync(join(configHome, 'switchboard', 'config.json'), 'utf8'),
   };
@@ -181,10 +181,13 @@ test('Off and Recommend send identical requests and leave config untouched', asy
   assert.equal(existsSync(adaptivePath()), false, 'reading never enrolls');
   await f.job();
   assert.equal(lastRun().attempts[0].adaptive, undefined);
+  const requests = () => readFileSync(join(f.cwd, 'codex-efforts.jsonl'));
+  const off = requests();
   const recommend = await f.act({ action: 'mode', mode: 'recommend' });
   assert.equal(recommend.mode, 'recommend');
   assert.equal(recommend.suggested, null);
   await f.job();
+  assert.deepEqual(requests(), Buffer.concat([off, off]));
   assert.equal(lastRun().attempts[0].adaptive, undefined);
   assert.deepEqual(f.efforts(), ['xhigh', 'xhigh']);
   assert.equal(f.configText(), config);
@@ -412,7 +415,7 @@ test('a stale Apply is refused once the results change, and Dismiss is scoped to
   await recordEvidence(link);
   const current = f.view();
   await assert.rejects(adaptiveAction('coding', current.revision, current.configRevision,
-    { action: 'apply', evidence: view.result.evidence }), /Results changed, so High wasn't applied\. XHigh still runs next\./);
+    { action: 'apply', evidence: view.result.evidence }), /Results changed\. High wasn’t applied\./);
   assert.equal(current.dismissed, false, 'new evidence clears an older dismissal');
 });
 
@@ -521,9 +524,9 @@ test('Experiment and Recommend are separate opt-ins that start only from Off', a
   assert.equal(off.trial.closed.reason, 'stopped');
 });
 
-test('trials need a direct Codex primary saved at High or XHigh', async t => {
+test('a Medium primary offers Low or High and rejects a pair missing Medium', async t => {
   const f = isolate(t, { ...adaptiveConfig(), classes: [{ name: 'coding', routes: [{ account: 'codex', model: 'gpt-6.2-sol', effort: 'medium' }] }] });
-  assert.deepEqual(f.view().eligibility, { ok: false, reason: 'level' });
+  assert.deepEqual(f.view().eligibility.neighbours, ['low', 'high']);
   await assert.rejects(f.act({ action: 'mode', mode: 'experiment', levels: ['high', 'xhigh'], confirm: true }), AdaptiveInvalid);
   assert.equal(f.view().mode, 'off');
 });
@@ -780,6 +783,8 @@ test('the settings API needs access, a matching origin, strict bodies and curren
   assert.equal(await status(call('adaptive?class=coding', { headers: { Origin: origin } })), 401);
   assert.equal(await status(call('adaptive', { method: 'PUT', data: {}, headers: { ...auth, Origin: 'http://evil.example' } })), 403);
   assert.equal(await status(call('adaptive?class=' + 'x'.repeat(200))), 400);
+  await (await call('models?account=codex')).json();
+  await (await call('doctor')).json();
   const view = await (await call('adaptive?class=coding')).json();
   assert.equal(view.mode, 'experiment');
   assert.equal(view.suggested, 'high');
@@ -788,6 +793,7 @@ test('the settings API needs access, a matching origin, strict bodies and curren
   assert.equal(await put({ ...base, action: 'apply', evidence: view.result.evidence, extra: 1 }), 400);
   assert.equal(await put({ ...base, action: 'mode', mode: 'automatic', evidence: view.result.evidence }), 400);
   assert.equal(await put({ ...base, action: 'mode', mode: 'off' }), 400);
+  assert.equal(await put({ ...base, action: 'stop', levels: ['high', 'high'] }), 400);
   assert.equal(await put({ ...base, action: 'apply', evidence: 'not-hex' }), 400);
   assert.equal(await put({ ...base, revision: view.revision + 1, action: 'apply', evidence: view.result.evidence }), 409);
   assert.equal(await put({ ...base, configRevision: 'stale', action: 'apply', evidence: view.result.evidence }), 409);
@@ -811,4 +817,201 @@ test('the settings API needs access, a matching origin, strict bodies and curren
   assert.equal(await status(call('adaptive/evidence?run=../etc')), 400);
   const after = await (await call('adaptive?class=coding')).json();
   assert.equal(after.applied.qualifies, false, 'a manual choice stays, flagged');
+});
+
+test('Codex comparisons use the model’s adjacent ordinal levels only', async () => {
+  const { neighbours, scopedCapacity } = await import('../dist/adaptive-policy.js');
+  const ordered = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const catalog = { efforts: [...ordered].reverse().concat('persistent', 'ultra'), comparison: { ordered } };
+  assert.deepEqual(neighbours(catalog, 'medium'), ['low', 'high']);
+  assert.deepEqual(neighbours(catalog, 'max'), ['xhigh']);
+  for (const saved of [null, 'default', 'ultra', 'persistent', 'unknown']) assert.deepEqual(neighbours(catalog, saved), []);
+  assert.deepEqual(neighbours({ ...catalog, efforts: ['max', 'low'] }, 'low'), ['max']);
+  assert.deepEqual(neighbours({ efforts: ordered }, 'high'), []);
+  assert.deepEqual(neighbours({ ...catalog, efforts: ['medium'] }, 'medium'), []);
+  const config = adaptiveConfig();
+  const meter = (...windows) => scopedCapacity(config.accounts[0], config.classes[0].routes[0], windows);
+  const other = { remainingPercent: 0, appliesTo: { model: 'unrelated' } };
+  assert.equal(meter(other).code, 'unknown_capacity');
+  assert.equal(meter(other, { remainingPercent: 21 }).remaining, 21);
+  assert.equal(meter({ remainingPercent: 85 }, { appliesTo: { model: 'alias', alternate: 'gpt-6.2-sol' }, remainingPercent: 20 }).code, 'low_capacity');
+  for (const remainingPercent of [101, -1, NaN, undefined]) assert.equal(meter({ remainingPercent }).code, 'unknown_capacity');
+});
+
+test('legacy state opens Off without rewriting feedback or enabling a past winner', async t => {
+  const f = isolate(t);
+  const old = seedTrial(f.stateHome, { legacy: true });
+  const bytes = readFileSync(adaptivePath());
+  const view = f.view();
+  assert.deepEqual([view.mode, view.disabled.code, view.trial.provider, view.suggested], ['off', 'upgrade', 'codex', null]);
+  assert.equal(view.result.candidate.firstPass, 100);
+  assert.deepEqual(readFileSync(adaptivePath()), bytes);
+  await assert.rejects(f.act({ action: 'apply', evidence: view.result.evidence }), AdaptiveConflict);
+  await f.act({ action: 'mode', mode: 'recommend' });
+  assert.deepEqual(readAdaptive().evidence, old.file.evidence);
+  for (const tamper of [
+    state => { state.trial.pairs[0].order = ['high', 'medium']; },
+    state => { state.applied = { level: 'xhigh', evidence: view.result.evidence, source: 'manual' }; },
+  ]) {
+    const built = buildTrial();
+    tamper(built.file.classes.coding);
+    writeState(f.stateHome, built.runs, built.file);
+    assert.throws(() => readAdaptive(), AdaptiveStateError);
+  }
+});
+
+test('history compares both neighbours separately, breaks ties by rank and reports missing proof', async t => {
+  const f = isolate(t, adaptiveConfig({ effort: 'medium' }));
+  for (const [high, winner] of [[75, 'high'], [80, 'low']]) {
+    const history = buildHistory({ count: { low: 100, medium: 100, high: 100 },
+      seconds: { low: 80, medium: 100, high } });
+    const extra = [{ modelConfirmed: false }, { effortConfirmed: false }, { modelConfirmed: false, effortConfirmed: false },
+      { account: 'unrelated' }, { provider: 'claude' }].map((patch, i) =>
+      seededRun({ run: 'r_extra-' + i, level: 'low', started: new Date().toISOString(), attempt: { adaptive: undefined, ...patch } }));
+    writeState(f.stateHome, [...history.runs, ...extra], { version: 2, classes: {}, evidence: history.evidence });
+    const view = await f.act({ action: 'mode', mode: 'recommend' });
+    assert.equal(view.suggested, winner);
+    assert.deepEqual(view.history.rows.map(row => row.eligible), [100, 100, 100]);
+    assert.deepEqual(view.history.unconfirmed, [{ provider: 'codex', model: 1, level: 1, both: 1 }]);
+  }
+});
+
+test('confirmed Medium compares with either neighbour, once per job and never on a fallback', async t => {
+  const f = isolate(t, adaptiveConfig({ effort: 'medium', backup: true }));
+  const before = f.configText();
+  for (const levels of [['medium', 'low'], ['high', 'medium']]) {
+    const trial = await f.act({ action: 'mode', mode: 'experiment', levels, confirm: true });
+    const candidate = levels.find(level => level !== 'medium');
+    assert.equal(trial.trial.candidate, candidate);
+    seedTrial(f.stateHome, { pairs: 99, saved: 'medium', candidate, closed: false, seconds: { medium: 100, [candidate]: 80 } });
+    const count = f.efforts().length;
+    for (let i = 0; i < 2; i++) {
+      await f.job();
+      assert.equal(lastRun().attempts.length, 1);
+      assert.equal(lastRun().attempts[0].adaptive.pair, 99);
+    }
+    assert.deepEqual(f.efforts().slice(count).sort(), levels.sort());
+    assert.equal(f.view().trial.pairs.complete, 100);
+    await f.act({ action: 'stop' });
+  }
+  assert.equal(f.configText(), before);
+});
+
+test('a successful but unconfirmed last slot pauses, stays excluded and is not replaced', async t => {
+  for (const suffix of ['mismatch', 'no-model', 'no-level', 'wrong-model', 'conflict-model', 'conflict-level', 'rerouted']) {
+    await t.test(suffix, async t => {
+      const home = 'adaptive-' + suffix;
+      const f = isolate(t, adaptiveConfig({ home }));
+      const built = seedTrial(f.stateHome, { closed: false });
+      const last = built.trial.pairs.at(-1);
+      last.runs[1] = last.tasks[1] = null;
+      writeState(f.stateHome, built.runs.slice(0, -1), built.file);
+      await f.job();
+      const run = lastRun();
+      assert.equal(run.attempts.length, 1);
+      assert.equal(f.view().paused.code, 'mismatch');
+      assert.equal(f.view().result.jobs.at(-1).category, 'mismatch');
+      await f.job();
+      assert.equal(lastRun().attempts[0].adaptive, undefined);
+      assert.deepEqual(f.efforts(home), ['high', 'xhigh']);
+    });
+  }
+});
+
+test('missing proof and preflight caps refuse new assignments', async t => {
+  for (const [home, code] of [['adaptive-unconfirmed', 'unsupported'], ['adaptive-preflight-cap', 'cap']]) {
+    const f = isolate(t, adaptiveConfig({ home }));
+    seedTrial(f.stateHome, { pairs: 0, closed: false });
+    await f.job();
+    assert.equal(f.view().paused.code, code);
+    assert.equal(f.view().trial.pairs.total, 0);
+    assert.deepEqual(f.efforts(home), code === 'cap' ? [] : ['xhigh']);
+  }
+});
+
+test('availability is read-only and the API validates current catalog and ordered neighbours', async t => {
+  const f = isolate(t, adaptiveConfig({ home: 'adaptive-full', effort: 'medium' }));
+  const { call } = await startApi(t);
+  const path = 'adaptive/availability';
+  assert.equal((await call(path, { headers: {} })).status, 401);
+  const rows = async () => (await (await call(path)).json()).classes;
+  assert.equal((await rows())[0].eligibility.reason, 'unchecked');
+  assert.ok(!existsSync(adaptivePath()));
+  await (await call('models?account=codex')).json();
+  assert.equal((await rows())[0].eligibility.reason, 'unknown_capacity');
+  await (await call('doctor')).json();
+  const [medium] = await rows();
+  assert.equal(medium.modes.experiment, true);
+  assert.deepEqual(medium.neighbours, ['low', 'high']);
+  assert.equal(medium.modes.automatic, false);
+  const view = await (await call('adaptive?class=coding')).json();
+  const put = async (levels, catalogRevision = medium.eligibility.catalogRevision) => (await call('adaptive', { method: 'PUT',
+    data: { class: 'coding', revision: 0, configRevision: view.configRevision, catalogRevision, levels,
+      action: 'mode', mode: 'experiment', confirm: true } })).status;
+  for (const pair of [['medium', 'medium'], ['low', 'high'], ['medium', 'xhigh'], ['medium', 'unknown'],
+    ['medium', 'ultra'], ['persistent', 'medium'], ['medium', '<tag>'], ['medium', 'a'.repeat(65)]]) {
+    assert.equal(await put(pair), 400);
+  }
+  assert.equal(await put(['medium', 'high'], '0'.repeat(64)), 409);
+  assert.ok(!existsSync(adaptivePath()));
+  assert.equal(await put(['low', 'medium']), 200);
+  assert.equal(readAdaptive().classes.coding.trial.pairs.length, 0);
+});
+
+test('a stale or failed check revokes capacity and a changed catalogue invalidates the pair, even on Resume', async t => {
+  const { adapters } = await import('../dist/adapters/index.js');
+  const { usageCacheMs } = await import('../dist/usage.js');
+  const f = isolate(t);
+  seedTrial(f.stateHome, { pairs: 1, closed: false, classState: {
+    paused: { code: 'unknown_capacity', at: new Date().toISOString() },
+  } });
+  const { call } = await startApi(t);
+  const get = async path => (await call(path)).json();
+  const view = () => get('adaptive?class=coding');
+  const row = async () => (await get('adaptive/availability')).classes[0];
+  await get('models?account=codex');
+  await get('doctor');
+  const initial = await view();
+  assert.equal(initial.resume.allowed, true);
+  const change = async action => (await call('adaptive', { method: 'PUT', data: {
+    class: 'coding', revision: initial.revision, configRevision: initial.configRevision, action,
+  } })).status;
+  const future = Date.now() + usageCacheMs + 1;
+  const clock = t.mock.method(Date, 'now', () => future);
+  assert.equal((await row()).eligibility.reason, 'unknown_capacity');
+  assert.equal(await change('resume'), 409);
+  clock.mock.restore();
+  const failure = t.mock.method(adapters.codex, 'preflight', async () => ({ ok: false, kind: 'unavailable', reason: 'fixture' }));
+  await get('doctor');
+  assert.equal((await view()).resume.allowed, false);
+  assert.equal((await row()).eligibility.reason, 'unknown_capacity');
+  assert.equal(await change('resume'), 409);
+  failure.mock.restore();
+  await get('doctor');
+  assert.equal((await view()).resume.allowed, true);
+  t.mock.method(adapters.codex, 'listModels', async () => facts(undefined, ['medium', 'xhigh']).catalog);
+  await get('models?account=codex');
+  assert.deepEqual((await row()).neighbours, ['medium']);
+  assert.equal((await view()).resume.allowed, false);
+  assert.equal(await change('resume'), 409);
+  assert.equal(await change('stop'), 200);
+  assert.equal(readAdaptive().classes.coding.mode, 'off');
+});
+
+test('the production Codex adapter never infers confirmation from available levels', async t => {
+  const { codex } = await import('../dist/adapters/codex.js');
+  const { absoluteAccount } = await import('../dist/config.js');
+  const { primaryEligibility } = await import('../dist/adaptive-policy.js');
+  const config = adaptiveConfig({ home: 'adaptive-full' });
+  isolate(t, config);
+  const account = absoluteAccount(config.accounts[0]);
+  const cls = config.classes[0];
+  const catalog = await codex.listModels(account);
+  const entry = catalog.find(item => item.id === cls.routes[0].model);
+  const preflight = await codex.preflight(account, cls.routes[0]);
+  assert.equal(preflight.ok, true);
+  assert.deepEqual(entry.comparison, preflight.comparison);
+  assert.deepEqual(entry.comparison.ordered, ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.ok(entry.efforts.includes('ultra') && entry.efforts.includes('persistent'));
+  assert.equal(primaryEligibility(config, cls, { catalog, capacity: { remaining: 95 } }).reason, 'unconfirmed');
 });

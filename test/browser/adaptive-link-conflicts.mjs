@@ -241,18 +241,18 @@ test('Stale Link fix forms and direct Codex Medium history', async (t) => {
     const page = await cleanPage();
     const current = await view();
     assert.equal(current.provider, 'codex');
-    assert.equal(current.eligibility.reason, 'level');
+    assert.deepEqual(current.eligibility.neighbours, ['low', 'high']);
     await press(page, '#adaptive-mode-recommend', 'Space');
     await press(page, '#adaptive-recommend');
     await ready(panel(page), 'Recommend is on. Medium still runs next.');
     await capture(page, 'Medium1');
-    await press(page, '#adaptive-results');
+    await press(page, '#adaptive-history');
     await page.locator('#adaptive-results-history[aria-pressed=true]').waitFor();
     await page.waitForLoadState('networkidle');
     await capture(page, 'Medium2', results(page));
     const card = await results(page).locator('section').last().innerText();
     check('Medium is still a direct Codex route', !/primary isn.t one/i.test(card) &&
-      /High/.test(card) && /XHigh/.test(card) && /saved|set to/i.test(card), card);
+      /No comparable past runs yet/.test(card), card);
     await page.context().close();
   }
   assert.deepEqual(errors, []);
