@@ -58,6 +58,10 @@ const versionFile = (name, fallback) => {
 const cliVersion = versionFile('cli-version', provider === 'claude'
   ? (mode === 'policy-prerelease' ? '2.1.333-rc.1' : '2.1.333') : '1.0.0');
 if (args[0] === '--version') {
+  if (mode === 'go-adaptive') {
+    console.log(versionFile('cli-version', '1.19.5'));
+    process.exit(0);
+  }
   console.log(mode.startsWith('go-v2') ? 'opencode v2.4.3' : `${cliVersion} (${provider === 'claude' ? 'Claude Code' : 'fake'})`);
   process.exit(0);
 }
@@ -1140,6 +1144,9 @@ child.unref();`;
   fakeOpenCodeV2(args, mode);
 } else if (provider === 'opencode') {
   const sessionID = 'ses_go';
+  const fixture = mode === 'go-adaptive' ? JSON.parse(versionFile('go.json', '{}')) : undefined;
+  const assistant = { role: 'assistant', id: 'go-assistant', sessionID, parentID: 'user',
+    providerID: 'opencode-go', modelID: 'deepseek-v4.1-flash' };
   const firstStep = { type: 'step-finish', id: 'go-step-1', tokens: { input: 5, output: 8, cache: { read: 0 } } };
   const lastStep = { type: 'step-finish', id: 'go-step-2', tokens: { input: 9, output: 3, cache: { read: 2 } } };
   if (args[0] === 'auth' && args[1] === 'list') {
@@ -1151,12 +1158,18 @@ child.unref();`;
     console.log(signedOut ? '0 credentials' : '● OpenCode Go api\n└ 1 credential');
   } else if (args[0] === 'models') {
     console.log('opencode-go/deepseek-v4.1-flash');
-    console.log(JSON.stringify({ name: 'DeepSeek', variants: { low: {}, max: {} } }, null, 2));
+    const variants = Object.fromEntries((fixture?.levels ?? ['low', 'max']).map(level => [level, {}]));
+    console.log(JSON.stringify({ name: 'DeepSeek', variants }, null, 2));
+    if (fixture) {
+      console.log('opencode-go/disabled');
+      console.log(JSON.stringify({ enabled: false, variants }, null, 2));
+    }
   } else if (args[0] === 'export') {
     const reply = mode === 'inspect-context' ? readFileSync(`${process.env.XDG_STATE_HOME}/inspect.json`, 'utf8') : 'ok';
-    send({ messages: [
-      { info: { role: 'user', variant: 'max' }, parts: [] },
-      { info: { role: 'assistant', providerID: 'opencode-go', modelID: 'deepseek-v4.1-flash' },
+    const variant = fixture ? versionFile('requested', '') : 'max';
+    send({ info: { id: sessionID }, messages: [
+      { info: { role: 'user', variant, id: fixture?.stale ? 'old' : 'user', sessionID }, parts: [] },
+      { info: { ...assistant, ...(fixture && { variant, ...fixture.export }) },
         parts: [{ type: 'text', text: reply }, ...(mode === 'usage' ? [firstStep, lastStep] : [])] },
     ] });
   } else if (args[0] === 'serve') {
@@ -1248,7 +1261,15 @@ child.unref();`;
           } });
           sse.end();
         } else {
-          event('message.updated', { info: { role: 'assistant', id: 'go-assistant' } });
+          if (fixture) {
+            const { variant, model } = parsed;
+            appendFileSync(join(versionHome, 'requests'), JSON.stringify({ ...model, variant }) + '\n');
+            writeFileSync(join(versionHome, 'requested'), variant ?? '');
+            event('message.updated', { info: { role: 'user', id: 'user', sessionID, variant } });
+            event('session.created', { sessionID: 'child', info: { id: 'child', parentID: sessionID } });
+            event('message.updated', { sessionID: 'child', info: { ...assistant, sessionID: 'child', variant: 'low' } });
+            for (const patch of fixture.stream ?? [{}]) event('message.updated', { info: { ...assistant, variant, ...patch } });
+          } else event('message.updated', { info: { role: 'assistant', id: 'go-assistant' } });
           const part = fields => event('message.part.updated', { part: { messageID: 'go-assistant', sessionID, ...fields } });
           if (mode === 'usage') part(firstStep);
           if (mode === 'usage-private') {

@@ -62,7 +62,7 @@ function validRun(value: unknown): value is string | null {
 }
 
 function trialProvider(provider: unknown) {
-  return provider === 'codex' || provider === 'claude' || provider === 'agy';
+  return provider === 'codex' || provider === 'claude' || provider === 'agy' || provider === 'opencode-go';
 }
 
 function validTrial(trial: unknown): trial is Trial {
