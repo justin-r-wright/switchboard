@@ -12567,8 +12567,11 @@ const adaptive = (() => {
   // Disclosures that stay open when the results redraw with new data.
   const opened = new Set();
   // A history response can redraw the section before its queued toggle event fires.
-  const kept = (id, attrs, ...children) => el('details', { ...attrs, id, open: byId(id)?.open ?? opened.has(id),
-    ontoggle: event => { if (event.target.open) opened.add(id); else opened.delete(id); } }, ...children);
+  function kept(id, attrs, summary, ...children) {
+    summary.id = id + '-summary';
+    return el('details', { ...attrs, id, open: byId(id)?.open ?? opened.has(id),
+      ontoggle: event => { if (event.target.open) opened.add(id); else opened.delete(id); } }, summary, ...children);
+  }
 
   function savedClasses() { return saved?.classes ?? []; }
 
@@ -13892,7 +13895,7 @@ const adaptive = (() => {
   }
 
   function rulesBlock(id) {
-    return el('details', { class: 'adp-rules', id }, el('summary', {}, 'Trial rules'),
+    return kept(id, { class: 'adp-rules' }, el('summary', {}, 'Trial rules'),
       el('ul', { class: 'adp-mini' }, rules.map(rule => el('li', {}, rule))));
   }
 
@@ -14080,7 +14083,7 @@ const adaptive = (() => {
           el('span', {}, 'Quality gap ', el('b', {}, `${pts(gates.quality.gap)} pts`), ' · Limit −5'),
           el('span', {}, 'Worst case ', el('b', {}, `${pts(gates.quality.worstGap)} pts`)),
           chip(gates.quality.ok ? 'Meets quality checks' : 'Quality check failed', gates.quality.ok ? 'ok' : 'warn')),
-        el('details', {}, el('summary', {}, 'How quality is checked'),
+        kept('adaptive-quality', {}, el('summary', {}, 'How quality is checked'),
           el('div', { class: 'adp-stack adp-mini' },
             el('p', {}, 'First pass = accepted without correction ÷ evaluated jobs.'),
             el('p', {}, `Gap = ${name(candidate.level)}’s lower 95% Wilson bound minus ${name(saved.level)}’s upper bound.`),
@@ -14093,7 +14096,7 @@ const adaptive = (() => {
           el('span', { class: 'adp-minor' }, 'Includes retries and linked fixes')),
         time, el('p', { class: 'adp-minor' }, [timeLine, tokens].filter(Boolean).join(' '))),
       el('section', { class: 'card adp adp-card' },
-        kept('adaptive-evidence', {}, el('summary', { id: 'adaptive-evidence-summary' }, `Inspect evidence · ${day(latest)}`),
+        kept('adaptive-evidence', {}, el('summary', {}, `Inspect evidence · ${day(latest)}`),
           el('div', { class: 'adp-stack' },
             missed.map(job => el('div', { class: 'adp-stack adp-evidence' },
               el('div', { class: 'between' },
@@ -14105,7 +14108,7 @@ const adaptive = (() => {
                 ` · Linked fix · ${seconds(fix.seconds)} · ${job.verdict === 'conflict' || !job.verdict
                   ? 'Excluded while First pass is Unknown' : fix.accepted ? 'Accepted' : 'Acceptance unknown'}`)))),
             fine.length > 0 && kept('adaptive-worked', { class: 'adp-worked' },
-              el('summary', { id: 'adaptive-worked-summary', class: 'adp-minor' }, `${plural(fine.length, 'job', 'jobs')} worked on the first pass`),
+              el('summary', { class: 'adp-minor' }, `${plural(fine.length, 'job', 'jobs')} worked on the first pass`),
               el('ul', { class: 'adp-runs' }, fine.map(job => el('li', {}, runLink(job.root), ` · ${name(job.level)}`,
                 // A fix linked before the verdict changed to Worked still counts toward time, so it stays listed.
                 job.fixes.map(fix => el('div', { class: 'row wrap adp-mini' }, runLink(fix.run), ` · Linked fix · ${seconds(fix.seconds)}`)))))),
@@ -14162,7 +14165,7 @@ const adaptive = (() => {
         : off ? 'Adaptive Thinking is off for this class, so History doesn’t suggest a level. Choose Recommend in Classes to get one.'
           : historyReason(view)),
       el('p', { class: 'adp-minor' }, 'History isn’t randomized, so it can only suggest. To switch levels, run an experiment. Apply appears if the trial picks a winner.'),
-      el('details', {}, el('summary', {}, 'How history is compared'),
+      kept('adaptive-history-comparison', {}, el('summary', {}, 'How history is compared'),
         el('div', { class: 'adp-stack adp-mini' },
           el('p', {}, `Finished primary runs of this class on ${view.model}, at the confirmed level, in the last 30 days.`),
           el('p', {}, 'Trial runs, fallbacks, linked fixes and other models are left out. Reruns of one task count once.'),
@@ -14259,7 +14262,8 @@ const adaptive = (() => {
             // The event's revision must still own the decision, even after switching classes.
             if (views.get(event.class)?.view?.revision !== event.revision) return;
             await act(event.class, { action: 'undo' }, undoText(event.class, saved, view.workspace), 'changesTitle');
-          }, { 'aria-label': 'Undo for ' + event.class, 'aria-describedby': help, disabled: readOnly() })),
+          }, { id: `adaptive-change-undo-${event.class}-${event.revision}`,
+            'aria-label': 'Undo for ' + event.class, 'aria-describedby': help, disabled: readOnly() })),
           event.live && el('p', { class: 'adp-minor', id: help }, el('b', {}, 'Undo'),
             ` goes back to ${saved} for ${event.class} and marks it Custom, so Automatic leaves it alone.`));
       }));
