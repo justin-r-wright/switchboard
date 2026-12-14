@@ -14,7 +14,7 @@
   "scripts": {
     "build": "tsc && node scripts/node-prologue.mjs",
     "lint": "tsc --noEmit",
-    "test": "npm run build && node --test test/*.test.mjs",
+    "test": "npm run build && node --test --test-concurrency=4 test/*.test.mjs",
     "prepare": "npm run build"
   },
   "devDependencies": { "@types/node": "^22.0.0", "typescript": "^5.9.3" }

@@ -11,9 +11,11 @@ import { statePath } from '../state.js';
 import { privateDirectory } from '../storage.js';
 import type { Account, Adapter, Attempt, Failure, HostToolCause, HostTools, Job, Model, NormEvent, Route, TokenCounts, ToolEvent, ToolResult, Window } from '../types.js';
 import { counts, sessionHash } from '../usage.js';
+import { browserProtection } from './browser-cleanup.js';
 import { collectCodexCause, hostToolCause, threadHostToolFailure } from './codex-causes.js';
 import { cap, codexFailure, outage } from './errors.js';
 import { environment, launch, processFailure, ProviderError, type Exit } from './process.js';
+import { registerRun, removeRunFolder, sweepDeadRuns } from './run-cleanup.js';
 import { date, failed, json, latestReset, preflightError, records, resumeId, strings, text, toolEvents, validateModel } from './shared.js';
 
 type Fields = Record<string, unknown>;
@@ -41,7 +43,14 @@ async function prepareCodexHome(
     if (multicaTurn) throw new ProviderError(failed('Codex account home is unavailable for an isolated Multica turn'));
     return { missingAccountHome };
   }
-  const { root, cleanup } = await privateContextRoot('switchboard-codex-', cwd, accountHome);
+  const { root } = await privateContextRoot('switchboard-codex-', cwd, accountHome);
+  // Probes keep state untouched, as for sessions below. They run no agent commands, so they start no daemon.
+  const unregister = probe ? async () => {} : await registerRun(root);
+  // Codex helpers outside the app-server's group (its managed daemon) can recreate the folder after a plain rm.
+  const cleanup = async () => {
+    await removeRunFolder(root, browserProtection());
+    await unregister();
+  };
   const name = basename(accountHome);
   const overlay = join(root, name && name !== '.' && name !== '..' ? name : 'codex-home');
   try {
@@ -104,6 +113,7 @@ async function withServer<T>(
   account: Account, job: ServerJob | undefined,
   probe: boolean, execute: (server: Server, pointer?: string) => Promise<T>,
 ): Promise<T> {
+  await sweepDeadRuns(browserProtection());
   const prepared = await prepareCodexHome(account.home, job, probe);
   try {
     // The app-server normally drops TOKEN variables from tool subprocesses.
@@ -116,7 +126,10 @@ async function withServer<T>(
       'app-server', '--listen', 'stdio://', '-c', 'model_provider="openai"',
       '-c', 'service_tier="default"', '--disable', 'fast_mode', '-c', shellPolicy,
       ...(!probe && job?.mcpServers?.length ? ['-c', `mcp_optional_startup_grace_ms=${optionalMcpStartupGraceMs}`] : []),
-    ], { cwd: job?.cwd, signal: job?.signal, probe, onStderr: observed.observe, env: prepared.home ? { CODEX_HOME: prepared.home } : undefined });
+    ], {
+      cwd: job?.cwd, signal: job?.signal, probe, onStderr: observed.observe, stopHelpers: true,
+      env: prepared.home ? { CODEX_HOME: prepared.home } : undefined,
+    });
     let nextId = 0;
     let notify: Notify = () => {};
     const pending = new Map<number, {
@@ -420,6 +433,8 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
       attempt.providerSession = threadId;
       attempt.modelRan = text(start.model) ?? route.model;
       attempt.effortRan = text(start.reasoningEffort) ?? route.effort ?? undefined;
+      attempt.modelConfirmed = text(start.model) !== undefined;
+      attempt.effortConfirmed = text(start.reasoningEffort) !== undefined;
       const reportTool = server.reportTools(emit);
       const messages = new Map<unknown, string>();
       let turnId: string | undefined;
@@ -443,6 +458,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
           observeUsage(params);
         } else if (method === 'model/rerouted' && main) {
           attempt.modelRan = text(params.toModel) ?? text(params.to) ?? attempt.modelRan;
+          attempt.modelConfirmed = false;
         } else if (method === 'item/agentMessage/delta' && main) {
           const delta = text(params.delta);
           if (delta) {
@@ -538,8 +554,8 @@ export const codex: Adapter = {
         if (authIssue) return { ok: false, kind: 'other', reason: authIssue, subscription: false };
         const { windows, failure, accountWindows } = codexAllowance(await readLimits(server), route.model);
         if (failure) return { ...failure, ok: false, kind: failure.outcome, windows, subscription: true };
-        if (route.model) validateModel(await modelList(server), route);
-        return { ok: true, windows, accountWindows };
+        const model = route.model ? validateModel(await modelList(server), route) : undefined;
+        return { ok: true, windows, accountWindows, efforts: model?.efforts };
       });
     } catch (error) {
       return preflightError(error);

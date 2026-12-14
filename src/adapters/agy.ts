@@ -179,11 +179,17 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
     return { ...attempt, ...(error instanceof ProviderError ? error.failure : failed('agy could not prepare run')) };
   }
   const multica = job.platform === 'multica';
-  const context = multica ? await prepareAgyContext(account, job) : undefined;
+  let context: Awaited<ReturnType<typeof prepareAgyContext>>;
   try {
+    context = multica ? await prepareAgyContext(account, job) : undefined;
     const pointer = context ? context.pointer : multica ? await taskContextPointer(job.cwd) : undefined;
     const prompt = prependContextPointer(job.prompt, pointer);
     return await runTurn(account, route, job, emit, attempt, model, log, prompt, context?.root, observeSession);
+  } catch (error) {
+    if (error instanceof ProviderError && error.failure.reason === 'agy not signed in') {
+      return { ...attempt, ...error.failure };
+    }
+    throw error;
   } finally {
     await context?.cleanup();
   }

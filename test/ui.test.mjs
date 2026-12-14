@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { connectUi, uiHeaders } from './ui-access.mjs';
 import { startOAuthMcpFixture } from './fixtures/oauth-mcp-server.mjs';
+import { fakeAgySignIn } from './fixtures/agy.mjs';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -503,8 +504,8 @@ test('usage coalesces cached reads and retains the last capped snapshot after a 
   const root = isolate(t);
   const home = join(root, 'usage-fixture');
   const second = join(root, 'other', 'usage-fixture');
-  mkdirSync(home);
-  mkdirSync(second, { recursive: true });
+  fakeAgySignIn(home);
+  fakeAgySignIn(second);
   mkdirSync(join(root, 'go', 'data', 'opencode'), { recursive: true });
   writeFileSync(
     join(root, 'go', 'data', 'opencode', 'auth.json'),
@@ -2044,7 +2045,7 @@ test('Analytics records provider switch when preflight outage skips primary and 
   const root = isolate(t);
   const agyHome = join(root, 'preflight-outage');
   const claudeHome = join(root, 'ok');
-  mkdirSync(agyHome);
+  fakeAgySignIn(agyHome);
   mkdirSync(claudeHome);
   saveConfig({
     version: 1,
@@ -2115,6 +2116,7 @@ test('Analytics reports token categories and coverage across providers, capped a
   const claudeCappedHome = join(root, 'claude-capped', 'usage-capped');
   const claudeOkHome = join(root, 'claude-ok', 'ok');
   for (const dir of [agyHome, goHome, claudeCappedHome, claudeOkHome]) mkdirSync(dir, { recursive: true });
+  fakeAgySignIn(agyHome);
   mkdirSync(join(goHome, 'data', 'opencode'), { recursive: true });
   writeFileSync(
     join(goHome, 'data', 'opencode', 'auth.json'),
@@ -2531,6 +2533,7 @@ test('Claude hashes primary and late child session IDs on disk and over authenti
 
 test('Antigravity session IDs are hashed in stored and served run telemetry', async t => {
   const root = isolate(t);
+  fakeAgySignIn(join(root, 'usage-private'));
   const parent = '781a3967-41cd-4893-a2d9-753834d6e2fb';
   const child = '047eaa5c-f418-441d-bc7e-f5ec3e774a40';
   const parentHash = createHash('sha256').update(parent).digest('hex');
@@ -2888,7 +2891,8 @@ test('saved account checks return provider-specific sign-in instructions and kee
     { id: 'broken', provider: 'claude', home: '~/broken', bin: '/missing/claude' },
     { id: 'setup', provider: 'agy', home: '~/agy-available' },
   ];
-  const { requestApi, revision } = await recoveryServer(t, accounts);
+  const { root, requestApi, revision } = await recoveryServer(t, accounts);
+  fakeAgySignIn(join(root, 'home', 'agy-available'));
   const { accounts: checked } = await (await requestApi('doctor')).json();
   assert.deepEqual(checked.slice(0, 4).map(({ signIn }) => signIn.reason + ' ' + signIn.folder + '.'), [
     'No Claude Code sign-in in ~/.config/claude-signed-out.',
@@ -4205,10 +4209,16 @@ test('Tool sets preview shared changes, preserve direct assignments and reuse si
   });
 
   let browserResponse;
+  let saveResponseGate;
   const authorization = [];
   const storage = [];
   const ui = connectUiHarness(t, {
-    mockClock: false, narrow: true, classToolsFetch: api,
+    mockClock: false, narrow: true,
+    classToolsFetch: async (path, options) => {
+      const response = await api(path, options);
+      if (path === '/api/config' && options?.method === 'PUT') await saveResponseGate;
+      return response;
+    },
     signInsFetch: async (path, options) => {
       const response = await api(path, options);
       if (path.endsWith('/sign-in') && response.ok) authorization.push((await response.clone().json()).authorizeUrl);
@@ -4244,7 +4254,10 @@ test('Tool sets preview shared changes, preserve direct assignments and reuse si
   assert.equal(find('set-name').getAttribute('aria-invalid'), 'true');
   assert.match(nodeText(find('set-name-message')), /Another tool or set is already called openseo/);
   await ui.evaluate('persist()');
-  assert.match(nodeText(ui.byId('savebar')), /1 problem/);
+  assert.match(nodeText(ui.byId('savebar')), /Can’t save: 1 problem\b/);
+  assert.equal(nodeText(ui.byId('announcer')), 'Can’t save: 1 problem');
+  assert.equal(ui.evaluate(`errors.set('synthetic-extra', 'x'); const text = saveProblemsText(); errors.delete('synthetic-extra'); text`),
+    'Can’t save: 2 problems');
   assert.equal(config().toolSets, undefined);
   fill('set-name', 'marketing');
   add('add-set-tool', 'openseo');
@@ -4344,8 +4357,18 @@ test('Tool sets preview shared changes, preserve direct assignments and reuse si
   assert.equal(readFileSync(configFile, 'utf8'), unchanged);
   assert.match(h.text(), /Leaves the set/);
   await ui.evaluate('persist()');
+  const { promise, resolve: releaseSaveResponse } = Promise.withResolvers();
+  saveResponseGate = promise;
   sheetClick('Save');
-  await waitFor(() => !panel.inert && config().toolSets[0].servers.length === 1);
+  try {
+    await waitFor(() => config().toolSets[0].servers.length === 1, 'Waiting for the updated tool set on disk');
+    assert.equal(panel.inert, true);
+    assert.match(h.text(), /Leaves the set/);
+  } finally {
+    releaseSaveResponse();
+    saveResponseGate = undefined;
+  }
+  await waitFor(() => !panel.inert, 'Waiting for Settings to finish saving the tool set');
   assert.match(nodeText(row('openseo')), /Direct/);
   assert.doesNotMatch(h.text(), /Leaves the set/);
 
@@ -4993,4 +5016,39 @@ test('Classes and Set editor pick per-app gateway refs, swap whole/per-app, rena
   unusedDelBtn.dispatch('click');
   assert.equal(ui.byId('dialog').open, false);
   assert.equal(ui.evaluate('draft.toolServers.length'), 0);
+});
+
+test('a save keeps only populated model lists that still offer the saved models of unchanged accounts', () => {
+  const ui = loadUi({ fetch: () => new Promise(() => {}), timers: { setTimeout: () => 0, clearTimeout: () => {} } });
+  const account = id => ({ id, provider: 'claude', home: `home-${id}` });
+  const config = (model = 'haiku', homeB = 'home-b') => ({
+    version: 1,
+    accounts: [account('a'), { ...account('b'), home: homeB }, account('c'), account('d'), account('e'), account('f')],
+    classes: [
+      { name: 'coding', routes: [{ account: 'a', model, effort: 'high' }, { account: 'b', model: 'haiku', effort: 'low' }] },
+      { name: 'review', routes: [{ account: 'c', model: 'haiku', effort: 'low' }, { account: 'd', model: 'haiku', effort: 'low' },
+        { account: 'e', model: 'opus', effort: 'low' }] },
+    ],
+  });
+  const kept = () => ui.evaluate('[...catalog.keys()].sort().join(",")');
+  const models = JSON.stringify([{ id: 'haiku', label: 'Haiku' }, { id: 'sonnet', label: 'Sonnet' }]);
+  const fill = () => ui.evaluate(`catalog.clear();
+    catalog.set('a', { loading: false, models: ${models} });
+    catalog.set('b', { loading: false, models: ${models} });
+    catalog.set('c', { loading: false, models: [] });
+    catalog.set('d', { loading: false, error: 'Model list unavailable' });
+    catalog.set('e', { loading: false, models: ${models} });
+    catalog.set('f', { loading: true });
+    catalog.set('gone', { loading: false, models: ${models} });`);
+
+  ui.evaluate(`acceptConfig({ revision: 'r1', config: ${JSON.stringify(config())} })`);
+  fill();
+  // A class save: a and b stay. c came back empty, d failed, e lacks a saved model, f is still loading, gone was removed.
+  ui.evaluate(`acceptConfig({ revision: 'r2', config: ${JSON.stringify(config('sonnet'))} })`);
+  assert.equal(kept(), 'a,b');
+
+  // A changed account loads again, and so does a list that lacks the newly saved model.
+  fill();
+  ui.evaluate(`acceptConfig({ revision: 'r3', config: ${JSON.stringify(config('opus', 'home-b2'))} })`);
+  assert.equal(kept(), '');
 });

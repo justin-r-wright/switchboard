@@ -1,11 +1,13 @@
 // Process-group handling adapted from rodolfonobrega/agentbridge @4cbffb1, src/core/spawn.ts (MIT).
 import { spawn, type ChildProcess } from 'node:child_process';
+import { statSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { childPath, resolveExecutable } from '../executables.js';
 import type { Account, Failure, Provider } from '../types.js';
+import { currentBrowserTurn } from './browser-cleanup.js';
+import { stopRunTree } from './run-cleanup.js';
 
 const idleMs = 10 * 60 * 1000;
 const toolMaxMs = 60 * 60 * 1000;
@@ -27,7 +29,17 @@ export function gitLookupEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-export function environment(account: Account): NodeJS.ProcessEnv {
+function hasAgySignIn(home: string | undefined): boolean {
+  if (!home) return false;
+  try {
+    const token = statSync(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'));
+    return token.isFile() && token.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function environment(account: Account, overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env = gitLookupEnv();
   for (const [key, value] of Object.entries(process.env)) {
     if (key.startsWith('MULTICA_')) env[key] = value;
@@ -51,7 +63,13 @@ export function environment(account: Account): NodeJS.ProcessEnv {
       env.HOME = account.home;
       break;
   }
-  return env;
+  const childEnv = { ...env, ...overrides };
+  // Even a headless probe can open a browser before agy reports that authentication is required.
+  // Check the child HOME for both adapter launches and CLI version/update commands.
+  if (account.provider === 'agy' && !hasAgySignIn(childEnv.HOME)) {
+    throw new ProviderError({ outcome: 'other', reason: 'agy not signed in' });
+  }
+  return childEnv;
 }
 
 export async function killTree(child: ChildProcess): Promise<void> {
@@ -63,11 +81,32 @@ export async function killTree(child: ChildProcess): Promise<void> {
     child.kill('SIGKILL');
     return;
   }
-  for (let elapsed = 0; elapsed < 250; elapsed += 25) {
-    try { process.kill(group, 0); } catch { return; }
-    await delay(25);
-  }
-  try { process.kill(group, 'SIGKILL'); } catch { /* group exited */ }
+  await new Promise<void>(resolve => {
+    // The leader usually exits immediately. Descendants can outlive it, so
+    // only finish early when the entire process group is gone.
+    function checkGroup() {
+      try { process.kill(group, 0); } catch { finish(); }
+    }
+    function finish() {
+      clearInterval(poll);
+      clearTimeout(deadline);
+      child.off('exit', checkGroup);
+      resolve();
+    }
+    const poll = setInterval(checkGroup, 25);
+    const deadline = setTimeout(() => {
+      try { process.kill(group, 'SIGKILL'); } catch { /* group exited */ }
+      finish();
+    }, 250);
+    child.once('exit', checkGroup);
+    checkGroup();
+  });
+}
+
+/** Stops the child's group and every group below it, falling back to `killTree` when the process table is unreadable. */
+async function stopHelperTree(child: ChildProcess): Promise<void> {
+  if (child.pid === undefined) return;
+  if (!(await stopRunTree(child.pid))) await killTree(child);
 }
 
 type Options = {
@@ -78,6 +117,8 @@ type Options = {
   maxOutputBytes?: number;
   env?: NodeJS.ProcessEnv;
   onStderr?: (line: string) => void;
+  /** Also stop helpers the child started in other process groups. */
+  stopHelpers?: boolean;
 };
 
 export type Exit = {
@@ -102,7 +143,7 @@ export function launch(account: RunAccount, args: string[], options: Options = {
       terminalPreflight: true,
     });
   }
-  const env: NodeJS.ProcessEnv = { ...environment(account), ...options.env };
+  const env = environment(account, options.env);
   env.PATH = childPath(env.PATH, checkout);
   const child = spawn(bin, args, {
     cwd: options.cwd,
@@ -120,6 +161,8 @@ export function launch(account: RunAccount, args: string[], options: Options = {
   const toolTimers = new Map<string, NodeJS.Timeout>();
   let stopped = false;
   let termination: Promise<void> | undefined;
+  // A Multica turn's disposable browsers get an orderly close before any blanket signal. Probes never start browsers.
+  const browsers = options.probe ? undefined : currentBrowserTurn();
   function clearToolTimers() {
     for (const timer of toolTimers.values()) clearTimeout(timer);
     toolTimers.clear();
@@ -130,7 +173,13 @@ export function launch(account: RunAccount, args: string[], options: Options = {
     clearTimeout(timer);
     clearToolTimers();
     stopController.abort();
-    termination = killTree(child);
+    termination = browsers && child.pid !== undefined
+      ? browsers.stopLaunch(child.pid, {
+        descendants: options.stopHelpers === true,
+        endInput: () => child.stdin?.end(),
+        fallback: () => killTree(child),
+      })
+      : options.stopHelpers ? stopHelperTree(child) : killTree(child);
   };
   const abort = () => {
     aborted = true;

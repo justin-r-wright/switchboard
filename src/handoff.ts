@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
 import { lstat, readFile, readdir, readlink } from 'node:fs/promises';
 import { delimiter, isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -57,29 +58,47 @@ async function gitHash(cwd: string, args: string[], checkout: string): Promise<s
 
 // Untracked files have no index entry to diff against, and `git status` prints the same line for a file
 // or a whole directory whatever is in it. Hash what is on disk so an edit to any of them is seen.
-// ponytail: one file at a time, about 0.05 ms each; read them in parallel if 10,000+ untracked files matter.
 async function untrackedHash(cwd: string, checkout: string): Promise<string> {
   const chunks: Buffer[] = [];
   const listed = await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z'], checkout, chunk => chunks.push(chunk));
   if (listed.status !== 'ok') return '';
   const list = Buffer.concat(chunks);
   const hash = createHash('sha256');
+  const prefix = Buffer.from(cwd + sep);
+  const read = (path: Buffer) => readFile(path, {
+    flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  }).catch(() => undefined);
   let budget = hashBudget;
-  for (let start = 0, end; (end = list.indexOf(0, start)) !== -1; start = end + 1) {
-    const name = list.subarray(start, end);
-    const path = Buffer.concat([Buffer.from(cwd + sep), name]);
-    const info = await lstat(path, { bigint: true }).catch(() => undefined);
-    hash.update(name).update(`\0${info?.mode ?? 'gone'} `);
-    if (info?.isSymbolicLink()) {
-      hash.update(await readlink(path, 'buffer').catch(() => 'unreadable'));
-    } else if (info?.isFile()) {
-      // Over the budget, or unreadable: size and times stand in for the content. A rewrite with the
-      // same bytes then counts as a change, but a real edit is never missed.
-      const content = info.size <= budget ? await readFile(path).catch(() => undefined) : undefined;
-      if (content) budget -= content.length;
-      hash.update(content ? createHash('sha256').update(content).digest() : `${info.size} ${info.mtimeNs} ${info.ctimeNs}`);
-    } // Anything else (the directory of a nested repo) is never opened.
-    hash.update('\0');
+  for (let start = 0; start < list.length;) {
+    const names: Buffer[] = [];
+    while (names.length < 8 && start < list.length) {
+      const end = list.indexOf(0, start);
+      if (end === -1) return '';
+      names.push(list.subarray(start, end));
+      start = end + 1;
+    }
+    const files = await Promise.all(names.map(async name => {
+      const path = Buffer.concat([prefix, name]);
+      const info = await lstat(path, { bigint: true }).catch(() => undefined);
+      return { name, path, info };
+    }));
+    // Read small batches together, but always hash in Git order. At the budget
+    // boundary, charge one file at a time so failed reads leave room for later files.
+    const bytes = files.reduce((sum, { info }) => sum + (info?.isFile() ? info.size : 0n), 0n);
+    const reads = bytes <= Math.min(budget, 1024 * 1024)
+      ? files.map(({ path, info }) => info?.isFile() ? read(path) : undefined) : [];
+    for (const [index, { name, path, info }] of files.entries()) {
+      hash.update(name).update(`\0${info?.mode ?? 'gone'} `);
+      if (info?.isSymbolicLink()) {
+        hash.update(await readlink(path, 'buffer').catch(() => 'unreadable'));
+      } else if (info?.isFile()) {
+        // Over budget or unreadable: size and times stand in for the content.
+        const content = info.size <= budget ? await (reads[index] ?? read(path)) : undefined;
+        if (content) budget -= content.length;
+        hash.update(content ? createHash('sha256').update(content).digest() : `${info.size} ${info.mtimeNs} ${info.ctimeNs}`);
+      } // Anything else (the directory of a nested repo) is never opened.
+      hash.update('\0');
+    }
   }
   return hash.digest('hex');
 }
@@ -151,7 +170,6 @@ export function unverified(repos: Repo[]): boolean {
 
 export async function handoff(
   cwd: string, start: Repo[], current: Repo[], attempt: RouteLog, commands: string[], lastMessage: string,
-  unverifiedCommands: string[] = [],
 ): Promise<string> {
   const status: string[] = [];
   const commits: string[] = [];
@@ -185,9 +203,6 @@ export async function handoff(
     `It already worked here. Changed files: ${status.slice(0, 40).join('\n') || 'none reported'}. Commits since start: ${commitSummary}.`,
     `Diff against the commit the run started from: ${diffstat.slice(0, 40).join('\n') || 'none'}.`,
     `Commands it ran: ${commands.slice(-20).join('\n') || 'none recorded'}. Its last message: "${lastMessage.slice(-1000)}".`,
-    ...(unverifiedCommands.length ? [
-      `Actions Switchboard could not verify: ${unverifiedCommands.join('\n')}. Some may have changed things outside this worktree, such as a push, a pull request or a posted comment. Check whether each one already took effect before you repeat it, and don't repeat one that did.`,
-    ] : []),
     "Inspect `git diff` and the commits, keep what's right, and finish the task. Don't redo finished steps.",
   ].join('\n');
 }

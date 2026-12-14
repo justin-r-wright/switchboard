@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fakeAgySignIn } from './fixtures/agy.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'switchboard-demo-'));
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
@@ -36,6 +37,7 @@ const { absoluteAccount, saveConfig } = await import('../dist/config.js');
 for (const account of accounts) {
   const { home } = absoluteAccount(account);
   mkdirSync(home, { recursive: true });
+  if (account.provider === 'agy') fakeAgySignIn(home);
   writeFileSync(join(home, 'cli-update-delay'), '2500');
   if (account.provider === 'opencode-go') {
     writeFileSync(join(home, 'cli-version'), '1.19.6');

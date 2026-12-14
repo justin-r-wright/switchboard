@@ -1,21 +1,8 @@
 #!/usr/bin/env node
 import { resolve } from 'node:path';
-import { doctor, listModels, readRuns } from './index.js';
-import { runClass, runSignal } from './router.js';
-import { recoverRuns } from './state.js';
-import { toolsUsage } from './tool-cli.js';
+import { usage } from './cli-usage.js';
 
 const version = '0.1.0';
-const usage = `Usage:
-  switchboard run <class> [--cwd DIR] -- "<prompt>"
-  switchboard acp [class]
-  switchboard ui [--port N] [--stop]
-  switchboard doctor [--json]
-  switchboard log [--last N] [--json]
-  switchboard recover [<run-id>] --json
-  switchboard models <account> [--json]
-  ${toolsUsage}
-  switchboard mcp`;
 
 function parsePort(value: string): number {
   if (!/^[1-9]\d*$/.test(value)) {
@@ -80,6 +67,7 @@ async function main(args: string[]) {
         (flags.length !== 0 && (flags.length !== 2 || flags[0] !== '--cwd' || !flags[1]))) {
       throw new Error(usage);
     }
+    const { runClass, runSignal } = await import('./router.js');
     const result = await runClass(className, {
       cwd: resolve(flags[1] ?? process.cwd()), platform: 'cli', prompt: options[split + 1], signal: runSignal(),
     });
@@ -96,10 +84,12 @@ async function main(args: string[]) {
   const asJson = rest.includes('--json');
   const options = rest.filter(argument => argument !== '--json');
   if (command === 'recover' && asJson && options.length <= 1 && rest.length === options.length + 1) {
+    const { recoverRuns } = await import('./state.js');
     console.log(JSON.stringify(options.length ? recoverRuns(options[0]) : recoverRuns(), null, 2));
     return;
   }
   if (command === 'doctor' && !options.length) {
+    const { doctor } = await import('./index.js');
     const result = await doctor();
     if (asJson) console.log(JSON.stringify(result, null, 2));
     else {
@@ -125,6 +115,7 @@ async function main(args: string[]) {
     return;
   }
   if (command === 'log' && (!options.length || (options.length === 2 && options[0] === '--last' && /^\d+$/.test(options[1])))) {
+    const { readRuns } = await import('./state.js');
     const runs = readRuns(options.length ? Number(options[1]) : undefined);
     if (asJson) console.log(JSON.stringify(runs, null, 2));
     else for (const run of runs) {
@@ -155,6 +146,7 @@ async function main(args: string[]) {
     return;
   }
   if (command === 'models' && options.length === 1) {
+    const { listModels } = await import('./index.js');
     const models = await listModels(options[0]);
     if (asJson) console.log(JSON.stringify(models, null, 2));
     else for (const model of models) console.log(`${model.id}\t${model.label}\t${model.efforts.join(', ') || 'default'}`);

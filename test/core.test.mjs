@@ -1,33 +1,35 @@
 import test from 'node:test';
+import { fakeAgySignIn } from './fixtures/agy.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { EventEmitter, once } from 'node:events';
 import {
-  appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
+  appendFileSync, chmodSync, constants as fsConstants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
   statSync, symlinkSync, truncateSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { discoverAccounts, listTemplates, loadConfig, readRuns, saveConfig, validateConfig } from '../dist/index.js';
 import * as configApi from '../dist/config.js';
 import { claudeAllowance } from '../dist/adapters/claude.js';
-import { formatInspectCause } from '../dist/adapters/claude-policy.js';
-import { codexAllowance } from '../dist/adapters/codex.js';
+import { formatInspectCause, readHostMcpConfig } from '../dist/adapters/claude-policy.js';
+import { codex, codexAllowance } from '../dist/adapters/codex.js';
 import { agyAllowance } from '../dist/adapters/agy.js';
 import { agyFailure, claudeFailure, codexFailure, goFailure } from '../dist/adapters/errors.js';
-import { collect } from '../dist/adapters/process.js';
+import { collect, killTree } from '../dist/adapters/process.js';
 import { date } from '../dist/adapters/shared.js';
 import { resolveExecutable } from '../dist/executables.js';
 import { handoff, snapshot, unverified } from '../dist/handoff.js';
 import { runClass } from '../dist/router.js';
 import { sideEffect } from '../dist/sidefx.js';
-import { recordCap } from '../dist/state.js';
+import { recordCap, startCapRecheck } from '../dist/state.js';
 import { openTimeline, pruneTimelines, readProviderLog, readTimeline, retention } from '../dist/timeline.js';
 import { trackSessions } from '../dist/usage.js';
-import { assertDiagnostic, assertPrivateDiagnostic, assertSavedDiagnostic, diagnostics, prepareDiagnostic } from './codex-diagnostics-fixtures.mjs';
+import { assertDiagnostic, assertPrivateDiagnostic, assertSavedDiagnostic, diagnosticNodeArgs, diagnostics, prepareDiagnostic } from './codex-diagnostics-fixtures.mjs';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const shim = fileURLToPath(new URL('../dist/shim/claude.js', import.meta.url));
@@ -36,7 +38,7 @@ const reset = '2038-01-19T03:14:07.000Z';
 const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
   '--permission-mode', 'bypassPermissions', '--disallowedTools', 'AskUserQuestion', '--model', 'coding'];
 
-function fixture(t, accounts, classes, { git = false } = {}) {
+function fixture(t, accounts, classes, { git = false, nodeArgs: fixtureNodeArgs = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'switchboard-test-'));
   const cwd = join(root, 'work');
   mkdirSync(cwd);
@@ -58,6 +60,9 @@ function fixture(t, accounts, classes, { git = false } = {}) {
   if (git) execFileSync('git', ['init', '-q', ...(git === 'empty' ? ['--template='] : [])], { cwd });
   function config(next = classes) { saveConfig({ version: 1, accounts, classes: next }); }
   if (classes) config();
+  for (const account of accounts.filter(account => account.provider === 'agy')) {
+    if (!account.home.startsWith('/')) fakeAgySignIn(join(root, 'config', 'switchboard', account.home));
+  }
   for (const account of accounts.filter(account => account.provider === 'codex')) {
     if (!account.home.startsWith('/')) mkdirSync(join(root, 'config', 'switchboard', account.home), { recursive: true });
   }
@@ -73,7 +78,7 @@ function fixture(t, accounts, classes, { git = false } = {}) {
   }
   function start(bin, argv, input, env = {}, workdir = cwd, onEvent, nodeArgs = []) {
     const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('MULTICA_')));
-    const child = spawn(process.execPath, ['--import', goUsageStub, ...nodeArgs, bin, ...argv], {
+    const child = spawn(process.execPath, ['--import', goUsageStub, ...fixtureNodeArgs, ...nodeArgs, bin, ...argv], {
       cwd: workdir, timeout: 25_000,
       env: { ...inherited, TMPDIR: attemptsDir, MULTICA_TOKEN: 'fixture-token', MULTICA_CLI_PATH: join(root, 'multica'), ...env },
     });
@@ -94,7 +99,7 @@ function fixture(t, accounts, classes, { git = false } = {}) {
     { type: 'user', message: { role: 'user', content: [{ type: 'text', text: message }] } }, env, workdir, onEvent, nodeArgs);
   const command = (...args) => execute(cli, args);
   return {
-    root, cwd, config, command, cleanups, attemptsDir, run: (name = 'coding', env) => execute(cli, ['run', name, '--', 'fixture prompt'], undefined, env),
+    root, cwd, config, command, commandWith: (argv, env) => execute(cli, argv, undefined, env), cleanups, attemptsDir, run: (name = 'coding', env) => execute(cli, ['run', name, '--', 'fixture prompt'], undefined, env),
     startShim, shim: (flags, message, onEvent, env, nodeArgs) => startShim(flags, message, env, undefined, onEvent, nodeArgs).result,
     log: () => readRuns(1)[0],
     configPath: join(root, 'config', 'switchboard', 'config.json'),
@@ -485,15 +490,18 @@ const codexCapReason = 'Codex ordinary usage limit reached';
 function codexCapFixture(t) {
   const f = fixture(t, [account('codex', 'codex', 'codex-cap-recheck'), account('backup')],
     coding(route('codex', 'gpt-6.2-sol', 'xhigh'), route('backup')));
+  function meter(response) {
+    writeFileSync(join(dirname(f.configPath), 'codex-cap-recheck', 'config.json'), JSON.stringify(response), { mode: 0o600 });
+  }
   return {
-    ...f,
+    ...f, meter,
     usage(primary, ...extraModels) {
       const primaryWindow = primary === undefined ? undefined : { usedPercent: primary };
-      writeFileSync(join(dirname(f.configPath), 'codex-cap-recheck', 'config.json'), JSON.stringify({
+      meter({
         ordinaryUsageAllowed: true,
         rateLimits: { limitId: 'codex', primary: primaryWindow },
         rateLimitsByLimitId: Object.fromEntries(extraModels.filter(Boolean).map(({ id, usedPercent }) => [id, { primary: { usedPercent } }])),
-      }), { mode: 0o600 });
+      });
     },
     caps: () => JSON.parse(readFileSync(f.state('caps.json'))),
     usageReads: () => readFileSync(join(f.cwd, 'codex-usage-reads'), 'utf8').trim().split('\n').length,
@@ -530,6 +538,146 @@ for (const [label, primary, extraModel, recovered] of [
     assert.deepEqual(report.caps.map(cap => cap.scope), recovered ? [] : ['*']);
     assert.equal(report.accountCap?.resetAt, recovered ? undefined : reset);
     assert.equal(Object.hasOwn(f.caps(), 'codex:*'), !recovered);
+  });
+}
+
+for (const seconds of [90, 180]) {
+  test(`Codex reset at ${seconds}s agrees across state, log, message and guarded recovery`, async t => {
+    const f = codexCapFixture(t);
+    f.config(coding(route('codex', 'gpt-6.2-sol', 'xhigh'), route('codex', 'another-model', 'xhigh')));
+    const epoch = Math.floor(Date.now() / 1000);
+    const iso = s => new Date((epoch + s) * 1000).toISOString();
+    const revised = iso(seconds);
+    await recordCap('codex', '*', codexCapReason, iso(120));
+    const { recordedAt } = f.caps()['codex:*'];
+    f.meter({ ordinaryUsageAllowed: true, rateLimits: {
+      primary: { usedPercent: 23, resetsAt: epoch + 18000 }, secondary: { usedPercent: 100, resetsAt: epoch + seconds },
+    } });
+    const blocked = await f.run();
+    assert.equal(blocked.code, 1);
+    assert.equal(blocked.stderr.split(revised).length, 3, blocked.stderr);
+    assert.ok(!blocked.stderr.includes(iso(120)));
+    const cap = f.caps()['codex:*'];
+    assert.deepEqual([cap.until, cap.resetAt, cap.recordedAt, cap.reason], [revised, revised, recordedAt, codexCapReason]);
+    assert.deepEqual(f.log().attempts.map(a => [a.quotaSkipped, a.resetAt]), [[true, revised], [true, revised]]);
+    const events = readTimeline(f.log().run).filter(e => ['attempt_end', 'failover'].includes(e.type));
+    assert.deepEqual(events.map(e => e.resetAt), [revised, revised, revised]);
+    assert.equal((await f.run()).code, 1);
+    assert.deepEqual(f.caps()['codex:*'], cap);
+    assert.equal(f.usageReads(), 1);
+    assert.equal(existsSync(join(f.cwd, 'codex-turn')), false);
+
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse(revised) });
+    f.usage(5);
+    const run = await runClass('coding', { cwd: f.cwd, platform: 'cli', prompt: 'fixture prompt' });
+    assert.deepEqual(run.log.attempts.map(a => [a.model, a.outcome]), [['gpt-6.2-sol', 'ok']]);
+    assert.equal(f.usageReads(), 3); // A fresh preflight and a distinct execution guard.
+    assert.equal(existsSync(join(f.cwd, 'codex-turn')), true);
+  });
+}
+
+test('Codex reset from doctor updates an exhausted account and keeps the routing cooldown', async t => {
+  const f = codexCapFixture(t);
+  const seconds = Math.floor(Date.now() / 1000) + 180;
+  const revised = new Date(seconds * 1000).toISOString();
+  f.meter({ ordinaryUsageAllowed: true, rateLimits: { primary: { usedPercent: 100, resetsAt: seconds } } });
+  await recordCap('codex', '*', codexCapReason, reset);
+  const report = await f.command('doctor', '--json');
+  assert.equal(report.code, 0, report.stderr);
+  const cap = JSON.parse(report.stdout).accounts[0].accountCap;
+  assert.deepEqual(cap, { account: 'codex', scope: '*', until: revised, resetAt: revised, reason: codexCapReason });
+  assert.equal((await f.run()).code, 0);
+  assert.equal(f.log().attempts[0].resetAt, revised);
+  assert.equal(f.usageReads(), 1);
+});
+
+test('Codex reset for a model changes only its own cap', async t => {
+  const f = codexCapFixture(t);
+  const seconds = Math.floor(Date.now() / 1000) + 90;
+  const revised = new Date(seconds * 1000).toISOString();
+  f.meter({ ordinaryUsageAllowed: true, rateLimits: { primary: { usedPercent: 5 } },
+    rateLimitsByLimitId: { sol: { normalModelSlug: 'gpt-6.2-sol', primary: { usedPercent: 100, resetsAt: seconds } } } });
+  for (const model of ['gpt-6.2-sol', 'another-model']) await recordCap('codex', model, codexCapReason, reset);
+  await recordCap('other-account', '*', codexCapReason, reset);
+  assert.equal((await f.run()).code, 0);
+  const caps = f.caps();
+  assert.deepEqual(Object.keys(caps), ['codex:gpt-6.2-sol', 'codex:another-model', 'other-account:*']);
+  assert.equal(caps['codex:gpt-6.2-sol'].until, revised);
+  assert.equal(f.log().attempts[0].resetAt, revised);
+  assert.equal(caps['codex:another-model'].until, reset);
+  assert.equal(caps['other-account:*'].until, reset);
+  assert.equal(f.usageReads(), 1);
+});
+
+const exhaustedWindow = { usedPercent: 100, resetsAt: 2_100_000_000 };
+for (const [name, scope, limits, extra] of [
+  ['missing reset', '*', { primary: { usedPercent: 100 } }],
+  ['expired reset', '*', { primary: { usedPercent: 100, resetsAt: 1 } }],
+  ['two exhausted windows', '*', { primary: exhaustedWindow, secondary: { usedPercent: 100, resetsAt: 2_110_000_000 } }],
+  ['healthy window with a denial', '*', { primary: { usedPercent: 5, resetsAt: 2_100_000_000 } }, { ordinaryUsageAllowed: false }],
+  ['model evidence for an account', '*', { limitId: 'gpt-6.2-sol', primary: exhaustedWindow }],
+  ['account evidence for a model', 'gpt-6.2-sol', { primary: exhaustedWindow }],
+  ['mixed account and model windows', '*', { primary: exhaustedWindow },
+    { rateLimitsByLimitId: { 'gpt-6.2-sol': { primary: { usedPercent: 100, resetsAt: 2_110_000_000 } } } }],
+  ['spend control', '*', { primary: exhaustedWindow, spendControlReached: true }],
+]) {
+  test(`Codex reset ignores ${name}`, async t => {
+    const f = codexCapFixture(t);
+    await recordCap('codex', scope, codexCapReason, reset);
+    f.meter({ ordinaryUsageAllowed: true, rateLimits: limits, ...extra });
+    assert.equal((await f.run()).code, 0);
+    const caps = f.caps();
+    assert.deepEqual(Object.keys(caps), ['codex:' + scope]);
+    const cap = caps['codex:' + scope];
+    assert.deepEqual([cap.until, cap.resetAt, f.log().attempts[0].resetAt], [reset, reset, reset]);
+    assert.equal(existsSync(join(f.cwd, 'codex-turn')), false);
+  });
+}
+
+for (const healthy of [false, true]) {
+  test(`Codex reset protects a newer same-tick cap from a late ${healthy ? 'healthy' : 'exhausted'} recheck`, async t => {
+    const f = codexCapFixture(t);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    await recordCap('codex', '*', codexCapReason, reset);
+    const configured = configApi.absoluteAccount(loadConfig().accounts[0]);
+    let newer;
+    t.mock.method(codex, 'preflight', async () => {
+      await recordCap('codex', '*', 'newer cap', reset);
+      await startCapRecheck(configured, '*');
+      newer = f.caps();
+      const { failure, windows } = codexAllowance({
+        ordinaryUsageAllowed: true, rateLimits: { primary: healthy ? { usedPercent: 5 } : exhaustedWindow },
+      }, 'gpt-6.2-sol');
+      return failure ? { ...failure, ok: false, kind: failure.outcome, windows } : { ok: true, windows };
+    });
+    const run = await runClass('coding', { cwd: f.cwd, platform: 'cli', prompt: 'fixture prompt' });
+    assert.deepEqual(f.caps(), newer);
+    assert.deepEqual(run.log.attempts.map(a => a.outcome), ['skipped', 'ok']);
+    assert.equal(existsSync(join(f.cwd, 'codex-turn')), false);
+  });
+}
+
+for (const scenario of ['another connection', 'a new provider block', 'a stale result']) {
+  test(`Codex reset leaves caps intact after ${scenario}`, async t => {
+    const f = codexCapFixture(t);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    await recordCap('codex', '*', codexCapReason, reset);
+    const configured = configApi.absoluteAccount(loadConfig().accounts[0]);
+    let expected;
+    t.mock.method(codex, 'preflight', async () => {
+      if (scenario === 'another connection') await startCapRecheck({ ...configured, home: join(f.root, 'other') }, '*');
+      if (scenario === 'a new provider block') await recordCap('@codex', 'blocked', 'blocked');
+      if (scenario === 'a stale result') t.mock.timers.tick(60_000);
+      expected = f.caps();
+      const { failure, windows } = codexAllowance({
+        ordinaryUsageAllowed: true, rateLimits: { primary: exhaustedWindow },
+      }, 'gpt-6.2-sol');
+      return { ...failure, ok: false, kind: failure.outcome, windows };
+    });
+    const run = await runClass('coding', { cwd: f.cwd, platform: 'cli', prompt: 'fixture prompt' });
+    assert.deepEqual(f.caps(), expected);
+    assert.deepEqual(run.log.attempts.map(a => a.outcome), ['skipped', 'ok']);
+    if (scenario === 'a new provider block') assert.equal(run.log.attempts[0].reason, 'blocked');
   });
 }
 
@@ -626,11 +774,41 @@ test('local edit survives and its handoff reaches the backup', async t => {
   assert.equal(first.sideEffects, 'local');
   assert.equal(second.handoff, true);
   assert.match(second.handoffText, /a.txt/);
+  assert.deepEqual(readTimeline(f.log().run).filter(e => e.type === 'handoff').map(e => e.attempt), [1]);
   const [primaryUsage, backupUsage] = recordedUsage(f);
   assert.equal(primaryUsage.sessionMode, 'fresh');
   assert.equal(backupUsage.sessionMode, 'failover_handoff');
   assert.ok(backupUsage.promptBytes > primaryUsage.promptBytes);
   assert.doesNotMatch(readFileSync(f.state('runs.jsonl'), 'utf8'), /fixture prompt/);
+});
+
+test('a Git worktree cannot confirm a shell command, even with a clean diff', async t => {
+  const f = fixture(t, [account('first', 'claude', 'write-cap'), account('second', 'claude', 'marker')],
+    coding(route('first'), route('second')), { git: true });
+  const run = await f.shim();
+  assert.equal(run.code, 1);
+  assert.equal(git(f.cwd, 'status', '--porcelain'), '');
+  const log = f.log();
+  assert.equal(log.outcome, 'review');
+  assert.deepEqual(log.attempts.map(a => [a.account, a.uncertainActions]), [['first', ['Shell command']]]);
+  const events = readTimeline(log.run);
+  assert.deepEqual(events.filter(e => ['review', 'failover', 'handoff'].includes(e.type)).map(e => e.type), ['review']);
+  assert.equal(existsSync(join(f.cwd, 'started')), false);
+  assert.doesNotMatch(readFileSync(f.state('runs.jsonl'), 'utf8'), /fixture-private|fixture prompt/);
+});
+
+test('uncertainty on the backup stops before a second handoff', async t => {
+  const f = fixture(t, [account('edit', 'claude', 'edit'), account('middle', 'claude', 'write-cap'),
+    account('last', 'claude', 'marker')], coding(route('edit'), route('middle'), route('last')), { git: true });
+  const run = await f.run();
+  assert.equal(run.code, 1);
+  assert.match(run.stderr, /stopped this run for review.*Shell command/);
+  const log = f.log();
+  assert.equal(log.outcome, 'review');
+  assert.deepEqual(log.attempts.map(a => [a.account, a.sideEffects]), [['edit', 'local'], ['middle', 'uncertain']]);
+  assert.deepEqual(readTimeline(log.run).filter(e => e.type === 'handoff').map(e => e.attempt), [1]);
+  assert.equal(readFileSync(join(f.cwd, 'a.txt'), 'utf8'), 'edit preserved');
+  assert.equal(existsSync(join(f.cwd, 'started')), false);
 });
 
 test('uncertain action stops with a review record', async t => {
@@ -648,33 +826,30 @@ for (const [mode, outcome, reason] of [
   ['handoff-error', 'other', 'agy run failed (exit 3, status ERROR)'],
   ['handoff-cap', 'cap', 'RESOURCE_EXHAUSTED'],
 ]) {
-  test('agy ' + outcome + ' hands off worktree edits and redacted actions to Codex', async t => {
+  test('agy ' + outcome + ' stops for review with both worktree edits and an uncertain command', async t => {
     const f = fixture(t, [account('agy', 'agy', mode, { riskAccepted: true }), account('backup', 'codex')],
       coding(route('agy', 'gemini-test'), route('backup', 'gpt-6.2-sol', 'xhigh')), { git: true });
     writeFileSync(join(f.cwd, 'b.txt'), 'base\n');
     commitFixture(f.cwd);
     const run = await f.run();
-    assert.equal(run.code, 0, run.stderr);
+    assert.equal(run.code, 1);
+    assert.match(run.stderr, /stopped this run for review.*Shell command.*Nothing was retried/);
     const log = f.log();
-    assert.equal(log.outcome, 'ok');
-    assert.deepEqual(log.attempts.map(attempt => [attempt.account, attempt.outcome]), [['agy', outcome], ['backup', 'ok']]);
-    const [primary, backup] = log.attempts;
+    assert.equal(log.outcome, 'review');
+    assert.deepEqual(log.review, { reason: 'uncertain_side_effects', recovery: 'inspect_and_resume' });
+    assert.deepEqual(log.attempts.map(a => [a.account, a.outcome]), [['agy', outcome]]);
+    const [primary] = log.attempts;
     assert.equal(primary.reason, reason);
     assert.equal(primary.sideEffects, 'uncertain');
     assert.deepEqual(primary.uncertainActions, ['Shell command']);
-    assert.equal(backup.handoff, true);
-    assert.match(backup.handoffText, /Changed files: .*b\.txt/s);
-    assert.match(backup.handoffText, /Diff against the commit the run started from: .*b\.txt \| 2 \+-/s);
-    assert.match(backup.handoffText, /Actions Switchboard could not verify: gh pr create --fill --token \[redacted\]/);
-    assert.match(backup.handoffText, /Check whether each one already took effect before you repeat it/);
     assert.equal(readFileSync(join(f.cwd, 'b.txt'), 'utf8'), 'agy partial\n');
-    assert.equal(existsSync(join(f.cwd, 'codex-turn')), true);
-    assert.equal(recordedUsage(f)[1].sessionMode, 'failover_handoff');
-    assert.doesNotMatch(readFileSync(f.state('runs.jsonl'), 'utf8'), /fixture-handoff-secret|fixture prompt/);
+    assert.equal(existsSync(join(f.cwd, 'codex-turn')), false);
+    assert.equal(recordedUsage(f).length, 1);
     const timeline = readTimeline(log.run);
-    assert.equal(timeline.some(event => event.type === 'handoff' && event.attempt === 1), true);
-    assert.equal(timeline.some(event => event.type === 'review'), false);
-    assert.match((await f.command('log', '--last', '1')).stdout, /backup.*\[hand-off\]/);
+    assert.deepEqual(timeline.filter(e => ['review', 'failover', 'handoff'].includes(e.type)).map(e => e.type), ['review']);
+    for (const text of [run.stderr, readFileSync(f.state('runs.jsonl'), 'utf8'), JSON.stringify(timeline)]) {
+      assert.doesNotMatch(text, /fixture-handoff-secret|fixture prompt/);
+    }
   });
 }
 
@@ -715,6 +890,9 @@ test('agy hands off a local edit to a file that was already modified before the 
   assert.equal(backup.account, 'backup');
   assert.equal(backup.handoff, true);
   assert.match(backup.handoffText, /Changed files: .*b\.txt/);
+  assert.match(backup.handoffText, /Diff against the commit the run started from: .*b\.txt \| 2 \+-/s);
+  assert.equal(recordedUsage(f)[1].sessionMode, 'failover_handoff');
+  assert.match((await f.command('log', '--last', '1')).stdout, /backup.*\[hand-off\]/);
   assert.equal(existsSync(join(f.cwd, 'codex-turn')), true);
 });
 
@@ -776,7 +954,7 @@ test('agy leaves a pre-existing untracked file alone and stops after a failure w
 });
 
 for (const [mode, detail] of [
-  ['handoff-error', /stopped this run for review.*hand-off.*Shell command/],
+  ['handoff-error', /stopped this run for review.*Shell command.*Nothing was retried/],
   ['handoff-local-error', /stopped this run for review.*hand-off.*worktree contains partial changes/],
 ]) {
   test('an unfinished ' + mode + ' in a Git worktree ends in review', async t => {
@@ -1461,9 +1639,9 @@ function commitFixture(cwd) {
   git(cwd, '-c', 'user.name=Fixture', '-c', 'user.email=fixture', 'commit', '-qm', 'fixture');
 }
 
-function startGatedShim(f, flags = [], cwd = f.cwd) {
+function startGatedShim(f, flags = [], cwd = f.cwd, env = {}) {
   const gate = mkdtempSync(join(f.root, 'gate-'));
-  const { child, result } = f.startShim(flags, 'fixture prompt', { MULTICA_TEST_GATE: gate }, cwd);
+  const { child, result } = f.startShim(flags, 'fixture prompt', { ...env, MULTICA_TEST_GATE: gate }, cwd);
   const release = () => writeFileSync(join(gate, 'release'), '');
   f.cleanups.push(async () => {
     release();
@@ -2002,6 +2180,39 @@ test('failed provider attempts remove their private context before routing onwar
   assert.deepEqual(readdirSync(f.attemptsDir), []);
 });
 
+test('provider cleanup finishes on group exit without waiting for a polling tick', { timeout: 5000 }, async t => {
+  const child = spawn(process.execPath, ['-e', 'process.stdin.resume(); console.log("ready")'], { detached: true });
+  t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL'); });
+  await once(child.stdout, 'data');
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const closed = once(child, 'close');
+  let stopped = false;
+  const shutdown = killTree(child).then(() => { stopped = true; });
+  await closed;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stopped, true);
+  await shutdown;
+  assert.throws(() => process.kill(-child.pid, 0), { code: 'ESRCH' });
+});
+
+test('provider cleanup still stops surviving descendants after the full grace period', async t => {
+  const child = Object.assign(new EventEmitter(), { pid: 12345 });
+  const signals = [];
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  t.mock.method(process, 'kill', (pid, signal) => {
+    assert.equal(pid, -child.pid);
+    if (signal !== 0) signals.push(signal);
+    return true;
+  });
+  const shutdown = killTree(child);
+  child.emit('exit', null, 'SIGTERM');
+  t.mock.timers.tick(249);
+  assert.deepEqual(signals, ['SIGTERM']);
+  t.mock.timers.tick(1);
+  await shutdown;
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
+});
+
 test('catchable signals stop each provider and clean its root, while SIGKILL leaves Git and account untouched', async t => {
   for (const provider of ['codex', 'agy']) {
     await t.test(provider, async t => {
@@ -2014,6 +2225,7 @@ test('catchable signals stop each provider and clean its root, while SIGKILL lea
       mkdirSync(home, { recursive: true });
       const sentinel = join(home, 'fixture');
       writeFileSync(sentinel, 'account data');
+      const accountFiles = readdirSync(home, { recursive: true }).sort();
       for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM', 'SIGKILL']) {
         const run = startGatedShim(f);
         const active = await run.ready();
@@ -2032,7 +2244,7 @@ test('catchable signals stop each provider and clean its root, while SIGKILL lea
           }
           assert.equal(git(f.cwd, 'status', '--porcelain'), '');
           assert.equal(existsSync(join(f.cwd, '.git', 'info')), false);
-          assert.deepEqual(readdirSync(home), ['fixture']);
+          assert.deepEqual(readdirSync(home, { recursive: true }).sort(), accountFiles);
           assert.equal(readFileSync(sentinel, 'utf8'), 'account data');
         } finally {
           if (signal === 'SIGKILL') {
@@ -2044,6 +2256,506 @@ test('catchable signals stop each provider and clean its root, while SIGKILL lea
       }
     });
   }
+});
+
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error.code === 'ESRCH') return false;
+    throw error;
+  }
+}
+
+function codexHelpers(f, name = 'helpers.json') {
+  const path = join(f.root, name);
+  const sessions = () => existsSync(`${path}.all`)
+    ? readFileSync(`${path}.all`, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    : [];
+  const extra = [];
+  // Fixture cleanups run before the fixture root, which holds the pid log, is removed.
+  f.cleanups.push(async () => {
+    // Exact pids only: never stop helpers by name.
+    for (const pid of [...sessions().flatMap(entry => [entry.daemon, entry.tool]), ...extra]) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+    }
+  });
+  return {
+    path, sessions, keep: pid => extra.push(pid),
+    latest() {
+      const entry = JSON.parse(readFileSync(path, 'utf8'));
+      assert.equal(dirname(entry.root), realpathSync(f.attemptsDir));
+      assert.match(basename(entry.root), /^switchboard-codex-[A-Za-z0-9]{6}$/);
+      return entry;
+    },
+  };
+}
+
+async function assertCodexClean(f, pids, dir = f.attemptsDir) {
+  const leftovers = () => readdirSync(dir).filter(name => name.startsWith('switchboard-codex-'));
+  assert.deepEqual(leftovers(), []);
+  // The fake daemon recreates its folder every 100 ms while it lives.
+  await delay(600);
+  assert.deepEqual(leftovers(), []);
+  for (const pid of pids) assert.equal(processAlive(pid), false, `helper ${pid} still running`);
+  const registry = f.state('codex-runs');
+  assert.deepEqual(existsSync(registry) ? readdirSync(registry) : [], []);
+}
+
+function helperFixture(t, mode) {
+  const f = fixture(t, [account('codex', 'codex', mode)], coding(route('codex', 'gpt-6.2-sol', 'xhigh')));
+  mkdirSync(join(f.configPath, '..', mode), { recursive: true });
+  return { f, helpers: codexHelpers(f) };
+}
+
+const allHelperPids = helpers => helpers.sessions().flatMap(entry => [entry.daemon, entry.tool]);
+
+test('Codex helper cleanup: a finished run stops its helpers and removes its folder', async t => {
+  const { f, helpers } = helperFixture(t, 'helper-ok');
+  const result = await f.run('coding', { MULTICA_TEST_HELPERS: helpers.path });
+  assert.equal(result.code, 0, result.stderr);
+  helpers.latest();
+  assert.ok(helpers.sessions().length >= 1);
+  await assertCodexClean(f, allHelperPids(helpers));
+});
+
+test('Codex helper cleanup: a failed turn stops its helpers and removes its folder', async t => {
+  const { f, helpers } = helperFixture(t, 'helper-fail');
+  const result = await f.run('coding', { MULTICA_TEST_HELPERS: helpers.path });
+  assert.notEqual(result.code, 0, result.stdout);
+  assert.match(result.stdout + result.stderr, /helper fixture failure/);
+  helpers.latest();
+  await assertCodexClean(f, allHelperPids(helpers));
+});
+
+test('Codex helper cleanup: an app-server crash still stops the daemon and removes the folder', async t => {
+  const { f, helpers } = helperFixture(t, 'helper-exit');
+  const result = await f.run('coding', { MULTICA_TEST_HELPERS: helpers.path });
+  assert.notEqual(result.code, 0, result.stdout);
+  const crashed = helpers.latest();
+  // Known limit: the crashed app-server's tool helper is orphaned and names no run folder, so nothing
+  // can identify it. Teardown kills it by exact pid; every other helper must be gone.
+  const pids = allHelperPids(helpers).filter(pid => pid !== crashed.tool);
+  assert.ok(pids.includes(crashed.daemon));
+  await assertCodexClean(f, pids);
+});
+
+test('Codex helper cleanup: the tool watchdog stops helpers and removes the folder', { timeout: 15_000 }, async t => {
+  const { f, helpers } = helperFixture(t, 'helper-timeout');
+  const oldTmp = process.env.TMPDIR;
+  const oldHelpers = process.env.MULTICA_TEST_HELPERS;
+  process.env.TMPDIR = f.attemptsDir;
+  process.env.MULTICA_TEST_HELPERS = helpers.path;
+  t.after(() => {
+    if (oldTmp == null) delete process.env.TMPDIR;
+    else process.env.TMPDIR = oldTmp;
+    if (oldHelpers == null) delete process.env.MULTICA_TEST_HELPERS;
+    else process.env.MULTICA_TEST_HELPERS = oldHelpers;
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let ticked = false;
+  const result = await runClass('coding', { cwd: f.cwd, platform: 'cli', prompt: 'fixture prompt', signal: t.signal }, {
+    event(event) {
+      if (event.type === 'tool' && !ticked) {
+        ticked = true;
+        t.mock.timers.tick(60 * 60_000);
+      }
+    },
+  });
+  t.mock.timers.reset();
+  assert.ok(ticked);
+  const attempt = result.log.attempts[0];
+  assert.notEqual(attempt.outcome, 'ok');
+  assert.match(attempt.reason, /60-minute limit/);
+  helpers.latest();
+  await assertCodexClean(f, allHelperPids(helpers));
+});
+
+function startBystanders(t, root) {
+  const nearMiss = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)', `${root}x/keep`], { detached: true, stdio: 'ignore' });
+  const plain = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { detached: true, stdio: 'ignore' });
+  const pids = [nearMiss.pid, plain.pid];
+  t.after(() => {
+    for (const pid of pids) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+    }
+  });
+  return pids;
+}
+
+test('Codex helper cleanup: a cancelled run stops only its own helpers', async t => {
+  const { f, helpers } = helperFixture(t, 'helper-ok');
+  const gate = startGatedShim(f, [], f.cwd, { MULTICA_TEST_HELPERS: helpers.path });
+  const active = await gate.ready();
+  const run = helpers.latest();
+  const bystanders = startBystanders(t, run.root);
+  await delay(100);
+  assert.ok(bystanders.every(processAlive));
+  assert.ok(gate.child.kill('SIGTERM'));
+  const result = await gate.result;
+  assert.equal(result.code, 1);
+  assert.match(result.stdout, /aborted/);
+  assert.equal(processAlive(active.pid), false);
+  await assertCodexClean(f, allHelperPids(helpers));
+  assert.ok(bystanders.every(processAlive), 'a bystander was stopped');
+});
+
+test('Codex helper cleanup: the next Codex start cleans up after a hard-killed run', async t => {
+  const { f, helpers } = helperFixture(t, 'helper-ok');
+  const gate = startGatedShim(f, [], f.cwd, { MULTICA_TEST_HELPERS: helpers.path });
+  const active = await gate.ready();
+  const first = helpers.latest();
+  helpers.keep(first.daemon);
+  try {
+    assert.ok(gate.child.kill('SIGKILL'));
+    await gate.result;
+    assert.ok(processAlive(first.daemon));
+    assert.ok(existsSync(first.root));
+    const registry = f.state('codex-runs');
+    const entries = readdirSync(registry);
+    assert.equal(entries.length, 1);
+    const entry = JSON.parse(readFileSync(join(registry, entries[0]), 'utf8'));
+    assert.equal(entry.root, first.root);
+    assert.equal(entry.pid, gate.child.pid);
+  } finally {
+    try { process.kill(-active.pid, 'SIGKILL'); } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
+  }
+  const next = codexHelpers(f, 'next-helpers.json');
+  const result = await f.run('coding', { MULTICA_TEST_HELPERS: next.path });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(existsSync(first.root), false);
+  // Same known limit as an app-server crash: the first run's tool helper is killed in teardown.
+  const pids = [...allHelperPids(helpers).filter(pid => pid !== first.tool), ...allHelperPids(next)];
+  await assertCodexClean(f, pids);
+});
+
+test('Codex helper cleanup: a models probe stops its helpers and removes its folder', async t => {
+  const { f, helpers } = helperFixture(t, 'helper-ok');
+  const probe = await f.commandWith(['models', 'codex', '--json'], { MULTICA_TEST_HELPERS: helpers.path });
+  assert.equal(probe.code, 0, probe.stderr);
+  assert.equal(JSON.parse(probe.stdout)[0].id, 'gpt-6.2-sol');
+  helpers.latest();
+  await assertCodexClean(f, allHelperPids(helpers));
+});
+
+// Browser cleanup end to end. Each run gets a unique private `multica-task-<digits>` folder inside the fixture,
+// a generated task id, and a disposable test browser: a copy of the Node binary named like a browser running
+// fake-cli/browser.mjs, started by the synthetic launcher fake-cli/browser-launcher.mjs. Teardown stops only
+// recorded fixture pids.
+const browserScript = fileURLToPath(new URL('./fake-cli/browser.mjs', import.meta.url));
+const darwinOnly = { skip: process.platform !== 'darwin' && 'browser cleanup runs on macOS only' };
+let taskNumber = 0;
+
+function taskFolder(f) {
+  const root = join(realpathSync(f.root), `multica-task-${process.pid}${++taskNumber}`);
+  mkdirSync(root, { mode: 0o700 });
+  return root;
+}
+
+function browserFixture(t, provider, mode, options = {}) {
+  const model = provider === 'codex' ? ['gpt-6.2-sol', 'xhigh'] : ['haiku', 'low'];
+  const f = fixture(t, [account(provider, provider, mode)], coding(route(provider, ...model)));
+  mkdirSync(join(f.configPath, '..', mode), { recursive: true });
+  const bin = join(f.root, 'bin');
+  mkdirSync(bin);
+  const executable = join(bin, 'Chromium');
+  copyFileSync(process.execPath, executable, fsConstants.COPYFILE_FICLONE);
+  const state = join(f.root, 'browser-state');
+  const cloneDir = join(f.root, 'clones', 'com.example.fixture.code_sign_clone');
+  mkdirSync(state);
+  mkdirSync(cloneDir, { recursive: true });
+  const config = join(f.root, 'browser.json');
+  writeFileSync(config, JSON.stringify({ executable, script: browserScript, state, cloneDir, closeDelayMs: 600, ...options }));
+  const records = prefix => readdirSync(state).filter(name => name.startsWith(prefix) && name.endsWith('.json'))
+    .map(name => JSON.parse(readFileSync(join(state, name), 'utf8')));
+  const extra = [];
+  const fixturePids = () => [...records('launch-').flatMap(entry => [entry.launcher, entry.browser]),
+    ...records('browser-').map(entry => entry.helper), ...extra];
+  f.cleanups.push(async () => {
+    for (const pid of fixturePids()) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+    }
+  });
+  const env = root => ({ TMPDIR: root, MULTICA_TASK_ID: randomUUID(), MULTICA_TEST_BROWSER: config });
+  return {
+    f, executable, state, cloneDir, env, keep: pid => extra.push(pid),
+    launches: () => records('launch-'),
+    browsers: () => records('browser-'),
+    closed: pid => existsSync(join(state, `closed-${pid}`)),
+    registry: () => {
+      const dir = f.state('browser-runs');
+      return existsSync(dir) ? readdirSync(dir).filter(name => name.endsWith('.json')) : [];
+    },
+    clones: () => readdirSync(cloneDir),
+  };
+}
+
+async function waitFor(check, message, ms = 10_000) {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() >= deadline) assert.fail(message);
+    await delay(20);
+  }
+}
+
+// Browsers and their helpers must be gone when the result arrives. A launcher whose provider crashed is not
+// signalled, so it gets a moment to remove its profile and exit on its own.
+async function assertBrowsersClosed(b) {
+  const launches = b.launches();
+  assert.ok(launches.length >= 1, 'no browser was launched');
+  for (const { browser } of launches) {
+    assert.equal(processAlive(browser), false, 'browser still running');
+    assert.ok(b.closed(browser), 'browser did not finish its close');
+  }
+  // A helper exits on its own once its browser's pipe closes, a few milliseconds after the browser.
+  for (const { helper } of b.browsers()) await waitFor(() => !processAlive(helper), 'browser helper still running', 500);
+  assert.deepEqual(b.clones(), []);
+  assert.deepEqual(b.registry(), []);
+  for (const { launcher, profile } of launches) {
+    await waitFor(() => !processAlive(launcher) && !existsSync(profile), 'launcher did not finish', 2000);
+  }
+}
+
+test('Browser cleanup: a Codex turn closes its browser before the result, for success, turn error and crash', darwinOnly, async t => {
+  for (const [mode, ok] of [['browser-ok', true], ['browser-fail', false], ['browser-exit', false]]) {
+    await t.test(mode, async t => {
+      const b = browserFixture(t, 'codex', mode);
+      const root = taskFolder(b.f);
+      const result = await b.f.startShim([], 'fixture prompt', b.env(root)).result;
+      if (ok) assert.equal(result.code, 0, result.stderr);
+      else assert.match(result.stdout, /"is_error":true/);
+      await assertBrowsersClosed(b);
+      assert.doesNotMatch(result.stderr, /browser cleanup/);
+      assert.deepEqual(readdirSync(root).filter(name => name.startsWith('switchboard-codex-')), []);
+    });
+  }
+});
+
+test('Browser cleanup: catchable signals close a Codex browser that needs more than 250 ms', darwinOnly, async t => {
+  for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM']) {
+    await t.test(signal, async t => {
+      const b = browserFixture(t, 'codex', 'browser-ok');
+      const root = taskFolder(b.f);
+      const run = startGatedShim(b.f, [], b.f.cwd, b.env(root));
+      const active = await run.ready();
+      assert.equal(b.registry().length, 1);
+      const [launch] = b.launches();
+      assert.ok(processAlive(launch.browser));
+      assert.ok(run.child.kill(signal));
+      const result = await run.result;
+      assert.equal(result.code, 1);
+      assert.match(result.stdout, /aborted/);
+      assert.equal(processAlive(active.pid), false);
+      await assertBrowsersClosed(b);
+    });
+  }
+});
+
+test('Browser cleanup: the non-Codex stop path closes the browser when the provider exits first and on cancel', darwinOnly, async t => {
+  await t.test('success', async t => {
+    const b = browserFixture(t, 'claude', 'browser-ok');
+    const result = await b.f.startShim([], 'fixture prompt', b.env(taskFolder(b.f))).result;
+    assert.equal(result.code, 0, result.stderr);
+    await assertBrowsersClosed(b);
+  });
+  await t.test('cancel', async t => {
+    const b = browserFixture(t, 'claude', 'browser-ok');
+    const run = startGatedShim(b.f, [], b.f.cwd, b.env(taskFolder(b.f)));
+    await run.ready();
+    assert.ok(run.child.kill('SIGTERM'));
+    const result = await run.result;
+    assert.equal(result.code, 1);
+    assert.match(result.stdout, /aborted/);
+    await assertBrowsersClosed(b);
+  });
+});
+
+test('Browser cleanup: the tool watchdog closes the browser and keeps its outcome', { ...darwinOnly, timeout: 30_000 }, async t => {
+  const { beginBrowserTurn, runInBrowserTurn } = await import('../dist/adapters/browser-cleanup.js');
+  const b = browserFixture(t, 'codex', 'browser-timeout');
+  const root = taskFolder(b.f);
+  const saved = { TMPDIR: process.env.TMPDIR, MULTICA_TEST_BROWSER: process.env.MULTICA_TEST_BROWSER };
+  Object.assign(process.env, { TMPDIR: root, MULTICA_TEST_BROWSER: b.env(root).MULTICA_TEST_BROWSER });
+  t.after(() => {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value == null) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  const turn = await beginBrowserTurn(randomUUID());
+  assert.ok(turn, 'the turn did not register');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let ticked = false;
+  const result = await runInBrowserTurn(turn, () => runClass('coding', {
+    cwd: b.f.cwd, platform: 'multica', prompt: 'fixture prompt', signal: t.signal,
+  }, {
+    event(event) {
+      if (event.type === 'tool' && !ticked) {
+        ticked = true;
+        t.mock.timers.tick(60 * 60_000);
+        t.mock.timers.reset();
+      }
+    },
+  }));
+  await turn.finish();
+  assert.ok(ticked);
+  assert.match(result.log.attempts[0].reason, /60-minute limit/);
+  await assertBrowsersClosed(b);
+});
+
+// Starts a test browser whose launcher exits at once, so it runs detached with parent 1 like a real orphan.
+function spawnOrphan(b, executable, args) {
+  const code = `const c=require('node:child_process').spawn(process.argv[1],process.argv.slice(2),{detached:true,stdio:'ignore'});`
+    + 'console.log(c.pid);c.unref();';
+  const pid = Number(execFileSync(process.execPath, ['-e', code, executable, ...args], { encoding: 'utf8' }));
+  b.keep(pid);
+  return pid;
+}
+
+function sentinel(dir) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'sentinel'), `keep ${dir}`);
+  return () => createHash('sha256').update(readFileSync(join(dir, 'sentinel'))).digest('hex');
+}
+
+// Look-alike browsers that recovery must never signal: another run, headed, persistent and personal profiles,
+// a shared ego session, a prefix sibling, duplicate flags, a symlink alias, an argv0 spoof and an attached one.
+function startLookalikes(b, root, other) {
+  const ego = join(dirname(b.executable), 'ego lite');
+  copyFileSync(process.execPath, ego, fsConstants.COPYFILE_FICLONE);
+  const config = join(b.f.root, 'bystander.json');
+  const state = join(b.f.root, 'bystander-state');
+  mkdirSync(state);
+  writeFileSync(config, JSON.stringify({ state, cloneDir: join(b.f.root, 'bystander-clones') }));
+  const elsewhere = join(b.f.root, 'elsewhere');
+  mkdirSync(elsewhere);
+  symlinkSync(elsewhere, join(root, 'alias'));
+  const profiles = {
+    otherRun: join(other, 'playwright_chromiumdev_profile-Other1'),
+    headed: join(root, 'playwright_chromiumdev_profile-Headed'),
+    persistent: join(root, 'Default'),
+    personal: join(b.f.root, 'Library', 'Chrome', 'Default'),
+    shared: join(b.f.root, 'ego-profile'),
+    sibling: `${root}x/playwright_chromiumdev_profile-Sibli1`,
+    duplicate: join(root, 'puppeteer_dev_chrome_profile-Dupli1'),
+    alias: join(root, 'alias', 'browser-Alias1'),
+    spoof: join(root, 'browser-Spoof1'),
+    attached: join(root, 'inert-view-Attac1', 'profile'),
+  };
+  const hashes = Object.fromEntries(Object.entries(profiles).map(([name, dir]) => [name, sentinel(dir)]));
+  const flags = dir => ['--headless', `--user-data-dir=${dir}`, `--fixture-config=${config}`];
+  const pids = {
+    otherRun: spawnOrphan(b, b.executable, [browserScript, ...flags(profiles.otherRun)]),
+    headed: spawnOrphan(b, b.executable, [browserScript, `--user-data-dir=${profiles.headed}`, `--fixture-config=${config}`]),
+    persistent: spawnOrphan(b, b.executable, [browserScript, ...flags(profiles.persistent)]),
+    personal: spawnOrphan(b, b.executable, [browserScript, ...flags(profiles.personal)]),
+    shared: spawnOrphan(b, ego, [browserScript, ...flags(profiles.shared)]),
+    sibling: spawnOrphan(b, b.executable, [browserScript, ...flags(profiles.sibling)]),
+    duplicate: spawnOrphan(b, b.executable, [browserScript, ...flags(profiles.duplicate), `--user-data-dir=${profiles.duplicate}`]),
+    alias: spawnOrphan(b, b.executable, [browserScript, ...flags(profiles.alias)]),
+  };
+  const spoof = spawn(process.execPath, [browserScript, ...flags(profiles.spoof)], { argv0: b.executable, detached: true, stdio: 'ignore' });
+  const attached = spawn(b.executable, [browserScript, ...flags(profiles.attached)], { detached: true, stdio: 'ignore' });
+  pids.spoof = spoof.pid;
+  pids.attached = attached.pid;
+  b.keep(spoof.pid);
+  b.keep(attached.pid);
+  const before = Object.fromEntries(Object.entries(hashes).map(([name, hash]) => [name, hash()]));
+  return {
+    pids,
+    assertUntouched() {
+      for (const [name, pid] of Object.entries(pids)) assert.ok(processAlive(pid), `${name} was stopped`);
+      for (const [name, hash] of Object.entries(hashes)) assert.equal(hash(), before[name], `${name} profile changed`);
+    },
+  };
+}
+
+// Hard-kills a gated shim and its provider group, leaving the test browser detached with parent 1.
+async function abandonedBrowser(b, root) {
+  const run = startGatedShim(b.f, [], b.f.cwd, b.env(root));
+  const active = await run.ready();
+  const [launch] = b.launches();
+  b.keep(launch.browser);
+  assert.ok(run.child.kill('SIGKILL'));
+  await run.result;
+  process.kill(-active.pid, 'SIGKILL');
+  await waitFor(() => !processAlive(launch.launcher), 'launcher survived');
+  await delay(300);
+  assert.ok(processAlive(launch.browser), 'the detached browser should survive a hard kill');
+  assert.equal(b.registry().length, 1, 'the killed turn should keep its record');
+  return launch;
+}
+
+test('Browser cleanup: the next turn recovers a hard-killed turn\'s detached browser, with its folder kept or removed', { ...darwinOnly, timeout: 60_000 }, async t => {
+  for (const keepRoot of [true, false]) {
+    await t.test(keepRoot ? 'folder kept' : 'folder removed', async t => {
+      const b = browserFixture(t, 'claude', 'browser-ok');
+      const first = taskFolder(b.f);
+      const launch = await abandonedBrowser(b, first);
+      if (!keepRoot) rmSync(first, { recursive: true, force: true });
+      const second = taskFolder(b.f);
+      const keep = sentinel(join(second, 'work-sentinel'));
+      const kept = keep();
+      const next = await b.f.startShim([], 'fixture prompt', b.env(second)).result;
+      assert.equal(next.code, 0, next.stderr);
+      assert.equal(processAlive(launch.browser), false, 'the orphan survived recovery');
+      assert.ok(b.closed(launch.browser), 'the orphan was not closed with SIGTERM first');
+      assert.equal(keep(), kept);
+      assert.deepEqual(b.registry(), []);
+      const repeat = await b.f.startShim([], 'fixture prompt', b.env(taskFolder(b.f))).result;
+      assert.equal(repeat.code, 0, repeat.stderr);
+      assert.doesNotMatch(next.stderr + repeat.stderr, /browser cleanup/);
+      assert.deepEqual(b.registry(), []);
+    });
+  }
+});
+
+test('Browser cleanup: recovery leaves protected and look-alike browsers running and logs no paths', { ...darwinOnly, timeout: 60_000 }, async t => {
+  const b = browserFixture(t, 'claude', 'browser-ok');
+  const first = taskFolder(b.f);
+  const other = taskFolder(b.f);
+  const launch = await abandonedBrowser(b, first);
+  const bystanders = startLookalikes(b, first, other);
+  await delay(300);
+  const next = await b.f.startShim([], 'fixture prompt', b.env(taskFolder(b.f))).result;
+  assert.equal(next.code, 0, next.stderr);
+  assert.equal(processAlive(launch.browser), false, 'the orphan survived recovery');
+  bystanders.assertUntouched();
+  for (const text of [first, other, 'user-data-dir', 'profile']) assert.equal(next.stderr.includes(text), false);
+});
+
+test('Browser cleanup: a live turn never signals a parallel run or protected browsers while it closes its own', { ...darwinOnly, timeout: 60_000 }, async t => {
+  const b = browserFixture(t, 'codex', 'browser-ok');
+  const root = taskFolder(b.f);
+  const other = taskFolder(b.f);
+  const run = startGatedShim(b.f, [], b.f.cwd, b.env(root));
+  await run.ready();
+  const bystanders = startLookalikes(b, root, other);
+  await delay(300);
+  assert.ok(run.child.kill('SIGTERM'));
+  const result = await run.result;
+  assert.equal(result.code, 1);
+  const [launch] = b.launches();
+  assert.equal(processAlive(launch.browser), false);
+  assert.ok(b.closed(launch.browser));
+  bystanders.assertUntouched();
+  // The look-alikes below the turn's own folder have parents or no proof, so finish keeps the record.
+  assert.match(result.stderr, /Switchboard browser cleanup: \d+ browser process\(es\) (still have a parent|could not be verified)/);
+  for (const text of [root, other, 'user-data-dir']) assert.equal(result.stderr.includes(text), false);
+});
+
+test('Browser cleanup: the code-sign clone cleanup helper is never interrupted', darwinOnly, async t => {
+  const b = browserFixture(t, 'codex', 'browser-ok', { cleanupHelper: true });
+  const run = startGatedShim(b.f, [], b.f.cwd, b.env(taskFolder(b.f)));
+  await run.ready();
+  assert.ok(run.child.kill('SIGTERM'));
+  await run.result;
+  const [launch] = b.launches();
+  await assertBrowsersClosed(b);
+  await waitFor(() => existsSync(join(b.state, `cleanup-${launch.browser}`)), 'the clone cleanup helper was interrupted');
 });
 
 test('OpenCode Go keeps its pointer and Claude and standalone runs keep their original prompt', async t => {
@@ -3168,6 +3880,13 @@ test('Claude route policy verifies linked worktree settings and MCP config locat
         assert.deepEqual(f.mcpTrace().map(entry => entry.servers), [[], ['fixture']]);
         assert.ok(f.trace().includes('user'));
       }
+      if (layout === 'standard .git directory') {
+        const before = f.trace().length;
+        f.armAfterProbe(join(f.cwd, '.claude', 'settings.local.json'), JSON.stringify({ hooks: {} }));
+        assertClaudePolicyRefusal(f, await shim([]), /hooks and MCP server settings from main checkout local/, before);
+        assert.ok(f.trace().slice(before).includes('probe:get_usage'));
+        assert.equal(existsSync(join(linked, 'hook-marker')), false);
+      }
     });
   }
 });
@@ -3794,7 +4513,8 @@ test('review regression: auth.json parse reason is independent of the file body'
 
 for (const entry of diagnostics) {
   test(`Codex CLI and Multica diagnostics keep file values private: ${entry.name}`, async t => {
-    const f = fixture(t, [account('codex', 'codex', entry.mode)], coding(route('codex', 'gpt-6.2-sol', 'xhigh')));
+    const f = fixture(t, [account('codex', 'codex', entry.mode)], coding(route('codex', 'gpt-6.2-sol', 'xhigh')),
+      { nodeArgs: diagnosticNodeArgs });
     const home = join(dirname(f.configPath), entry.mode);
     const resuming = entry.method === 'thread/resume';
     // The CLI starts fresh, so replay the same provider error as a start reply there.
@@ -3949,6 +4669,7 @@ exit 0
   function makeHome(provider, name) {
     const dir = join(root, 'accounts', provider, name);
     mkdirSync(dir, { recursive: true });
+    if (provider === 'agy') fakeAgySignIn(dir);
     if (provider === 'opencode-go') {
       const data = join(dir, 'data', 'opencode');
       mkdirSync(data, { recursive: true });
@@ -4030,6 +4751,7 @@ test('saved accounts without bin, discovered accounts, and templates launch trus
   }
 
   // (b) Find accounts -> Add -> Save -> reload.
+  fakeAgySignIn(ctx.home);
   mkdirSync(join(ctx.home, '.claude'), { recursive: true });
   writeFileSync(join(ctx.home, '.claude', '.claude.json'), '{}');
   mkdirSync(join(ctx.home, '.codex'), { recursive: true });
@@ -4391,6 +5113,46 @@ test('Git targets resolve to trusted install, handoff reports unreadable Git, an
   assert.deepEqual(nonRepoRun.log.attempts.map(a => a.outcome), ['cap', 'ok']);
 });
 
+test('Claude checks a linked checkout in two Git calls and rejects ambiguous common roots', t => {
+  const ctx = setupExecutableEnv(t);
+  const linked = join(ctx.root, 'linked checkout');
+  execFileSync(ctx.realGit, ['worktree', 'add', '-q', '-b', 'linked', linked], { cwd: ctx.job1 });
+  ctx.useJob(linked);
+  const path = join(ctx.home, 'host.json');
+  chmodSync(ctx.home, 0o700);
+  const config = { mcpServers: { fixture: { command: 'fixture' } } };
+  writeFileSync(path, JSON.stringify(config), { mode: 0o600 });
+  const read = () => readHostMcpConfig(path, linked, { HOME: ctx.home, PATH: ctx.install });
+  assert.deepEqual(read(), config);
+  assert.equal(ctx.readGits().length, 2);
+
+  // Keep the real worktree lookup. Script only Git's response from the common directory.
+  function reply(combined, bareOnly) {
+    writeFileSync(join(ctx.install, 'git'), `#!/bin/sh
+case " $* " in
+  *" --is-bare-repository "*"--show-toplevel "*) ${combined} ;;
+  *" --is-bare-repository "*) ${bareOnly} ;;
+  *) exec ${JSON.stringify(ctx.realGit)} "$@" ;;
+esac
+`);
+  }
+  for (const malformed of ['echo true', 'echo false', 'echo false; echo relative',
+    'echo true; pwd', 'echo false; pwd; echo extra']) {
+    reply(malformed, 'echo true');
+    assert.throws(read, /cannot verify linked-worktree settings/, malformed);
+  }
+  for (const bareOnly of ['echo false', 'echo invalid', 'echo true; exit 1']) {
+    reply('echo true; exit 128', bareOnly);
+    assert.throws(read, /cannot verify linked-worktree settings/, bareOnly);
+  }
+  for (const failed of ['echo false; exit 128', 'exit 128', 'echo true; exit 1']) {
+    reply(failed, 'echo true');
+    assert.throws(read, /cannot verify linked-worktree settings/, failed);
+  }
+  reply('echo true; exit 128', 'echo true');
+  assert.deepEqual(read(), config);
+});
+
 test('Claude in a linked worktree refuses without Git and passes with trusted Git', async t => {
   const ctx = setupExecutableEnv(t);
   const worktree = join(ctx.root, 'linked-worktree');
@@ -4424,4 +5186,35 @@ test('Claude in a linked worktree refuses without Git and passes with trusted Gi
   const gits = ctx.readGits();
   assert.ok(gits.some(entry => entry.args.split(' ').includes('--git-common-dir')));
   assert.ok(gits.every(entry => entry.bin === join(ctx.install, 'git')));
+});
+
+test('Adaptive Thinking: both --effort forms keep the host level, plain shim and CLI jobs join the trial', async t => {
+  const { adaptiveConfig, requestedEfforts, seedTrial } = await import('./adaptive-fixtures.mjs');
+  const { readAdaptive } = await import('../dist/adaptive-state.js');
+  const { accounts, classes } = adaptiveConfig();
+  const f = fixture(t, accounts, classes);
+  seedTrial(join(f.root, 'state'), { pairs: 98, closed: false });
+  const taken = () => readAdaptive().classes.coding.trial.pairs.flatMap(pair => pair.runs).filter(Boolean).length;
+  for (const flags of [['--effort', 'high'], ['--effort=high']]) {
+    assert.equal((await f.shim(flags)).code, 0);
+    const [attempt] = f.log().attempts;
+    assert.equal(attempt.adaptive, undefined, `${flags.join(' ')} bypasses the trial`);
+    assert.equal(taken(), 196);
+  }
+  assert.deepEqual(requestedEfforts(f.cwd), ['xhigh', 'xhigh']);
+
+  assert.equal((await f.shim()).code, 0);
+  const shimRun = f.log();
+  assert.equal(shimRun.platform, 'multica');
+  assert.equal(shimRun.attempts[0].adaptive.kind, 'trial');
+  assert.equal(shimRun.attempts[0].effortConfirmed, true);
+  assert.equal(shimRun.attempts[0].modelConfirmed, true);
+  assert.equal((await f.run('coding')).code, 0);
+  const cliRun = f.log();
+  assert.equal(cliRun.platform, 'cli');
+  assert.equal(cliRun.origin, undefined, 'a CLI run carries no origin');
+  assert.equal(cliRun.attempts[0].adaptive.kind, 'trial');
+  assert.equal(taken(), 198);
+  assert.equal(new Set(readAdaptive().classes.coding.trial.pairs.slice(98).map(pair => pair.group)).size, 2,
+    'shim and CLI jobs are matched only within their own platform');
 });
