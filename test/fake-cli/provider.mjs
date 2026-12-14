@@ -708,7 +708,13 @@ child.unref();`;
           send({ id: request.id, error: { code: -32603, message: 'keychain unavailable (OSStatus -25308)' } });
           break;
         }
-        respond(request, {});
+        // The actual turn uses a session store. Probes have disposable homes without one.
+        const changed = mode === 'adaptive-version-change' && existsSync(join(account, 'sessions'));
+        const userAgent = mode === 'adaptive-unconfirmed' || changed ? 'switchboard/0.173.0'
+          : mode === 'adaptive-no-version' ? undefined
+          : mode === 'adaptive-unknown-version' ? 'switchboard/0.177.40'
+          : 'switchboard/0.177.4 (fixture)';
+        respond(request, { userAgent });
         break;
       case 'account/read':
         respond(request, { account: signedOut ? null : { type: mode === 'api-key' ? 'apiKey' : 'chatgpt' } });
@@ -791,8 +797,8 @@ child.unref();`;
           // Echo the requested level, and record it so tests can count requests per level.
           const effort = request.params.config?.model_reasoning_effort ?? null;
           appendFileSync('codex-efforts.jsonl', JSON.stringify({ mode, model, effort }) + '\n');
-          respond(request, { thread: { id: threadId, model: mode === 'adaptive-conflict-model' ? 'other' : undefined,
-            reasoningEffort: mode === 'adaptive-conflict-level' ? 'other' : undefined },
+          respond(request, { thread: { id: threadId, model: mode === 'adaptive-conflict-model' ? 'other' : model,
+            reasoningEffort: mode === 'adaptive-conflict-level' ? 'other' : effort },
             model: mode === 'adaptive-no-model' ? undefined : mode === 'adaptive-wrong-model' ? 'other' : model,
             modelProvider: 'openai', reasoningEffort: mode === 'adaptive-mismatch' ? 'medium'
               : mode === 'adaptive-no-level' ? undefined : effort });
