@@ -185,6 +185,7 @@ function requireMulticaContext() {
 
 if (provider === 'claude') {
   let model = switchArgs('--model', 'claude-haiku-example');
+  const adaptive = JSON.parse(versionFile('adaptive.json', 'null'));
   const recovery = versionFile('usage-recovery', '');
   const hour = 60 * 60 * 1000;
   const resetsIn = hours => new Date(Date.now() + hours * hour).toISOString();
@@ -314,6 +315,7 @@ if (provider === 'claude') {
         let response;
         if (subtype === 'initialize') {
           const models = [{ value: 'haiku', resolvedModel: 'claude-haiku-example', displayName: 'Haiku', supportedEffortLevels: ['low', 'high'] }];
+          if (adaptive) models.push({ value: 'opus', resolvedModel: adaptive.model, supportedEffortLevels: adaptive.efforts });
           if (mode === 'template-executable') {
             models.push({ value: 'claude-opus-5-5', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', supportedEffortLevels: ['high'] });
           }
@@ -352,7 +354,7 @@ if (provider === 'claude') {
           response = {
             rate_limits_available: mode !== 'usage-unverified',
             rate_limits: {
-              ...(usageWindows ?? { five_hour: { utilization: mode === 'policy-cap' ? (probe ? 10 : 100) : 10 } }),
+              ...(adaptive?.windows ?? usageWindows ?? { five_hour: { utilization: mode === 'policy-cap' ? (probe ? 10 : 100) : 10 } }),
               extra_usage: { is_enabled: mode === 'extra' || (!probe && mode === 'policy-overage'), credits_can_pay: 'no' },
               spend: { enabled: mode === 'spend' },
             },
@@ -499,6 +501,21 @@ if (provider === 'claude') {
         ? '69f0a838-ed0b-47a9-b370-4f10e48eae53' : 'claude-provider-session');
       const apiKeySource = mode === 'api-key' ? 'environment' : 'none';
       const tools = mode === 'unlisted-cap' ? ['Read', 'Write'] : ['Bash', 'Read', 'Write'];
+      if (adaptive) {
+        const effort = switchArgs('--effort');
+        appendFileSync('claude-requests.jsonl', JSON.stringify({ mode, model, effort }) + '\n');
+        const reported = (field, fallback) => Object.hasOwn(adaptive, field) ? adaptive[field] ?? undefined : fallback;
+        send({ type: 'system', subtype: 'init', session_id, apiKeySource, model, tools, effort: reported('init', effort) });
+        if (adaptive.child) {
+          send({ type: 'system', subtype: 'init', session_id: 'child', apiKeySource, effort });
+          send({ type: 'assistant', session_id, parent_tool_use_id: 'child', message: { model } });
+          send({ type: 'result', session_id: 'child', effort, is_error: false });
+        }
+        for (const id of adaptive.models ?? [model]) send({ type: 'assistant', session_id, message: { model: id } });
+        send({ type: 'result', session_id, effort: reported('result'), is_error: false, subtype: 'success', result: 'ok',
+          modelUsage: { [model]: {}, other: {} } });
+        continue;
+      }
       send({ type: 'system', subtype: 'init', session_id, apiKeySource, model, tools, effort: switchArgs('--effort', 'high') });
       if (mode === 'api-key') break;
       if (mode === 'usage-private') {
@@ -708,7 +725,13 @@ child.unref();`;
           send({ id: request.id, error: { code: -32603, message: 'keychain unavailable (OSStatus -25308)' } });
           break;
         }
-        respond(request, {});
+        // The actual turn uses a session store. Probes have disposable homes without one.
+        const changed = mode === 'adaptive-version-change' && existsSync(join(account, 'sessions'));
+        const userAgent = mode === 'adaptive-unconfirmed' || changed ? 'switchboard/0.173.0'
+          : mode === 'adaptive-no-version' ? undefined
+          : mode === 'adaptive-unknown-version' ? 'switchboard/0.177.40'
+          : 'switchboard/0.177.4 (fixture)';
+        respond(request, { userAgent });
         break;
       case 'account/read':
         respond(request, { account: signedOut ? null : { type: mode === 'api-key' ? 'apiKey' : 'chatgpt' } });
@@ -791,8 +814,8 @@ child.unref();`;
           // Echo the requested level, and record it so tests can count requests per level.
           const effort = request.params.config?.model_reasoning_effort ?? null;
           appendFileSync('codex-efforts.jsonl', JSON.stringify({ mode, model, effort }) + '\n');
-          respond(request, { thread: { id: threadId, model: mode === 'adaptive-conflict-model' ? 'other' : undefined,
-            reasoningEffort: mode === 'adaptive-conflict-level' ? 'other' : undefined },
+          respond(request, { thread: { id: threadId, model: mode === 'adaptive-conflict-model' ? 'other' : model,
+            reasoningEffort: mode === 'adaptive-conflict-level' ? 'other' : effort },
             model: mode === 'adaptive-no-model' ? undefined : mode === 'adaptive-wrong-model' ? 'other' : model,
             modelProvider: 'openai', reasoningEffort: mode === 'adaptive-mismatch' ? 'medium'
               : mode === 'adaptive-no-level' ? undefined : effort });
@@ -955,6 +978,9 @@ child.unref();`;
   }
 } else if (provider === 'agy') {
   const prompt = switchArgs('-p');
+  const fixture = join(account, 'adaptive.json');
+  const adaptive = existsSync(fixture) && JSON.parse(readFileSync(fixture, 'utf8'));
+  if (adaptive) appendFileSync(join(account, 'agy-calls'), (prompt?.startsWith('/') ? prompt : prompt ? 'turn' : args[0]) + '\n');
   if (args[0] === '--help') {
     console.error(mode === 'inspect-no-add-dir' ? '  --model  Select model' : '  --add-dir  Add a workspace directory');
     if (mode !== 'inspect-no-plugin') console.error('  plugin  Manage plugins');
@@ -981,7 +1007,7 @@ child.unref();`;
       process.exit(3);
     }
     const capped = mode === 'cap' || mode === 'usage-fixture';
-    const data = {
+    const data = adaptive?.[name] ?? {
       usage: { groups: [
         { name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: capped ? 0 : 1, reset_time: new Date(reset * 1000).toISOString() }] },
         { name: 'Claude and GPT models', buckets: [{ remaining_fraction: 1 }] },
@@ -1033,7 +1059,14 @@ child.unref();`;
     const reply = contextModes.includes(mode) ? inspectContext(prompt, switchArgs('--conversation')) : 'ok';
     const privateUsage = mode === 'usage-private';
     const conversation_id = switchArgs('--conversation', privateUsage ? '781a3967-41cd-4893-a2d9-753834d6e2fb' : 'agy-session');
-    send({ event: 'init', conversation_id, init: { model: 'gemini-test' } });
+    if (adaptive) {
+      const request = { model: switchArgs('--model'), effort: switchArgs('--effort'), settings: switchArgs('--settings') };
+      appendFileSync(join(account, 'agy-requests.jsonl'), JSON.stringify(request) + '\n');
+      const reports = adaptive.reports ?? [{ model: request.model, effort: request.effort }];
+      // A synthetic turn contract shared only with the injected test adapter.
+      writeFileSync(join(account, 'agy-reports.json'), JSON.stringify(reports));
+      for (const report of reports) send({ event: 'init', conversation_id, init: report });
+    } else send({ event: 'init', conversation_id, init: { model: 'gemini-test' } });
     if (mode === 'usage-final' || mode === 'usage-capped' || privateUsage) {
       const prefix = 'I1124 12:00:00.123456 1 http_helpers.go:100] URL: https://provider.example/v1:streamGenerateContent?alt=sse';
       const firstTrace = mode === 'usage-capped' ? 'trace_capped_01234' : 'trace_final_012345';

@@ -167,11 +167,15 @@ function modelsFrom(response: Record<string, unknown>) {
     if (!id) continue;
     const efforts = strings(entry.supportedEffortLevels);
     const label = text(entry.displayName) ?? id;
+    // Session files record assistant.effort, but that does not establish the stream-json contract.
+    const rank = ['low', 'medium', 'high', 'xhigh', 'max'];
+    const ordered = efforts.every(level => rank.includes(level)) ? rank.filter(level => efforts.includes(level)) : [];
+    const comparison = { exactModel: id, ordered, confirmable: false };
     if (value && value !== 'default') {
-      models.set(value, { id: value, label, efforts });
+      models.set(value, { id: value, label, efforts, comparison });
       resolved.set(value, id);
     }
-    models.set(id, { id, label, efforts });
+    models.set(id, { id, label, efforts, comparison });
   }
   return { models: [...models.values()], resolved };
 }
@@ -309,8 +313,9 @@ async function runTurn(process: Process, lines: AsyncIterableIterator<string>, p
   route: Route, job: Job, emit: (event: NormEvent) => void, observeSession?: (id: string) => void): Promise<Attempt> {
   let providerSession: string | undefined;
   let apiKeySource: string | undefined;
-  let modelRan: string | undefined;
-  let effortRan = route.effort ?? undefined;
+  let root: string | undefined;
+  const models = new Set<unknown>();
+  const levels = new Set<unknown>();
   let finalText = '';
   let result: Record<string, unknown> | undefined;
   let failure: Failure | undefined;
@@ -343,6 +348,9 @@ async function runTurn(process: Process, lines: AsyncIterableIterator<string>, p
     if (!type || type.startsWith('control_')) continue;
     const session = text(event.session_id);
     if (session) observeSession?.(session);
+    const top = event.parent_tool_use_id == null;
+    if (top && type === 'system' && event.subtype === 'init') root ??= session;
+    const onRoot = top && !!root && session === root;
     providerSession ||= session;
     if (type === 'assistant' || type === 'stream_event' || type === 'result') {
       const id = requestId(event.request_id ?? event.requestId);
@@ -355,7 +363,7 @@ async function runTurn(process: Process, lines: AsyncIterableIterator<string>, p
         process.stop();
         break;
       }
-      effortRan = text(event.effort) ?? effortRan;
+      if (onRoot && event.effort !== undefined) levels.add(event.effort);
       availableTools = new Set(strings(event.tools));
     }
     if (type === 'rate_limit_event') {
@@ -370,7 +378,9 @@ async function runTurn(process: Process, lines: AsyncIterableIterator<string>, p
     if (type === 'assistant') {
       const message = object(event.message);
       if (message.model !== '<synthetic>') recordUsage(text(message.id), message.usage);
-      modelRan = text(message.model) ?? modelRan;
+      if (onRoot && message.model !== '<synthetic>' && event.isSynthetic !== true && message.model !== undefined) {
+        models.add(message.model);
+      }
       const blocks = records(message.content);
       for (const block of blocks) {
         if (block.type === 'tool_use') {
@@ -434,11 +444,11 @@ async function runTurn(process: Process, lines: AsyncIterableIterator<string>, p
       }
     }
     if (type === 'result') {
+      if (!top || (root && session && session !== root)) continue;
       process.toolsFinished();
       result = event;
       finalText = text(event.result) ?? finalText;
-      effortRan = text(event.effort) ?? effortRan;
-      modelRan ??= Object.keys(object(event.modelUsage))[0];
+      if (onRoot && event.effort !== undefined) levels.add(event.effort);
       if (event.is_error === true) {
         failure = claudeFailure(event, [event.result, ...strings(event.errors)].join('\n'), route.model)
           ?? failed(strings(event.errors).some(message => message.includes('No conversation found'))
@@ -466,12 +476,18 @@ async function runTurn(process: Process, lines: AsyncIterableIterator<string>, p
       if (allowance.failure?.outcome === 'cap') Object.assign(failure, allowance.failure);
     } catch { /* a cap still has the short cache default */ }
   }
+  // A result can aggregate several models. Only the root assistant identifies this turn's model.
+  const complete = !!root && result?.session_id === root && !failure;
+  const modelRan = models.size === 1 ? text([...models][0]) : undefined;
+  const effortRan = levels.size === 1 ? text([...levels][0]) : undefined;
   const finalUsage = tokenCounts(result?.usage);
   const partialUsage = totalCounts(responses.values());
   const hasFinal = Object.keys(finalUsage).length > 0;
   return {
     ...failure ?? { outcome: 'ok', reason: 'completed' },
     providerSession, apiKeySource, modelRan, effortRan, finalText, claudeResult: result,
+    modelConfirmed: complete && modelRan === route.model,
+    effortConfirmed: complete && effortRan !== undefined && effortRan === route.effort,
     usage: {
       ...(hasFinal ? finalUsage : partialUsage),
       source: hasFinal ? 'final' : Object.keys(partialUsage).length ? 'partial' : 'none',
@@ -513,12 +529,12 @@ async function check(account: Account, route: Route, job?: Job): Promise<Preflig
       if (!job) claudeAccountEmail = identity.email;
       const response = await controls(launch, identity, true, job?.signal);
       const catalog = modelsFrom(response.models);
-      if (route.model) validateModel(catalog.models, route);
+      const entry = route.model ? validateModel(catalog.models, route) : undefined;
       const model = catalog.resolved.get(route.model) ?? route.model;
       const { windows, failure } = claudeAllowance(response.usage!, model);
       return failure
         ? { ...failure, ok: false, kind: failure.outcome, windows, subscription: true, claudeAccountEmail }
-        : { ok: true, model, windows, claudeAccountEmail, ...(job && { binding: { policy, identity } }) };
+        : { ok: true, model, windows, efforts: entry?.efforts, comparison: entry?.comparison, claudeAccountEmail, ...(job && { binding: { policy, identity } }) };
     });
   } catch (error) {
     if (error instanceof SignedOut) return {

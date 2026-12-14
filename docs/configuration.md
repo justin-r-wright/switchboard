@@ -141,7 +141,7 @@ Antigravity is opt-in. If Antigravity reports a Terms of Service suspension, Swi
 
 Adaptive Thinking compares the saved thinking level with a neighbouring level for one class. Every class starts **Off**. In **Classes**, select a saved class to see what it can use and why. **History** is available even while Off. Reading the page does not enroll a class or rewrite its adaptive state. Upgrading from the original High/XHigh trials turns adaptation Off and keeps earlier results and feedback for review.
 
-**This release offers Recommend and History.** Codex lists its levels but doesn’t yet confirm which model and level each job ran, so a trial can’t count its jobs. Experiment and Automatic stay unavailable until it does. Claude Code, Antigravity, OpenCode Go and group routes do not support experiments yet. **Check models** refreshes a missing or failed model list. Checking models doesn’t make trials available on its own.
+**Experiment and Automatic** are available on eligible direct Codex routes with Codex CLI 0.177.4. Switchboard checks the CLI version when listing models, before assigning a job and again when the job runs. Other versions can use Recommend and History until their model and level reporting is verified. Claude Code, Antigravity, OpenCode Go and group routes do not support experiments yet. **Check models** refreshes a missing or failed model list. Checking models doesn’t make trials available on its own.
 
 - **Off** runs the saved level, with no suggestions or trials.
 - **Recommend** runs the saved level and suggests one from past runs. Choosing it for All classes ends running trials and reverts applied winners.
@@ -159,6 +159,14 @@ When trials are available, **Experiment** proposes the lower neighbour when poss
 ### Individual classes
 
 For a direct Codex route, Switchboard uses the model's supported levels in the order Low, Medium, High, XHigh, Max. With all five levels, Medium can be compared with Low or High, and Max only with XHigh. With just two ordered levels each is the other's neighbour. A default, unknown rank or lone level has no comparison. Ultra can delegate work and Persistent can continue long tasks, so both are excluded.
+
+For a direct Claude Code route or a Claude group, **Check models** reads each saved account’s catalog. Switchboard resolves aliases to an exact model and compares neighbours in Low, Medium, High, XHigh, Max order where supported. Every group member must resolve the same model and list the candidate immediately next to the saved level. Manual and Auto keep their normal account order. History labels accounts by their position in the saved group. A task that moves between accounts cannot count toward a comparison.
+
+Claude Code currently offers **Recommend** and **History** only. Its saved session records include an effort, but Switchboard still needs to verify the corresponding field in the live root turn stream at two levels. A saved route, a child session and a usage summary cannot confirm what ran. Group comparisons pair jobs within each account and share one budget of 100 pairs. A capacity pause requires a fresh reading from the affected account, including its shared and matching model-family limits.
+
+Antigravity (`agy`) also offers **Recommend** and **History** only. **Check models** reads the levels that `/effort` lists for each adjustable model. A fixed level, a default, an unknown rank or a single listed level has no comparison. The available agy 1.5.30 records did not establish independent model and effort reports from the same turn at two levels. The earlier `/model` lookup and the requested `--effort` cannot confirm execution. History shows unconfirmed jobs separately and excludes them from suggestions.
+
+Gemini capacity uses the **Gemini Models** pool and any shared limits. A Claude or GPT model routed through agy uses the **Claude and GPT models** pool instead. A missing pool leaves capacity unknown. Trials require a fresh reading above 20% for the selected pool and all shared limits. The existing risk acceptance and zero-credit checks still apply.
 
 When trials are available, select **Experiment**, choose one neighbour and confirm **Start experiment**. The exact model, route order, per-run overrides and fallbacks stay as saved. Overrides, resumed sessions, internal jobs, handoffs and fallbacks take no trial slot. A trial stops at 100 pairs or 30 days, whichever comes first. A trial that ends before 100 pairs has no winner.
 

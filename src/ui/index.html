@@ -4362,7 +4362,7 @@ async function loadCatalog(id, explicit = false) {
     } catch (error) { entry.error = error.message; }
     entry.loading = false;
     if (catalog.get(id) !== entry) return;
-    if (saved.accounts.find(account => account.id === id)?.provider === 'codex') await adaptive.catalogChanged(id);
+    if (['codex', 'claude', 'agy'].includes(saved.accounts.find(account => account.id === id)?.provider)) await adaptive.catalogChanged(id);
     if (!explicit && pane === 'classes' && selected && !selectedGroup && !setup) render();
   });
   modelQueue = pending.catch(() => {});
@@ -12524,7 +12524,7 @@ const adaptive = (() => {
   const sourceNames = { test: 'Independent test', verifier: 'Verifier', task: 'Checked task' };
   const platformNames = { multica: 'Multica', openbot: 'OpenBot', acp: 'ACP', cli: 'CLI' };
   const rules = [
-    'Direct Codex primary only · Same class, exact model, platform, agent when known and input size band.',
+    'Same class, exact model, account, platform, agent when known and input size band.',
     'Random order within each pair · 100 pairs or 30 days · No early winner or replacement jobs.',
     '100 assignments per level · At least 90% evaluated each · Coverage gap at most 5 points.',
     'Both levels evaluated in every group · No lower first-pass rate overall or in any group.',
@@ -12748,7 +12748,9 @@ const adaptive = (() => {
     }));
 
   function topBar() {
-    const trialHelp = 'Experiment and Automatic wait until Codex confirms which level each job ran.';
+    const trialHelp = !list.length || list.some(row => row.provider === 'codex')
+      ? 'Experiment and Automatic wait until Codex confirms which level each job ran.'
+      : explanation(list[0])[1];
     const modeHints = workspace.trials ? hints : { ...hints, Experiment: trialHelp, Automatic: trialHelp };
     const custom = list.filter((r) => r.source.kind === 'custom').length;
     const pending = pendingRows().length;
@@ -13232,14 +13234,16 @@ const adaptive = (() => {
     announce(message);
   }
 
+  const providerName = view => providers[view.eligibility.provider ?? (view.provider === 'group' ? 'claude' : view.provider)];
+
   function explanation(view) {
     const { reason, modelOnly, remaining, resetAt } = view.eligibility;
     const model = view.model;
     const level = name(view.saved);
-    const meter = modelOnly ? model : 'Codex';
+    const meter = modelOnly ? model : providerName(view);
     const subject = meter + ' has ' + Math.round(remaining) + '% left';
     if (waiting(view)) {
-      const starts = 'Its trial starts once Codex reports more than 20%.';
+      const starts = `Its trial starts once ${providerName(view)} reports more than 20%.`;
       if (reason === 'unchecked') return ['Levels not checked', `Switchboard hasn’t read ${model}’s levels yet. Its trial starts after you check models.`];
       if (reason === 'low_capacity') return [subject, subject + '. Its trial starts above 20%.'];
       if (reason === 'cap') return [meter + ' at its limit', meter + ' hit its usage limit. ' +
@@ -13259,7 +13263,7 @@ const adaptive = (() => {
       persistent: ['Persistent can’t be compared', 'Persistent keeps working on long tasks, so it changes more than thinking. Trials compare thinking only.'],
       unranked: ['Level order unknown', `Switchboard doesn’t know where ${level} sits among ${model}’s levels, so it can’t pick one to compare.`],
       singleton: [`No level next to ${level}`, `${model} offers only ${level}, so there’s no level to compare it with.`],
-      unsupported: [`${model} doesn’t list ${level}`, `Codex’s model list doesn’t include ${level} for ${model}. Check models again, or save a level it lists.`],
+      unsupported: [`${model} doesn’t list ${level}`, `${providerName(view)}’s model list doesn’t include ${level} for ${model}. Check models again, or save a level it lists.`],
       unconfirmed: ['Codex can’t confirm levels', 'Codex isn’t confirming which model and level ran, so a trial can’t count its jobs.'],
       cap: [meter + ' at its limit', meter + ' hit its usage limit. You can start ' +
         (resetAt ? 'after it resets ' + nowLabel(resetAt, true) + '.' : 'once it reports more than 20%.')],
@@ -13288,7 +13292,7 @@ const adaptive = (() => {
 
   function rowReason(item) {
     if (item.paused) return ['low_capacity', 'unknown_capacity', 'cap'].includes(item.paused.code)
-      ? item.eligibility.reason ? explanation(item)[0] : 'Codex has ' + Math.round(item.eligibility.remaining) + '% left'
+      ? item.eligibility.reason ? explanation(item)[0] : providerName(item) + ' has ' + Math.round(item.eligibility.remaining) + '% left'
       : pauseReason(item, item.paused.code);
     if (item.applied || item.undone) return name(item.next) + ' runs next';
     if (item.closed && !item.winner) return 'No winner · ' + name(item.saved) + ' still runs';
@@ -13366,30 +13370,36 @@ const adaptive = (() => {
   }
 
   // A single model check covers every class on this connection. Re-read hidden panels only on demand.
+  function primaryAccounts(cls) {
+    const route = savedClasses().find(entry => entry.name === cls)?.routes[0];
+    return route?.group ? saved.groups?.find(group => group.name === route.group)?.accounts ?? []
+      : route ? [route.account] : [];
+  }
+
   async function catalogChanged(id) {
     const active = classOrigins.get(selected);
     for (const cls of savedClasses()) {
-      if (cls.routes[0]?.account !== id) continue;
+      if (!primaryAccounts(cls.name).includes(id)) continue;
       const current = views.get(cls.name);
       if (current && !current.busy && cls.name !== active) current.for = undefined;
     }
-    await Promise.all([readAvailability(), active && selected.routes[0]?.account === id && !views.get(active)?.busy && load(active)]);
+    await Promise.all([readAvailability(), active && primaryAccounts(active).includes(id) && !views.get(active)?.busy && load(active)]);
   }
 
   async function checkModels(cls) {
     const state = stateFor(cls);
-    const account = savedClasses().find(entry => entry.name === cls)?.routes[0]?.account;
-    if (!account || state.checking) return;
+    const accounts = primaryAccounts(cls);
+    if (!accounts.length || state.checking) return;
     const edit = startEdit(cls);
     state.checking = true;
     refresh('adaptive-check');
     drawList();
-    await loadCatalog(account, true);
+    for (const id of accounts) await loadCatalog(id, true);
     state.checking = false;
     const stayed = document.activeElement?.id === 'adaptive-check' && classOrigins.get(selected) === cls && latestEdit(cls, edit);
     if (stayed) {
       (byId('adaptive-mode-' + views.get(cls)?.view?.mode) ?? byId('adaptive-heading'))?.focus();
-      announce(catalog.get(account)?.error ? 'Couldn’t check models. Try again.' :
+      announce(accounts.some(id => catalog.get(id)?.error) ? 'Couldn’t check models. Try again.' :
         trialOpen(views.get(cls)?.view ?? {}) && follows(views.get(cls).view) ?
           `Models checked. ${cls}’s trial starts with the next eligible job.` :
           views.get(cls)?.view ? explanation(views.get(cls).view)[0] : 'Couldn’t load results.');
@@ -13490,7 +13500,7 @@ const adaptive = (() => {
     return view && !view.error && view.mode !== 'off' ? decision(view)[0] : '';
   }
 
-  // Paused trials can resume once Codex reports enough capacity, so read them again after an account check.
+  // Paused trials can resume once the provider reports enough capacity, so read them again after an account check.
   function refreshPaused() {
     if (savedClasses().length) void readAvailability();
     refreshPausedPanels();
@@ -13565,7 +13575,7 @@ const adaptive = (() => {
   // A pause belongs to the trial, so it names the trial's own levels, not the current primary's.
   function pauseReason(view, code) {
     const candidate = name(view.trial?.candidate ?? view.candidate);
-    const provider = providers[view.trial?.provider ?? view.provider];
+    const provider = providers[view.trial?.provider] ?? providerName(view);
     return ({
       cap: provider + ' hit its usage limit',
       unknown_capacity: provider + ' didn’t report how much is left',
@@ -13732,7 +13742,7 @@ const adaptive = (() => {
 
   function resumeReason(view) {
     const { reason, modelOnly, remaining, resetAt } = view.eligibility;
-    const meter = modelOnly ? view.model : 'Codex';
+    const meter = modelOnly ? view.model : providerName(view);
     if (view.resume?.allowed) return `${meter} now has ${Math.round(remaining)}% left. You can resume.`;
     if (reason === 'cap') return meter + ' hit its usage limit. You can resume ' +
       (resetAt ? 'after it resets ' + nowLabel(resetAt, true) + '.' : 'once it reports more than 20%.');
@@ -14011,14 +14021,15 @@ const adaptive = (() => {
 
   // ----- Analytics -----
 
-  function table(headers, rows, caption) {
+  function table(headers, rows, caption, members) {
     const head = cells => el('tr', {}, cells.map(cell => el('th', { scope: 'col' }, cell)));
     return [
-      el('table', { class: 'adp-transpose', 'aria-label': caption },
-        el('thead', {}, head([headers[0], ...rows.map(row => row[0])])),
+      ...(members ? Object.values(Object.groupBy(rows, (_, i) => members[i])) : [rows]).map(section =>
+        el('table', { class: 'adp-transpose', 'aria-label': caption },
+        el('thead', {}, head([headers[0], ...section.map(row => row[0])])),
         el('tbody', {}, headers.slice(1).map((header, index) => el('tr', {}, el('th', { scope: 'row' }, header),
           // Both layouts are in the page at once, so each needs its own copy of any element cell.
-          rows.map(row => el('td', {}, row[index + 1] instanceof Node ? row[index + 1].cloneNode(true) : row[index + 1])))))),
+          section.map(row => el('td', {}, row[index + 1] instanceof Node ? row[index + 1].cloneNode(true) : row[index + 1]))))))),
       el('table', { class: 'adp-breaks', 'aria-label': caption },
         el('thead', {}, head(headers)),
         el('tbody', {}, rows.map(row => el('tr', {}, el('th', { scope: 'row' }, row[0]),
@@ -14031,8 +14042,8 @@ const adaptive = (() => {
   }
 
   function groupLabel(key) {
-    const [platform, agent, size] = key.split('|');
-    return [platformNames[platform] ?? platform, agent ? `Agent ${agent}` : 'Agent unknown',
+    const [platform, agent, size, member] = key.split('|');
+    return [...(member ? [`Account ${member}`] : []), platformNames[platform] ?? platform, agent ? `Agent ${agent}` : 'Agent unknown',
       size === 'small' ? 'Under 4 KiB' : size === 'large' ? '4 KiB or more' : 'Size unknown'].join(' · ');
   }
 
@@ -14153,7 +14164,7 @@ const adaptive = (() => {
         suggested ? chip(`Suggests ${name(suggested)}`, 'acc') : off ? chip('No suggestion') : chip('Insufficient evidence', 'warn')),
       table(['Level', 'First pass', 'Evaluated / eligible', 'Unknown', '95% interval', 'Time / accepted'], arms.map(arm => [arm.member ? `Account ${arm.member} · ${name(arm.level)}` : name(arm.level),
         `${arm.firstPass}/${arm.evaluated}`, `${arm.evaluated}/${arm.eligible} · ${arm.eligible ? Math.round(100 * arm.evaluated / arm.eligible) : 0}%`,
-        arm.unknown, interval(arm.interval), seconds(arm.secondsPerAcceptance)]), 'Local history only'),
+        arm.unknown, interval(arm.interval), seconds(arm.secondsPerAcceptance)]), 'Local history only', arms.map(arm => arm.member)),
       unconfirmed,
       history.gates && el('div', { class: 'between adp-strip adp-mini' },
         el('span', {}, 'Quality gap ', el('b', {}, `${pts(history.gates.quality.gap)} pts`), ' · Limit −5'),
@@ -14190,10 +14201,10 @@ const adaptive = (() => {
       resultsClass = value;
       refresh('adaptive-class');
     }, 'adp-class');
-    // Trial evidence keeps the model it ran on, always Codex. History and the summary follow the current primary.
+    // Trial evidence keeps the model it ran on. History and the summary follow the current primary.
     const trialScope = !historyOnly && view?.trial?.model;
     const model = trialScope || view?.model;
-    const via = trialScope ? providers[view.trial.provider] : view?.provider === 'group' ? 'Group' : providers[view?.provider] ?? view?.provider;
+    const via = trialScope ? providers[view.trial.provider] : view?.provider === 'group' ? (view.eligibility.provider === 'claude' ? 'Claude Code · Group' : 'Group') : providers[view?.provider] ?? view?.provider;
     const scope = model && el('div', { class: 'row adp-minor' }, el('code', {}, cls), via ? ` · ${via} · ` : ' · ', el('code', {}, model));
     if (!view) {
       return el('div', attrs, el('section', { class: 'card adp adp-card', 'aria-labelledby': prefix + '-heading',

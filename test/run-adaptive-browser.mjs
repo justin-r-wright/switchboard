@@ -9,7 +9,7 @@ const tests = fileURLToPath(new URL('./browser/', import.meta.url));
 const stub = new URL('./go-usage-stub.mjs', import.meta.url);
 accessSync(fileURLToPath(stub), constants.R_OK);
 const cases = readdirSync(tests).filter(name => /^adaptive.*\.mjs$/.test(name)).sort();
-for (const name of ['route-change', 'recommend-change', 'prior-trial', 'availability', 'all']) {
+for (const name of ['route-change', 'recommend-change', 'prior-trial', 'availability', 'all', 'claude', 'agy']) {
   if (!cases.includes('adaptive-' + name + '.mjs')) throw new Error('Missing adaptive case ' + name);
 }
 for (const name of cases) {
@@ -32,13 +32,15 @@ for (const name of cases) {
     for (const tool of ['codex', 'claude', 'agy', 'gemini', 'opencode', 'open', 'xdg-open']) {
       // Fixtures use explicit fake binaries. Discovery, login and opener calls must also stay local.
       const file = join(bin, tool);
-      writeFileSync(file, '#!/bin/sh\nexit 73\n', { mode: 0o700, flag: 'wx' });
+      writeFileSync(file, '#!/bin/sh\n: > "$0.called"\nexit 73\n', { mode: 0o700, flag: 'wx' });
       accessSync(file, constants.X_OK);
     }
     console.log('Running', name);
     const result = spawnSync(process.execPath, ['--import', stub.href, join(tests, name)],
       { env, stdio: 'inherit', timeout: 240_000 });
     if (result.error) throw result.error;
+    const unexpected = readdirSync(bin).filter(file => /^(agy|gemini|open|xdg-open)\.called$/.test(file));
+    if (unexpected.length) throw new Error(name + ' used PATH fallback or opener: ' + unexpected.join(', '));
     if (result.status !== 0) process.exitCode = 1;
   } finally {
     rmSync(root, { recursive: true, force: true });
