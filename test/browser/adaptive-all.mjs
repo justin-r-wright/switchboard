@@ -292,6 +292,41 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
     await expectText('#adaptive-eligibility', 'Experiment · Codex isn’t confirming which model and level ran');
     assert.equal(await page.locator('#adaptive-mode-experiment').count(), 0);
     await shot('production-panel', page.locator('#adaptive-panel'));
+
+    // Finish discovery after the user tabs to Save. A locator press would refocus a replaced button.
+    for (const mode of ['Recommend', 'Automatic']) {
+      saveConfig(config);
+      rmSync(adaptivePath(), { force: true });
+      await open();
+      await page.locator('#all' + mode).press('Enter');
+      await confirm();
+      await compose.click();
+      const discovery = Promise.withResolvers();
+      await page.route('**/api/discover', async route => {
+        await discovery.promise;
+        await route.continue();
+      }, { times: 1 });
+      await page.locator('#route-0-summary').press('Enter');
+      await page.locator('#route-0-effort-high').press('Space');
+      const save = page.locator('#save-config:focus');
+      for (let i = 0; i < 30 && !await save.count(); i++) await page.keyboard.press('Tab');
+      assert.ok(await save.isEnabled());
+      assert.ok(await page.locator('#route-0-scan').isDisabled());
+      discovery.resolve();
+      await page.locator('#route-0-scan:enabled').waitFor({ state: 'attached' });
+      assert.equal(await save.count(), 1, mode + ' retains Save focus at ' + width);
+      const puts = [];
+      const record = req => {
+        if (req.url() === url + '/api/config' && req.method() === 'PUT') puts.push(req);
+      };
+      page.on('request', record);
+      await page.keyboard.press('Enter');
+      await page.locator('#savebar').waitFor({ state: 'hidden' });
+      page.off('request', record);
+      assert.equal(puts.length, 1);
+      assert.equal((await puts[0].response()).status(), 200);
+      assert.equal(JSON.parse(readFileSync(configPath())).classes[0].routes[0].effort, 'high');
+    }
     assert.deepEqual(errors, []);
     await page.context().close();
   }

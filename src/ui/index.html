@@ -3106,7 +3106,7 @@ function render(focusId) {
   panel.setAttribute('aria-labelledby', usageView ? 'usage-heading' : connectView ? 'connect-heading' : addToolView ? 'add-tool-heading' : 'tab-' + pane);
   hideMenu();
   const active = document.activeElement;
-  const restore = focusId ?? (panel.contains(active) ? active.id : undefined);
+  const restore = focusId ?? (panel.contains(active) || byId('savebar').contains(active) ? active.id : undefined);
   const selection = active.matches('input:is([type=text],[type=search])') ? [active.selectionStart, active.selectionEnd] : undefined;
   const lists = [...panel.querySelectorAll('.route-options[id]')].map(list => [list.id, list.scrollTop]);
   if (usageView) panel.replaceChildren(usagePage());
