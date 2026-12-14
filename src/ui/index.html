@@ -12566,7 +12566,8 @@ const adaptive = (() => {
   const beta = () => chip('Beta', 'tag nodot');
   // Disclosures that stay open when the results redraw with new data.
   const opened = new Set();
-  const kept = (id, attrs, ...children) => el('details', { ...attrs, id, open: opened.has(id),
+  // A history response can redraw the section before its queued toggle event fires.
+  const kept = (id, attrs, ...children) => el('details', { ...attrs, id, open: byId(id)?.open ?? opened.has(id),
     ontoggle: event => { if (event.target.open) opened.add(id); else opened.delete(id); } }, ...children);
 
   function savedClasses() { return saved?.classes ?? []; }
@@ -13667,7 +13668,7 @@ const adaptive = (() => {
           ? `${gates.failure === 'conflict' ? 'Conflicting feedback' : 'Missing feedback'} · Worst-case gap ${pts(gates.quality.worstGap)} pts · Limit −5`
           : `First pass ${candidate.firstPass}/${candidate.evaluated} vs ${saved.firstPass}/${saved.evaluated} · Quality gap ${pts(gates.quality.gap)} pts · Limit −5`)),
       shown.length > 0 && el('div', { class: 'row wrap adp-mini' }, el('span', {}, behind.length === 1 ? 'From' : 'From runs'),
-        shown.map(job => runLink(job.root)),
+        shown.map(job => runLink(job.root, 'correction')),
         behind.length > shown.length && el('span', { class: 'adp-minor' }, `and ${behind.length - shown.length} more under Inspect evidence`)));
   }
 
@@ -14039,8 +14040,8 @@ const adaptive = (() => {
     return user && check ? 'Feedback and check' : check ? 'User-supplied check' : user ? 'Your feedback' : 'No feedback';
   }
 
-  function runLink(id) {
-    return link(`Run ${id}`, () => void openRun(id), { class: 'adp-link mono' });
+  function runLink(id, section = 'evidence') {
+    return link(`Run ${id}`, () => void openRun(id), { id: `adaptive-${section}-run-${id}`, class: 'adp-link mono' });
   }
 
   function evidenceCards(view) {
@@ -14092,7 +14093,7 @@ const adaptive = (() => {
           el('span', { class: 'adp-minor' }, 'Includes retries and linked fixes')),
         time, el('p', { class: 'adp-minor' }, [timeLine, tokens].filter(Boolean).join(' '))),
       el('section', { class: 'card adp adp-card' },
-        kept('adaptive-evidence', {}, el('summary', {}, `Inspect evidence · ${day(latest)}`),
+        kept('adaptive-evidence', {}, el('summary', { id: 'adaptive-evidence-summary' }, `Inspect evidence · ${day(latest)}`),
           el('div', { class: 'adp-stack' },
             missed.map(job => el('div', { class: 'adp-stack adp-evidence' },
               el('div', { class: 'between' },
@@ -14104,7 +14105,7 @@ const adaptive = (() => {
                 ` · Linked fix · ${seconds(fix.seconds)} · ${job.verdict === 'conflict' || !job.verdict
                   ? 'Excluded while First pass is Unknown' : fix.accepted ? 'Accepted' : 'Acceptance unknown'}`)))),
             fine.length > 0 && kept('adaptive-worked', { class: 'adp-worked' },
-              el('summary', { class: 'adp-minor' }, `${plural(fine.length, 'job', 'jobs')} worked on the first pass`),
+              el('summary', { id: 'adaptive-worked-summary', class: 'adp-minor' }, `${plural(fine.length, 'job', 'jobs')} worked on the first pass`),
               el('ul', { class: 'adp-runs' }, fine.map(job => el('li', {}, runLink(job.root), ` · ${name(job.level)}`,
                 // A fix linked before the verdict changed to Worked still counts toward time, so it stays listed.
                 job.fixes.map(fix => el('div', { class: 'row wrap adp-mini' }, runLink(fix.run), ` · Linked fix · ${seconds(fix.seconds)}`)))))),

@@ -1,5 +1,5 @@
 // Run in test/browser like adaptive-refresh.mjs, with provider stubs on an isolated PATH.
-// Follow a Trial link. Delay the first evidence response without changing its contents.
+// Delay run history during keyboard navigation, then delay the first evidence read during a correction.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -36,7 +36,7 @@ const save = (config) => {
 };
 
 
-test('A slow first read cannot replace a correction saved through Inspect evidence', async (t) => {
+test('Inspect evidence keeps keyboard focus and saved corrections across late reads', async (t) => {
   const prev = process.cwd();
   process.chdir(cwd);
   t.after(() => {
@@ -133,6 +133,61 @@ test('A slow first read cannot replace a correction saved through Inspect eviden
       await page.waitForLoadState('networkidle');
       await feedback(page).locator('button:enabled').first().waitFor();
     };
+
+    // A previous trial stays reviewable even when new trials are unavailable.
+    save(adaptiveConfig({ home: 'adaptive-unconfirmed' }));
+    seedTrial(stateHome, { mode: 'off' });
+    for (const step of ['inspect', 'worked', 'run']) {
+      const page = await cleanPage();
+      assert.equal((await view()).mode, 'off');
+      assert.ok(await page.locator('#allExperiment').isDisabled());
+      const release = Promise.withResolvers();
+      await page.route('**/api/analytics?*', async route => {
+        await release.promise;
+        await route.continue();
+      });
+      try {
+        const request = page.waitForRequest('**/api/analytics?*');
+        await press(page, '#adaptive-results');
+        assert.equal((await request).method(), 'GET');
+        await ready(results(page), 'First pass');
+        const inspect = page.locator('#adaptive-evidence > summary');
+        const worked = page.locator('#adaptive-worked > summary');
+        const link = page.locator('#adaptive-worked button').nth(1);
+        const target = { inspect, worked, run: link }[step];
+        const key = value => page.keyboard.press(value);
+        const focused = node => node.evaluate(el => el === document.activeElement);
+        for (let i = 0; i < 12 && !await focused(inspect); i++) await key('Tab');
+        if (step !== 'inspect') {
+          await key('Enter');
+          await key('Tab');
+        }
+        if (step === 'run') {
+          await key('Enter');
+          await key('Tab');
+          await key('Tab');
+        }
+        assert.ok(await focused(target), 'Tab to ' + step);
+        const label = await target.innerText();
+        release.resolve();
+        await page.locator('#analytics-coverage').waitFor();
+        assert.ok(await focused(target), 'Keep focus on ' + label);
+        const dir = process.env.SWITCHBOARD_BROWSER_SCREENSHOTS;
+        if (dir) await page.screenshot({ path: join(dir, 'focus-' + step + '-' + width + '.png') });
+        // Locator.press would silently refocus a replaced control.
+        await key('Enter');
+        if (step === 'run') {
+          const selected = label.slice('Run '.length);
+          await page.locator('#run-' + selected + '-feedback').waitFor();
+        } else {
+          assert.ok(await target.evaluate(el => el.parentElement.open), 'Expand ' + label);
+        }
+        console.log(width, 'PASS History refresh on', label);
+      } finally {
+        release.resolve();
+        await page.context().close();
+      }
+    }
 
     save(adaptiveConfig());
     seedTrial(stateHome);
