@@ -438,7 +438,8 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
         if (primaryJob) await adaptivePrimaryRefused(selected.name, 'cap', member).catch(() => {});
       }
       if (primaryJob && preflight.kind !== 'cap') {
-        await adaptivePrimaryRefused(selected.name, preflight.claudeRefusalKind === 'unreadable' ? 'unknown_capacity' : 'unsupported', member).catch(() => {});
+        const unknown = preflight.capacityUnknown || preflight.claudeRefusalKind === 'unreadable';
+        await adaptivePrimaryRefused(selected.name, unknown ? 'unknown_capacity' : 'unsupported', member).catch(() => {});
       }
       await recordProviderBlock(config, account, { ...preflight, reason: attempt.reason });
       finish();

@@ -978,6 +978,9 @@ child.unref();`;
   }
 } else if (provider === 'agy') {
   const prompt = switchArgs('-p');
+  const fixture = join(account, 'adaptive.json');
+  const adaptive = existsSync(fixture) && JSON.parse(readFileSync(fixture, 'utf8'));
+  if (adaptive) appendFileSync(join(account, 'agy-calls'), (prompt?.startsWith('/') ? prompt : prompt ? 'turn' : args[0]) + '\n');
   if (args[0] === '--help') {
     console.error(mode === 'inspect-no-add-dir' ? '  --model  Select model' : '  --add-dir  Add a workspace directory');
     if (mode !== 'inspect-no-plugin') console.error('  plugin  Manage plugins');
@@ -1004,7 +1007,7 @@ child.unref();`;
       process.exit(3);
     }
     const capped = mode === 'cap' || mode === 'usage-fixture';
-    const data = {
+    const data = adaptive?.[name] ?? {
       usage: { groups: [
         { name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: capped ? 0 : 1, reset_time: new Date(reset * 1000).toISOString() }] },
         { name: 'Claude and GPT models', buckets: [{ remaining_fraction: 1 }] },
@@ -1056,7 +1059,14 @@ child.unref();`;
     const reply = contextModes.includes(mode) ? inspectContext(prompt, switchArgs('--conversation')) : 'ok';
     const privateUsage = mode === 'usage-private';
     const conversation_id = switchArgs('--conversation', privateUsage ? '781a3967-41cd-4893-a2d9-753834d6e2fb' : 'agy-session');
-    send({ event: 'init', conversation_id, init: { model: 'gemini-test' } });
+    if (adaptive) {
+      const request = { model: switchArgs('--model'), effort: switchArgs('--effort'), settings: switchArgs('--settings') };
+      appendFileSync(join(account, 'agy-requests.jsonl'), JSON.stringify(request) + '\n');
+      const reports = adaptive.reports ?? [{ model: request.model, effort: request.effort }];
+      // A synthetic turn contract shared only with the injected test adapter.
+      writeFileSync(join(account, 'agy-reports.json'), JSON.stringify(reports));
+      for (const report of reports) send({ event: 'init', conversation_id, init: report });
+    } else send({ event: 'init', conversation_id, init: { model: 'gemini-test' } });
     if (mode === 'usage-final' || mode === 'usage-capped' || privateUsage) {
       const prefix = 'I1124 12:00:00.123456 1 http_helpers.go:100] URL: https://provider.example/v1:streamGenerateContent?alt=sse';
       const firstTrace = mode === 'usage-capped' ? 'trace_capped_01234' : 'trace_final_012345';
