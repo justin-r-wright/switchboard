@@ -79,6 +79,14 @@ function modelFlags(route: Route): string[] {
   return ['--model', route.model, ...(route.effort ? ['--effort', route.effort] : [])];
 }
 
+function agyModel(id: string, label: string, effort: Record<string, unknown>): Model {
+  const efforts = effort.adjustable === false ? [] : strings(effort.available);
+  const ordered = effort.adjustable === true
+    ? ['low', 'medium', 'high', 'xhigh', 'max'].filter(level => efforts.includes(level)) : [];
+  // The catalog describes selectable settings. No verified agy root turn reports both fields yet.
+  return { id, label, efforts, comparison: { exactModel: id, ordered, confirmable: false } };
+}
+
 async function listModels(account: Account, job?: Pick<Job, 'signal' | 'cwd'>): Promise<Model[]> {
   const stdout = requireSuccess(await collect(account, ['models'], job), 'agy model list');
   const bases = new Map<string, string>();
@@ -94,7 +102,7 @@ async function listModels(account: Account, job?: Pick<Job, 'signal' | 'cwd'>): 
   for (let offset = 0; offset < items.length; offset += 4) {
     models.push(...await Promise.all(items.slice(offset, offset + 4).map(async ([id, label]) => {
       const effort = await command(account, '/effort', ['--model', id], job);
-      return { id, label, efforts: effort.adjustable === false ? [] : strings(effort.available) };
+      return agyModel(id, label, effort);
     })));
   }
   return models;
@@ -169,10 +177,10 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
   const attempt: Attempt = { outcome: 'ok', reason: 'completed', sideEffects: 'none', uncertainActions: [] };
   const guard = optIn(account);
   if (guard) return { ...attempt, ...failed(guard) };
-  let model: Record<string, unknown>;
   let log: ReturnType<typeof prepareLog> | undefined;
   try {
-    model = await command(account, '/model', modelFlags(route), job);
+    // Preserve the resolution check, but never promote it to a turn observation.
+    const model = await command(account, '/model', modelFlags(route), job);
     if (!text(model.id)) return { ...attempt, ...failed('agy did not resolve the model') };
     if (job.runId && runIdPattern.test(job.runId)) log = prepareLog(job.runId);
   } catch (error) {
@@ -184,7 +192,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
     context = multica ? await prepareAgyContext(account, job) : undefined;
     const pointer = context ? context.pointer : multica ? await taskContextPointer(job.cwd) : undefined;
     const prompt = prependContextPointer(job.prompt, pointer);
-    return await runTurn(account, route, job, emit, attempt, model, log, prompt, context?.root, observeSession);
+    return await runTurn(account, route, job, emit, attempt, log, prompt, context?.root, observeSession);
   } catch (error) {
     if (error instanceof ProviderError && error.failure.reason === 'agy not signed in') {
       return { ...attempt, ...error.failure };
@@ -197,7 +205,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
 
 async function runTurn(
   account: Account, route: Route, job: Job, emit: (event: NormEvent) => void,
-  attempt: Attempt, model: Record<string, unknown>, log: ReturnType<typeof prepareLog> | undefined,
+  attempt: Attempt, log: ReturnType<typeof prepareLog> | undefined,
   prompt: string, contextRoot?: string, observeSession?: (id: string) => void,
 ): Promise<Attempt> {
   const args = [
@@ -240,10 +248,7 @@ async function runTurn(
       const conversation = observeConversation(event.conversation_id);
       attempt.providerSession ||= conversation;
       observeRequest(event);
-      if (event.event === 'init') {
-        attempt.modelRan = text(model.id);
-        attempt.effortRan = text(model.effort) ?? route.effort ?? undefined;
-      } else if (event.event === 'step_update') {
+      if (event.event === 'step_update') {
         const step = object(event.step_update);
         observeRequest(step);
         const session = observeConversation(step.conversation_id) ?? attempt.providerSession;
@@ -311,6 +316,8 @@ async function runTurn(
   }
   if (failure?.outcome === 'cap') failure.capScope = agyScope(route.model);
   if (failure) Object.assign(attempt, failure);
+  attempt.modelConfirmed = false;
+  attempt.effortConfirmed = false;
   attempt.finalText = text(result?.response) ?? finalText;
   const finalUsage = nativeUsage(result?.usage);
   const partialUsage = totalCounts(stepUsage.values());
@@ -335,9 +342,12 @@ async function runTurn(
 export async function probeAgy(
   account: Account, route: Route = { account: account.id, model: '', effort: null }, job?: Job,
 ): Promise<Preflight> {
+  let checkingUsage = true;
   try {
     const usage = agyAllowance(await command(account, '/usage', [], job), route.model);
-    if (usage.failure) return { ...usage.failure, ok: false, kind: usage.failure.outcome, windows: usage.windows, subscription: true };
+    if (usage.failure) return { ...usage.failure, ok: false, kind: usage.failure.outcome, windows: usage.windows,
+      capacityUnknown: usage.failure.outcome === 'outage', subscription: true };
+    checkingUsage = false;
     const raw = await command(account, '/config', [], job);
     const config = object(raw.config ?? raw);
     const credits = await command(account, '/credits', [], job);
@@ -349,8 +359,8 @@ export async function probeAgy(
     }
     if (route.model) {
       const effort = await command(account, '/effort', ['--model', route.model], job);
-      const model = { id: route.model, label: route.model, efforts: effort.adjustable === false ? [] : strings(effort.available) };
-      validateModel([model], route);
+      const { efforts, comparison } = validateModel([agyModel(route.model, route.model, effort)], route);
+      return { ok: true, windows: usage.windows, efforts, comparison };
     }
     return { ok: true, windows: usage.windows };
   } catch (error) {
@@ -358,6 +368,7 @@ export async function probeAgy(
     if (!failure.ok && (failure.reason === 'agy not signed in' || failure.reason === 'agy exited in API-key mode')) {
       return { ...failure, subscription: false };
     }
+    if (checkingUsage && !failure.ok && failure.kind === 'outage') return { ...failure, capacityUnknown: true };
     return failure;
   }
 }
