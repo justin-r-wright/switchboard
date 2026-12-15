@@ -410,6 +410,20 @@ test('requested Claude Auto keeps A/B/B/A order, pairs within each member and ex
   assert.equal(f.view().result.jobs.filter(j => j.category === 'ambiguous').length, 1);
 });
 
+for (const index of [0, 1]) {
+  test('requested Auto identifies model drift on member ' + (index + 1) + ' against the pinned model', async t => {
+    const f = await requested(t, 'auto');
+    await f.start();
+    f.setup(index, { model: 'claude-opus-changed' });
+    const [attempt] = (await f.job()).attempts;
+    assert.equal(attempt.adaptive, undefined);
+    const { paused } = f.view();
+    assert.equal(paused.code, 'model');
+    assert.equal(paused.member, index + 1);
+    assert.equal(paused.reportedModel, 'claude-opus-changed');
+  });
+}
+
 test('requested Manual inherits only a common checked catalog and rechecks the selected version', async t => {
   const f = await requested(t, 'manual');
   writeState(process.env.XDG_STATE_HOME, [], { version: 2, mode: 'automatic', classes: {}, evidence: {} });
