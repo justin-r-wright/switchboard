@@ -196,6 +196,7 @@ async function withServer<T>(
     // Resolve closure consistently for both in-flight RPCs and notification waits.
     const disconnected = consume.then(() => disconnectFailure!);
     const server: Server = {
+      confirmable: false,
       request(method, params, onError) {
         const id = nextId++;
         const request = new Promise<Fields>((resolve, reject) => pending.set(id, { method, onError, resolve, reject }));
@@ -208,7 +209,10 @@ async function withServer<T>(
       observedCause: observed.current,
     };
     try {
-      await server.request('initialize', { clientInfo: { name: 'switchboard', version: '0.1.0' }, capabilities: { experimentalApi: true } });
+      const info = await server.request('initialize', { clientInfo: { name: 'switchboard', version: '0.1.0' }, capabilities: { experimentalApi: true } });
+      // The first product token uses the client name and the app-server's own version.
+      // Verified thread/start: model=gpt-6.3-astra, reasoningEffort=high and xhigh.
+      server.confirmable = text(info.userAgent)?.split(' ', 1)[0] === 'switchboard/0.177.4';
       initialized = true;
       process.send({ method: 'initialized' });
       return await execute(server, prepared.pointer);
@@ -223,6 +227,7 @@ async function withServer<T>(
 }
 
 type Server = {
+  confirmable: boolean;
   reportTools: (emit: (event: NormEvent) => void) => ReturnType<typeof toolEvents>;
   request(method: string, params?: Fields, onError?: RpcErrorHandler): Promise<Fields>;
   subscribe(handler: Notify): void;
@@ -290,9 +295,8 @@ async function modelList(server: Server): Promise<CodexModel[]> {
         id, label: text(entry.displayName) ?? id,
         efforts,
         // Ultra delegates and Persistent changes task duration. Neither is a reasoning rank.
-        // No versioned thread/start evidence for both arms yet. A catalog is not execution proof.
         comparison: { exactModel: id, ordered: ['low', 'medium', 'high', 'xhigh', 'max'].filter(level => efforts.includes(level)),
-          confirmable: false },
+          confirmable: server.confirmable },
         defaultEffort: text(entry.defaultReasoningEffort),
       });
     }
@@ -439,9 +443,12 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
       attempt.providerSession = threadId;
       attempt.modelRan = text(start.model) ?? route.model;
       attempt.effortRan = text(start.reasoningEffort) ?? route.effort ?? undefined;
-      attempt.modelConfirmed = Boolean(text(start.model)) && (!object(start.thread).model || object(start.thread).model === start.model);
-      attempt.effortConfirmed = Boolean(text(start.reasoningEffort)) &&
-        (!object(start.thread).reasoningEffort || object(start.thread).reasoningEffort === start.reasoningEffort);
+      // Preflight and execution start separate processes. Verify both before counting a job.
+      const thread = object(start.thread);
+      attempt.modelConfirmed = server.confirmable && Boolean(text(start.model)) &&
+        (thread.model == null || thread.model === start.model);
+      attempt.effortConfirmed = server.confirmable && Boolean(text(start.reasoningEffort)) &&
+        (thread.reasoningEffort == null || thread.reasoningEffort === start.reasoningEffort);
       const reportTool = server.reportTools(emit);
       const messages = new Map<unknown, string>();
       let turnId: string | undefined;

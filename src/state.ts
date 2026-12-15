@@ -16,6 +16,7 @@ export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiK
     provider: Provider;
     account: string;
     model: string;
+    resolvedModel?: string;
     effort: Route['effort'];
     outcome: Attempt['outcome'] | 'skipped';
     quotaSkipped?: true;
