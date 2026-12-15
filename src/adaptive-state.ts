@@ -546,14 +546,27 @@ export async function adaptiveDispatch(className: string, input: DispatchInput):
         : trial.model !== input.resolved.model || eligibility.reason === 'group_models' ? 'model'
         : changed >= 0 && eligibility.versions ? 'version_changed' : undefined;
       const code = capacity.code ?? (trial.basis === 'requested' && issue || 'unsupported');
-      const affected = capacity.code ? member : group && code === 'version_changed' ? changed + 1 : eligibility.member ?? member;
+      let affected = capacity.code ? member : group && code === 'version_changed' ? changed + 1 : eligibility.member ?? member;
+      let reportedModel = input.resolved.model;
+      if (code === 'model' && group && input.groupChecks) {
+        // Enrollment compares members to the first. During a trial the first can drift too.
+        for (const [index, id] of group.accounts.entries()) {
+          const check = input.groupChecks.get(id);
+          const model = check?.ok && check.comparison?.exactModel;
+          if (isModel(model) && model !== trial.model) {
+            affected = index + 1;
+            reportedModel = model;
+            break;
+          }
+        }
+      }
       pause(state, code, now, capacity.code ? capacity.remaining : undefined, affected);
       if (code === 'version_changed') Object.assign(state.paused!, {
         previousVersion: trial.versions![changed], reportedVersion: eligibility.versions![changed],
       });
       if (code === 'override') state.paused!.setting = eligibility.setting;
-      if (code === 'model' && isModel(input.resolved.model) && input.resolved.model !== trial.model) {
-        state.paused!.reportedModel = input.resolved.model;
+      if (code === 'model' && isModel(reportedModel) && reportedModel !== trial.model) {
+        state.paused!.reportedModel = reportedModel;
       }
       state.revision++;
       return;
