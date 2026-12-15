@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { allClassesConfig, makeCodexHomes } from '../adaptive-fixtures.mjs';
+import { allClassesConfig, makeCodexHomes, requestedProfile } from '../adaptive-fixtures.mjs';
 import { configPath, saveConfig } from '../../dist/config.js';
 import { adaptivePath } from '../../dist/adaptive-state.js';
 import { createUiServer } from '../../dist/ui/server.js';
@@ -56,7 +56,7 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
     assert.equal(await rows.count(), 15);
     assert.equal(await rows.getByText('Off', { exact: true }).count(), 15);
     assert.equal(await rows.getByText('Experiment available').count(), 7);
-    assert.equal(await rows.getByText('No experiments on groups yet').count(), 4);
+    assert.equal(await rows.getByText('Levels not checked').count(), 4);
     assert.equal(await rows.getByText('No experiments on OpenCode Go yet').count(), 2);
     assert.equal(await rows.getByText('No experiments on Antigravity yet').count(), 1);
     assert.equal(await rows.getByText('Persistent can’t be compared').count(), 1);
@@ -66,7 +66,7 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
     };
     await shot('classes');
     assert.equal(await page.getByRole('button', {
-      name: /^sample-8 Claude Code · Group · Auto · 2 accounts haiku · High saved Off No experiments on groups yet$/,
+      name: /^sample-8 Claude Code · Group · Auto · 2 accounts [Hh]aiku · High saved Off Levels not checked$/,
     }).count(), 1);
 
     const availability = '**/api/adaptive/availability';
@@ -129,4 +129,45 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
   }
   assert.deepEqual(readFileSync(configPath()), before);
   assert.ok(!existsSync(adaptivePath()));
+});
+
+test('healthy 15-class profile exposes five requested comparisons and keeps Persistent excluded', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'requested-availability-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  process.env.XDG_CONFIG_HOME = join(root, 'config');
+  process.env.XDG_STATE_HOME = join(root, 'state');
+  saveConfig(requestedProfile(process.env.XDG_CONFIG_HOME));
+  const secret = 'b'.repeat(64);
+  const { server } = createUiServer({ secret, latest: async () => undefined });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const headers = await uiHeaders(url, uiAccess(secret).connectKey);
+  for (const id of ['codex', 'one', 'two', 'google']) {
+    assert.ok((await fetch(url + '/api/models?account=' + id, { headers })).ok);
+  }
+  assert.ok((await fetch(url + '/api/doctor', { headers })).ok);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const width of [1280, 375]) {
+    const page = await browser.newPage({ viewport: { width, height: 900 } });
+    const [name, value] = headers.Cookie.split('=');
+    await page.context().addCookies([{ name, value, url }]);
+    await page.addInitScript(proof => localStorage.setItem('switchboard-browser-proof', proof), headers['Switchboard-Browser-Proof']);
+    await page.goto(url);
+    await page.waitForLoadState('networkidle');
+    const rows = page.locator('#class-list .cl');
+    const { classes } = await (await fetch(url + '/api/adaptive/availability', { headers })).json();
+    for (const index of [8, 9, 10, 11, 14]) {
+      assert.equal(classes[index].basis, 'requested');
+      assert.equal(classes[index].modes.experiment, true);
+      assert.equal(await rows.nth(index).getByText('Experiment available').count(), 1);
+    }
+    assert.equal(classes[7].eligibility.reason, 'persistent');
+    assert.equal(classes[7].modes.experiment, false);
+    assert.equal(classes[0].basis, 'confirmed');
+    assert.ok(!existsSync(adaptivePath()));
+    await page.context().close();
+  }
 });
