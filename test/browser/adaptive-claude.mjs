@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { allClassesConfig, makeCodexHomes, writeState } from '../adaptive-fixtures.mjs';
+import { allClassesConfig, makeCodexHomes, requestedTrial, writeState } from '../adaptive-fixtures.mjs';
 import { absoluteAccount, configPath, saveConfig } from '../../dist/config.js';
 import { readAdaptive } from '../../dist/adaptive-state.js';
 import { runClass } from '../../dist/router.js';
@@ -64,12 +64,14 @@ test('Claude group eligibility, exact model, observed history and assigned pair 
       assert.equal(row.basis, 'requested');
       assert.equal(row.modes.experiment, true);
     }
+    assert.match(await panel.innerText(), /Each account’s jobs are paired only with its own/);
+    await panel.locator('.adp-help-level summary').press('Space');
+    assert.match(await panel.innerText(), /Claude Code doesn’t report the level it ran/);
     await panel.locator('#adaptive-mode-experiment').press('Space');
     await panel.locator('#adaptive-choice-xhigh').press('Space');
     await panel.locator('#adaptive-start').click();
     await panel.getByText(/Experiment started/).first().waitFor();
-    await job();
-    await job();
+    const logs = [(await job()).log, (await job()).log];
     const requests = readFileSync(join(root, 'claude-requests.jsonl'), 'utf8').trim().split('\n').map(JSON.parse).slice(-3);
     assert.equal(requests[0].effort, 'high');
     assert.ok(requests.every(r => r.model === model && r.mode === 'usage-soon'));
@@ -88,9 +90,94 @@ test('Claude group eligibility, exact model, observed history and assigned pair 
     }
     await results.locator('#adaptive-results-trial').click();
     assert.match(await results.locator('.adp-filter').textContent(), /Claude Code · claude-opus-example/);
+    assert.match(await results.innerText(), /Checked from 10 pairs/);
+    const log = logs.find(item => item.attempts[0].effortRequested === 'xhigh');
+    await page.locator('#analytics-run-' + log.run).click();
+    await page.locator('.insight-timeline .adp-requested').waitFor();
+    assert.match(await page.locator('.insight-timeline').innerText(), /Switchboard requested XHigh/);
+    await page.locator('#tab-runs').click();
+    const toggle = page.locator('#run-' + log.run + '-toggle');
+    const row = page.locator('article.rr').filter({ has: toggle });
+    assert.match(await row.innerText(), /XHigh\s*Unconfirmed/);
+    await toggle.press('Enter');
+    await row.locator('.adp-run .adp-requested').waitFor();
+    await row.getByRole('heading', { name: /Attempt 1: .*XHigh, Unconfirmed/ }).waitFor({ state: 'attached' });
+    assert.match(await row.innerText(), /Switchboard requested XHigh/);
+    assert.doesNotMatch(await row.innerText(), /Not confirmed/);
+    if (process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) await row.screenshot({
+      path: join(process.env.SWITCHBOARD_BROWSER_SCREENSHOTS, 'requested-run-' + width + '.png') });
+    if (width === 375) await page.emulateMedia({ colorScheme: 'dark' });
+    const original = readAdaptive().classes['sample-8'];
+    const show = async (pairs, wins, { automatic, pause, lower = 100, higher = 120 } = {}) => {
+      const { runs, trial, file } = requestedTrial({ saved: 'high', candidate: 'medium', pairs,
+        closed: pairs === 100, seconds: { high: 100, medium: 80 }, groupOf: () => 'multica|agent-1|small|1' });
+      Object.assign(trial, { model, higher: 'high', versions: original.trial.versions, catalogRevision: original.trial.catalogRevision });
+      for (const run of runs) {
+        run.class = 'sample-8';
+        const a = run.attempts[0];
+        a.adaptive.member = 1;
+        Object.assign(a, { account: 'one', model, modelRan: model, cliVersion: trial.versions[0],
+          signal: { kind: 'output', tokens: wins === 0 || a.effortRequested === 'medium' ? lower : a.adaptive.pair < wins ? higher : 80 } });
+      }
+      const seeded = { ...original, trial };
+      if (pause) seeded.paused = { member: 2, code: 'signal', at: new Date().toISOString() };
+      file.classes = { 'sample-8': seeded };
+      if (automatic) {
+        file.mode = 'automatic';
+        seeded.source = { kind: 'follows' };
+      }
+      writeState(process.env.XDG_STATE_HOME, runs, file);
+      if (automatic) await job();
+      await page.goto(url);
+      await rows.nth(8).click();
+      await panel.locator('#adaptive-results').click();
+      await results.locator('.adp-levels').waitFor();
+      assert.ok(await results.evaluate(node => node.scrollWidth <= node.clientWidth));
+      assert.ok(await results.locator('.adp-requested').count());
+      if (process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) await page.screenshot({
+        path: join(process.env.SWITCHBOARD_BROWSER_SCREENSHOTS, 'levels-' + pairs + '-' + wins + '-' + width + '.png') });
+      return results.innerText();
+    };
+    const paused = await show(9, 9, { pause: true });
+    assert.match(paused, /Claude Code on two didn’t report output tokens for a job. That job doesn’t count. High runs next/);
+    assert.doesNotMatch(paused, /No winner until/);
+    assert.match(await show(10, 8), /Not yet[\s\S]*p 0.055/);
+    assert.match(await show(10, 10, { lower: 10000, higher: 10996 }), /Not yet[\s\S]*Median \+9%/);
+    const open = await show(10, 9);
+    assert.match(open, /Yes[\s\S]*9 of 10 pairs[\s\S]*p 0.011/);
+    assert.match(open, /quality and time checks decide/);
+    const proxy = results.getByText('Output tokens as a proxy');
+    await proxy.press('Enter');
+    assert.match(await results.innerText(), /Longer answers raise them too/);
+    await proxy.press('Space');
+    assert.doesNotMatch(await results.innerText(), /Longer answers raise them too/);
+    assert.match(await show(20, 0), /Trial invalid[\s\S]*20 tied[\s\S]*No winner. High runs next/);
+    assert.equal(await results.locator('#adaptive-results-apply,#adaptive-results-resume').count(), 0);
+    const decided = await show(100, 100, { automatic: true });
+    assert.match(decided, /Median \+20% · p < 0.001/);
+    assert.match(decided, /High → Medium · Trial winner/);
+    assert.doesNotMatch(decided, /quality and time checks decide/);
+    // Lost separation must also withdraw the previously live Undo.
+    const applied = readAdaptive();
+    const runs = readFileSync(join(process.env.XDG_STATE_HOME, 'switchboard', 'runs.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    for (const run of runs) run.attempts[0].signal.tokens = 100;
+    writeState(process.env.XDG_STATE_HOME, runs, applied);
+    await page.goto(url);
+    await rows.nth(8).click();
+    await panel.locator('#adaptive-results').click();
+    await results.getByText(/Levels stopped differing/).waitFor();
+    assert.match(await results.innerText(), /Medium is no longer applied. High runs next/);
+    assert.equal(await results.getByRole('button', { name: /Undo/ }).count(), 0);
+    await show(100, 100, { automatic: true });
+    await results.locator('#adaptive-results-undo').click();
+    await results.getByText(/You chose Undo/).first().waitFor();
+    await results.locator('#adaptive-results-stop').click();
+    await results.getByText(/Earlier trial/).first().waitFor();
+    assert.doesNotMatch(await results.innerText(), /quality and time checks decide/);
+    assert.ok(await results.locator('.events .adp-requested').count() >= 2);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     assert.deepEqual(errors, []);
-    assert.equal(readAdaptive().classes['sample-8'].mode, 'experiment');
+    assert.equal(readAdaptive().classes['sample-8'].mode, 'off');
     await page.context().close();
   }
   assert.deepEqual(readFileSync(configPath()), before);

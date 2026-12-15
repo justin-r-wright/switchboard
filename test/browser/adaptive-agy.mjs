@@ -104,7 +104,11 @@ test('Gemini requested trial, unconfirmed history and synthetic pair at both wid
     const results = page.locator('#adaptive-results');
     await results.getByText('Unconfirmed · 1 run').waitFor();
     assert.match(await results.locator('.adp-filter').textContent(), /Antigravity · gemini-test/);
+    assert.match(await results.innerText(), /History doesn’t count them. Trials go by the level Switchboard requested/);
     await results.locator('#adaptive-results-trial').click();
+    await results.locator('.adp-help-level summary').press('Enter');
+    assert.match(await results.innerText(), /Antigravity doesn’t report[\s\S]*10% more thinking tokens/);
+    assert.doesNotMatch(await results.innerText(), /Output tokens as a proxy/);
     assert.match(await results.locator('.adp-filter').textContent(), /Antigravity · gemini-test/);
     assert.ok(calls().every(call => ['models', '/usage', '/credits', '/config', '/model', '/effort', 'turn', '--version'].includes(call)));
     assert.equal(calls().filter(call => call === 'turn').length, width === 1280 ? 3 : 6);
