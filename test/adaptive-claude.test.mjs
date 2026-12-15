@@ -68,6 +68,47 @@ test('Claude lists actual IDs, resolves the alias and keeps unverified streams a
   assert.equal(sent()[0].model, model);
 });
 
+// Two successful root streams on one exact model. The fake omits fields set to null.
+const observed = { version: '2.1.348', requested: ['low', 'medium'], init: null, result: null };
+
+test('Claude 2.1.348 confirms the model but neither requested effort', async t => {
+  const { config, setup, job, sent } = fixture(t);
+  const account = absoluteAccount(config.accounts[0]);
+  const route = config.classes[0].routes[0];
+  route.model = model;
+  setup(0, { efforts: observed.requested, init: observed.init, result: observed.result });
+  writeFileSync(join(account.home, 'cli-version'), observed.version);
+  const catalog = await provider.listModels(account);
+  assert.equal(catalog.find(m => m.id === model).comparison.confirmable, false);
+  for (const effort of observed.requested) {
+    route.effort = effort;
+    saveConfig(config);
+    const check = await provider.preflight(account, route);
+    assert.equal(check.comparison.confirmable, false);
+    const view = adaptiveView('coding', { catalog, capacity: { remaining: 90 } });
+    assert.equal(view.eligibility.reason, 'claude');
+    const { attempts } = await job(undefined, { noTools: true });
+    assert.equal(attempts.length, 1);
+    assert.equal(attempts[0].outcome, 'ok');
+    assert.equal(attempts[0].modelConfirmed, true);
+    assert.equal(attempts[0].effortRan, undefined);
+    assert.equal(attempts[0].effortConfirmed, false);
+  }
+  assert.deepEqual(sent().map(r => r.effort), observed.requested);
+});
+
+test('Claude keeps older and unknown patches advisory even with adjacent levels', async t => {
+  const { config } = fixture(t);
+  const account = absoluteAccount(config.accounts[0]);
+  for (const version of ['2.1.346', '2.1.999']) {
+    writeFileSync(join(account.home, 'cli-version'), version);
+    const catalog = await provider.listModels(account);
+    assert.equal(catalog.find(m => m.id === 'opus').comparison.confirmable, false);
+    const check = await provider.preflight(account, config.classes[0].routes[0]);
+    assert.equal(check.comparison.confirmable, false);
+  }
+});
+
 const levels = ['medium', 'high', 'xhigh'];
 const meter = remaining => remaining == null ? undefined :
   { remaining, code: remaining === 0 ? 'cap' : remaining <= 20 ? 'low_capacity' : undefined };
