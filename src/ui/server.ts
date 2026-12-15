@@ -320,22 +320,32 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
   function primaryCapacity(snapshot: ReturnType<typeof configSnapshot>, cls: Class,
     caps = activeCaps({ readOnly: true })): Facts {
     const route = cls.routes[0];
-    if (!route || !('account' in route)) return {};
-    const account = snapshot.config.accounts.find(item => item.id === route.account);
-    if (!account) return {};
-    const catalog = catalogs.get(catalogKey(snapshot.revision, account));
-    const status = usageStatuses.get(connection(account));
-    const row = report?.revision === snapshot.revision && report.result.accounts.find(item => item.id === account.id);
-    if (!row || !status || Date.now() - status.attemptedAt >= usageCacheMs || row.blocked) return { catalog };
-    const cap = caps.find(item => item.account === account.id &&
-      (item.scope === '*' || item.scope === capScope(account, route)));
-    if (cap || row.failureKind === 'cap') {
-      return { catalog, capacity: { code: 'cap', remaining: 0, resetAt: cap?.resetAt ?? row.failedResetAt,
-        modelOnly: !!cap && cap.scope !== '*' } };
-    }
-    // Account cards may retain an old reading after an error. Only this check can authorize a trial.
-    if (status.recovery || !row.usable || status.reading?.updatedAt !== status.attemptedAt) return { catalog };
-    return { catalog, capacity: scopedCapacity(account, route, row.windows) };
+    if (!route) return {};
+    const group = 'group' in route ? snapshot.config.groups?.find(item => item.name === route.group) : undefined;
+    const ids = 'account' in route ? [route.account] : group?.accounts ?? [];
+    const members = ids.map(id => {
+      const account = snapshot.config.accounts.find(item => item.id === id)!;
+      const catalog = catalogs.get(catalogKey(snapshot.revision, account));
+      const model = catalog?.find(entry => entry.id === route.model)?.comparison?.exactModel ?? route.model;
+      const resolved = { account: id, model, effort: route.effort };
+      const status = usageStatuses.get(connection(account));
+      const row = report?.revision === snapshot.revision && report.result.accounts.find(item => item.id === id);
+      if (!row || !status || Date.now() - status.attemptedAt >= usageCacheMs || row.blocked) return { catalog };
+      const cap = caps.find(item => item.account === id &&
+        (item.scope === '*' || item.scope === route.model || item.scope === capScope(account, resolved)));
+      if (cap || row.failureKind === 'cap') {
+        return { catalog, capacity: { code: 'cap' as const, remaining: 0, resetAt: cap?.resetAt ?? row.failedResetAt,
+          modelOnly: !!cap && cap.scope !== '*' } };
+      }
+      // Never reuse a retained account-card reading after a failed check.
+      if (status.recovery || !row.usable || status.reading?.updatedAt !== status.attemptedAt) return { catalog };
+      return { catalog, capacity: scopedCapacity(account, resolved, row.windows), reset: memberReset(row.windows) };
+    });
+    if (!group) return members[0];
+    const selected = group.mode === 'auto' ? autoOrder(members.map((member, i) => ({
+      account: ids[i], hasQuota: !!member.capacity && member.capacity.code !== 'cap', resetAt: member.reset,
+    }))).order[0] : ids[0];
+    return { members, selected: ids.indexOf(selected) + 1 };
   }
 
   function viewFor(name: string) {
