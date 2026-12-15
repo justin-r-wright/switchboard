@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { adapters } from '../dist/adapters/index.js';
+import { collect } from '../dist/adapters/process.js';
 import { absoluteAccount, configPath, saveConfig } from '../dist/config.js';
 import { adaptiveAction, adaptiveView, readAdaptive, reconcileSavedRoutes, recordEvidence, AdaptiveConflict } from '../dist/adaptive-state.js';
 import { scopedCapacity } from '../dist/adaptive-policy.js';
@@ -55,8 +56,33 @@ function fixture(t) {
   let count = 0;
   const job = async (taskId = 'job-' + ++count, extra = {}) =>
     (await runClass('coding', { cwd, platform: 'multica', origin: { agentId: 'agent-1', taskId }, prompt: 'fixture', ...extra })).log;
-  return { account, config, setup, job, sent };
+  return { account, config, cwd, setup, job, sent };
 }
+
+test('agy 1.5.31 reports a model at init and thinking token counts, but no executed effort', async t => {
+  const { account, cwd, setup, sent } = fixture(t);
+  for (const version of ['unknown', '1.5.30', '1.5.31']) {
+    writeFileSync(join(account.home, 'cli-version'), version);
+    assert.equal((await collect(account, ['--version'])).output.trim(), version);
+    assert.equal((await adapters.agy.listModels(account))[0].comparison.confirmable, false);
+    assert.equal((await adapters.agy.preflight(account, route)).comparison.confirmable, false);
+  }
+  // Both live levels had the same field shape. Model IDs and token counts here are synthetic.
+  for (const effort of ['high', 'xhigh']) {
+    setup({
+      model: { id: model + '-' + effort, effort },
+      reports: [{ model }],
+      turnUsage: { thinking_tokens: 7 },
+    });
+    const selected = { ...route, effort };
+    const attempt = await adapters.agy.run(account, selected, { cwd, platform: 'cli', prompt: 'fixture' }, () => {});
+    assert.equal(attempt.outcome, 'ok');
+    assert.equal(attempt.usage.agy.thinking_tokens, 7);
+    assert.equal(attempt.effortRan, undefined);
+    assert.equal(attempt.effortConfirmed, false);
+  }
+  assert.deepEqual(sent().map(r => r.effort), ['high', 'xhigh']);
+});
 
 test('agy lists only actual neighbours and keeps lookup and stream echoes out of evidence', async t => {
   const { account, setup, job, sent } = fixture(t);

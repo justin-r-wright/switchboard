@@ -58,6 +58,10 @@ const versionFile = (name, fallback) => {
 const cliVersion = versionFile('cli-version', provider === 'claude'
   ? (mode === 'policy-prerelease' ? '2.1.333-rc.1' : '2.1.333') : '1.0.0');
 if (args[0] === '--version') {
+  if (provider === 'agy' && existsSync(join(account, 'adaptive.json'))) {
+    console.log(cliVersion);
+    process.exit(0);
+  }
   if (mode === 'go-adaptive') {
     console.log(versionFile('cli-version', '1.19.5'));
     process.exit(0);
@@ -1071,7 +1075,13 @@ child.unref();`;
       writeFileSync(join(account, 'agy-reports.json'), JSON.stringify(reports));
       for (const report of reports) send({ event: 'init', conversation_id, init: report });
     } else send({ event: 'init', conversation_id, init: { model: 'gemini-test' } });
-    if (mode === 'usage-final' || mode === 'usage-capped' || privateUsage) {
+    if (adaptive?.turnUsage) {
+      const usage = adaptive.turnUsage;
+      send({ event: 'step_update', step_update: {
+        conversation_id, step_index: 0, step_type: 'agent_response', text_delta: reply, usage,
+      } });
+      send({ event: 'result', result: { conversation_id, status: 'SUCCESS', response: reply, num_turns: 1, usage } });
+    } else if (mode === 'usage-final' || mode === 'usage-capped' || privateUsage) {
       const prefix = 'I1124 12:00:00.123456 1 http_helpers.go:100] URL: https://provider.example/v1:streamGenerateContent?alt=sse';
       const firstTrace = mode === 'usage-capped' ? 'trace_capped_01234' : 'trace_final_012345';
       writeFileSync(switchArgs('--log-file'), [

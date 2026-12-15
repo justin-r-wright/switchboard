@@ -164,7 +164,9 @@ For a direct Claude Code route or a Claude group, **Check models** reads each sa
 
 Claude Code currently offers **Recommend** and **History** only. Its saved session records include an effort, but Switchboard still needs to verify the corresponding field in the live root turn stream at two levels. A saved route, a child session and a usage summary cannot confirm what ran. Group comparisons pair jobs within each account and share one budget of 100 pairs. A capacity pause requires a fresh reading from the affected account, including its shared and matching model-family limits.
 
-Antigravity (`agy`) also offers **Recommend** and **History** only. **Check models** reads the levels that `/effort` lists for each adjustable model. A fixed level, a default, an unknown rank or a single listed level has no comparison. The available agy 1.5.30 records did not establish independent model and effort reports from the same turn at two levels. The earlier `/model` lookup and the requested `--effort` cannot confirm execution. History shows unconfirmed jobs separately and excludes them from suggestions.
+Antigravity (`agy`) also offers **Recommend** and **History** only. **Check models** reads the levels that `/effort` lists for each adjustable model. A fixed level, a default, an unknown rank or a single listed level has no comparison.
+
+Two successful Gemini turns on agy 1.5.31 requested `high` and `xhigh` on the same model. Both streams included `init.model`, `step_update.usage.thinking_tokens` and `result.usage.thinking_tokens`. Neither reported the effort that ran. Token counts, the earlier `/model` lookup and the requested `--effort` cannot confirm execution. The available 1.5.30 records also lacked independent confirmation. History shows unconfirmed jobs separately and excludes them from suggestions.
 
 Gemini capacity uses the **Gemini Models** pool and any shared limits. A Claude or GPT model routed through agy uses the **Claude and GPT models** pool instead. A missing pool leaves capacity unknown. Trials require a fresh reading above 20% for the selected pool and all shared limits. The existing risk acceptance and zero-credit checks still apply.
 
