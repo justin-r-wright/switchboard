@@ -27,8 +27,9 @@ async function installedMajor(account: Account, options?: ProbeOptions): Promise
   const version = requireSuccess(result, 'OpenCode version check');
   const major = /^(?:opencode\s+v?)?(\d+)\.\d+\.\d+\b/im.exec(version)?.[1];
   if (major === '1' || major === '2') {
-    // Only 1.19.5 has matching root assistant updates and records at two distinct levels.
-    return { major: major === '1' ? 1 : 2, confirmable: /^(?:opencode\s+v?)?1\.19\.5$/i.test(version.trim()) };
+    // Only these releases have matching root events and assistant exports at two levels.
+    const confirmable = /^(?:opencode\s+v?)?(?:1\.19\.5|2\.5\.1)$/i.test(version.trim());
+    return { major: major === '1' ? 1 : 2, confirmable };
   }
   throw new ProviderError(failed('Switchboard supports OpenCode major versions 1 and 2'));
 }
@@ -380,7 +381,7 @@ function confirmTurn(attempt: Attempt, stream: GoReport[], exported: GoReport[],
 
 async function runV2(account: Account, route: Route, job: Job, emit: (event: NormEvent) => void,
   observeSession: ((id: string) => void) | undefined, server: ReturnType<typeof startGoServer>,
-  attempt: Attempt, steps: Map<string, TokenCounts>, exportedSteps: Set<string>) {
+  attempt: Attempt, steps: Map<string, TokenCounts>, exportedSteps: Set<string>, confirmable: boolean) {
   const { process, request } = server;
   const model = { providerID: 'opencode-go', id: route.model.split('/')[1], variant: route.effort ?? undefined };
   const resume = resumeId(job, account);
@@ -508,10 +509,9 @@ async function runV2(account: Account, route: Route, job: Job, emit: (event: Nor
       throw new ProviderError(failed('OpenCode export did not identify the model that ran'));
     }
     attempt.modelRan = `opencode-go/${actual.id}`;
-    // v2 has no verified two-level contract yet. Keep the observed value for Runs only.
     const matches = object(payload.info).id === session &&
       (messages[index].sessionID === undefined || messages[index].sessionID === session);
-    confirmTurn(attempt, reports, matches ? recordsForTurn : [], false);
+    confirmTurn(attempt, reports, matches ? recordsForTurn : [], confirmable);
     attempt.finalText = records(last?.content).filter(part => part.type === 'text').map(part => text(part.text) ?? '').join('');
   } finally {
     if (promptPending) attempt.sideEffects = 'uncertain';
@@ -683,7 +683,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
   }
   try {
     await prepareHostTools(major, job, emit, server, attempt);
-    if (major === 2) await runV2(account, route, job, emit, observeSession, server, attempt, steps, exportedSteps);
+    if (major === 2) await runV2(account, route, job, emit, observeSession, server, attempt, steps, exportedSteps, version.confirmable);
     else await runV1();
   } catch (error) {
     const exit = process.signal.aborted ? await process.closed : undefined;

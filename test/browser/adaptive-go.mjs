@@ -15,7 +15,11 @@ import { uiHeaders } from '../ui-access.mjs';
 
 const { chromium } = await import(process.env.SWITCHBOARD_PLAYWRIGHT_MODULE ?? 'playwright');
 
-test('OpenCode Go v1 trial and v2 advisory controls at both widths', async t => {
+for (const major of [1, 2]) {
+  test('OpenCode Go v' + major + ' trial and older v2 advisory controls at both widths', t => checkGo(t, major));
+}
+
+async function checkGo(t, major) {
   assert.ok(process.execArgv.some(arg => arg.endsWith('/go-usage-stub.mjs')), 'use the isolated runner');
   const root = mkdtempSync(join(tmpdir(), 'go-browser-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -23,7 +27,7 @@ test('OpenCode Go v1 trial and v2 advisory controls at both widths', async t => 
   process.env.XDG_STATE_HOME = join(root, 'state');
   const config = allClassesConfig();
   const go = config.accounts.find(a => a.provider === 'opencode-go');
-  Object.assign(go, { home: 'go-adaptive', overageOffConfirmed: true });
+  Object.assign(go, { home: major === 1 ? 'go-adaptive' : 'verified/go-v2-adaptive', overageOffConfirmed: true });
   const v2 = { ...go, id: 'second', home: 'go-v2-adaptive' };
   config.accounts.push(v2);
   const model = 'opencode-go/deepseek-v4.1-flash';
@@ -38,6 +42,7 @@ test('OpenCode Go v1 trial and v2 advisory controls at both widths', async t => 
     writeFileSync(join(dir, 'auth.json'), JSON.stringify({ 'opencode-go': { type: 'api', key: 'fixture-go' } }), { mode: 0o600 });
     writeFileSync(join(home, 'go.json'), JSON.stringify({ levels: ['max', 'low', 'high'] }));
   }
+  if (major === 2) writeFileSync(join(absoluteAccount(go).home, 'cli-version'), 'opencode v2.5.1');
   const before = readFileSync(configPath());
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -96,7 +101,7 @@ test('OpenCode Go v1 trial and v2 advisory controls at both widths', async t => 
     const logs = [await job('sample-12'), await job('sample-12')];
     const requests = readFileSync(join(absoluteAccount(go).home, 'requests'), 'utf8').trim().split('\n').map(JSON.parse).slice(-3);
     assert.equal(requests[0].variant, 'max');
-    assert.ok(requests.every(r => r.providerID + '/' + r.modelID === model));
+    assert.ok(requests.every(r => r.providerID + '/' + (major === 1 ? r.modelID : r.id) === model));
     assert.deepEqual(requests.slice(1).map(r => r.variant).sort(), ['high', 'max']);
     const view = await read('sample-12');
     assert.deepEqual([view.saved, view.next, view.suggested, view.trial.pairs.complete], ['max', 'random', null, 1]);
@@ -117,4 +122,4 @@ test('OpenCode Go v1 trial and v2 advisory controls at both widths', async t => 
     await page.context().close();
   }
   assert.deepEqual(readFileSync(configPath()), before);
-});
+}

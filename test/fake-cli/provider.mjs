@@ -62,7 +62,7 @@ if (args[0] === '--version') {
     console.log(versionFile('cli-version', '1.19.5'));
     process.exit(0);
   }
-  console.log(mode.startsWith('go-v2') ? 'opencode v2.4.3' : `${cliVersion} (${provider === 'claude' ? 'Claude Code' : 'fake'})`);
+  console.log(mode.startsWith('go-v2') ? versionFile('cli-version', 'opencode v2.4.3') : `${cliVersion} (${provider === 'claude' ? 'Claude Code' : 'fake'})`);
   process.exit(0);
 }
 if (args[0] === 'update' || args[0] === 'upgrade') {

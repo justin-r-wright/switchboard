@@ -17,6 +17,7 @@ import { uiAccess } from '../dist/ui/access.js';
 import { usageCacheMs } from '../dist/usage.js';
 import { uiHeaders } from './ui-access.mjs';
 
+const proof = JSON.parse(readFileSync(new URL('./fixtures/opencode-go-2.5.1.json', import.meta.url)));
 const provider = 'opencode-go';
 const model = 'opencode-go/deepseek-v4.1-flash';
 const route = { account: 'go', model, effort: 'max' };
@@ -56,12 +57,13 @@ function fixture(t, major = 1) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'auth.json'), JSON.stringify({ [provider]: { type: 'api', key: 'fixture-go' } }), { mode: 0o600 });
   const setup = patch => writeFileSync(join(account.home, 'go.json'), JSON.stringify({ levels: ['max', 'low', 'high'], ...patch }));
+  if (major === 2) writeFileSync(join(account.home, 'cli-version'), proof.version);
   setup();
   const sent = () => readFileSync(join(account.home, 'requests'), 'utf8').trim().split('\n').map(JSON.parse);
   let count = 0;
   const job = async (extra = {}) => (await runClass('coding', { cwd: root, platform: 'multica',
     origin: { agentId: 'agent-1', taskId: 'job-' + ++count }, prompt: 'fixture', ...extra })).log;
-  return { account, config, setup, job, sent, checks: () => checks };
+  return { root, account, config, setup, job, sent, checks: () => checks };
 }
 
 for (const major of [1, 2]) {
@@ -69,7 +71,7 @@ for (const major of [1, 2]) {
     const f = fixture(t, major);
     const adapter = adapters[provider];
     const catalog = await adapter.listModels(f.account);
-    const comparison = { exactModel: model, ordered: ['low', 'high', 'max'], confirmable: major === 1 };
+    const comparison = { exactModel: model, ordered: ['low', 'high', 'max'], confirmable: true };
     assert.deepEqual(catalog.map(entry => entry.id), [model]);
     assert.deepEqual(catalog[0].comparison, comparison);
     const probe = await adapter.preflight(f.account, route);
@@ -79,14 +81,8 @@ for (const major of [1, 2]) {
     const facts = { catalog, capacity };
     const view = adaptiveView('coding', facts);
     assert.deepEqual(view.eligibility.neighbours, ['high']);
-    assert.equal(view.eligibility.ok, major === 1);
+    assert.equal(view.eligibility.ok, true);
     const act = action => adaptiveAction('coding', view.revision, view.configRevision, action, facts);
-    if (major === 2) {
-      assert.equal(view.eligibility.reason, provider);
-      await assert.rejects(act({ action: 'mode', mode: 'experiment', levels, confirm: true,
-        catalogRevision: view.eligibility.catalogRevision }), AdaptiveConflict);
-      await assert.rejects(act({ action: 'mode', mode: 'automatic', confirm: true, evidence: 'history' }), AdaptiveConflict);
-    }
     await f.job();
     await act({ action: 'mode', mode: 'recommend' });
     const log = await f.job();
@@ -95,7 +91,7 @@ for (const major of [1, 2]) {
     assert.deepEqual(f.sent(), Array(2).fill({ providerID: provider,
       [major === 1 ? 'modelID' : 'id']: 'deepseek-v4.1-flash', variant: 'max' }));
     assert.equal(log.attempts[0].modelConfirmed, true);
-    assert.equal(log.attempts[0].effortConfirmed, major === 1);
+    assert.equal(log.attempts[0].effortConfirmed, true);
     for (const [variants, choices] of [[['max', 'low'], ['low']], [['max', 'unknown'], []], [['max'], []], [[], []]]) {
       f.setup({ levels: variants });
       const catalog = await adapter.listModels(f.account);
@@ -109,30 +105,44 @@ for (const major of [1, 2]) {
   });
 }
 
-// Only the fake v2 contract can opt into using the parser's agreed variant for a trial.
-function enableSyntheticV2(t) {
-  const original = adapters[provider];
-  const confirm = (account, entry) => {
-    assert.equal(account.bin, fake('opencode'));
-    if (entry.comparison) entry.comparison.confirmable = true;
-    return entry;
-  };
-  adapters[provider] = {
-    ...original,
-    async listModels(account) { return (await original.listModels(account)).map(entry => confirm(account, entry)); },
-    async preflight(account, ...args) { return confirm(account, await original.preflight(account, ...args)); },
-    async run(account, ...args) {
-      assert.equal(account.bin, fake('opencode'));
-      const result = await original.run(account, ...args);
-      return { ...result, effortConfirmed: !!result.effortRan };
-    },
-  };
-  t.after(() => { adapters[provider] = original; });
-}
+test('Go v2 confirms both observed root steps against the corresponding assistant export', async t => {
+  const f = fixture(t, 2);
+  for (const turn of proof.turns) {
+    const step = turn['session.step.started.data.model'];
+    f.setup({ stream: [step], export: turn['assistant.model'] });
+    const result = await adapters[provider].run(f.account, { ...route, effort: step.variant },
+      { cwd: f.root, platform: 'cli', prompt: 'fixture' }, () => {});
+    assert.equal(result.outcome, 'ok');
+    assert.deepEqual([result.modelRan, result.effortRan, result.modelConfirmed, result.effortConfirmed],
+      [model, step.variant, true, true]);
+  }
+  assert.deepEqual(f.sent().map(r => r.variant), levels);
+});
+
+test('unverified Go v2 versions remain advisory and cannot confirm a matching variant', async t => {
+  const f = fixture(t, 2);
+  const adapter = adapters[provider];
+  const version = join(f.account.home, 'cli-version');
+  for (const value of ['opencode v2.4.3', 'opencode v2.5.1-rc.1', 'opencode v2.5.2']) {
+    writeFileSync(version, value);
+    const facts = { catalog: await adapter.listModels(f.account), capacity: { remaining: 90 } };
+    const view = adaptiveView('coding', facts);
+    assert.equal(view.eligibility.reason, provider);
+    assert.equal((await adapter.preflight(f.account, route)).comparison.confirmable, false);
+    const act = action => adaptiveAction('coding', view.revision, view.configRevision, action, facts);
+    await assert.rejects(act({ action: 'mode', mode: 'experiment', levels, confirm: true,
+      catalogRevision: view.eligibility.catalogRevision }), AdaptiveConflict);
+    await assert.rejects(act({ action: 'mode', mode: 'automatic', confirm: true, evidence: 'history' }), AdaptiveConflict);
+    const [attempt] = (await f.job()).attempts;
+    assert.deepEqual([attempt.effortRan, attempt.effortConfirmed], ['max', false]);
+  }
+  writeFileSync(version, 'unknown');
+  await assert.rejects(adapter.listModels(f.account));
+  assert.equal((await adapter.preflight(f.account, route)).ok, false);
+});
 
 async function trial(t, major = 1) {
   const f = fixture(t, major);
-  if (major === 2) enableSyntheticV2(t);
   const facts = { catalog: await adapters[provider].listModels(f.account), capacity: { remaining: 90 } };
   const view = (context = facts) => adaptiveView('coding', context);
   const act = async (action, context = facts) => {
@@ -187,6 +197,7 @@ for (const major of [1, 2]) {
       [{ stream: [{ variant: null }], export: { variant: null } }, 'level'],
       [{ stream: [], export: { variant: null } }, 'model and level'],
       [{ export: { variant: null } }, 'level'],
+      [{ stream: [{ variant: 'low' }], export: { variant: 'max' } }, 'level'],
       [{ stream: [{ [id]: null }] }, 'model'],
       [{ stale: true }, 'model and level'],
       [{ stream: [{ variant: 'low' }, {}] }, 'level'],
@@ -218,6 +229,17 @@ for (const major of [1, 2]) {
     assert.match(log.attempts[0].reason, /non-Go provider/);
   });
 }
+
+test('Go v2 pauses before assignment when the verified CLI changes', async t => {
+  const f = await trial(t, 2);
+  await f.start();
+  writeFileSync(join(f.account.home, 'cli-version'), 'opencode v2.5.2');
+  const [attempt] = (await f.job()).attempts;
+  assert.equal(attempt.adaptive, undefined);
+  assert.equal(f.view().paused.code, 'unsupported');
+  assert.equal(f.view().trial.pairs.jobs, 0);
+  assert.deepEqual(f.sent().map(r => r.variant), ['max']);
+});
 
 test('Go rechecks the version, pair and Extra Usage guard before assignment and edits retire the trial', async t => {
   const f = await trial(t);
@@ -350,8 +372,12 @@ test('a Go correction withdraws the winner, rolls back Automatic and warns until
   assert.deepEqual(readFileSync(configPath()), before);
 });
 
-test('Go workspace Automatic requires fresh, complete usage before Resume', async t => {
-  const f = await trial(t);
+for (const major of [1, 2]) {
+  test('Go v' + major + ' workspace Automatic requires fresh, complete usage before Resume', t => checkAutomatic(t, major));
+}
+
+async function checkAutomatic(t, major) {
+  const f = await trial(t, major);
   const secret = 'a'.repeat(64);
   const { server } = createUiServer({ secret, latest: async () => undefined });
   server.listen(0, '127.0.0.1');
@@ -388,4 +414,4 @@ test('Go workspace Automatic requires fresh, complete usage before Resume', asyn
   await get('doctor');
   assert.equal(await resume(), 200);
   assert.equal((await f.job()).attempts[0].adaptive.kind, 'trial');
-});
+}
