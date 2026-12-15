@@ -58,7 +58,7 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
     assert.equal(await rows.getByText('Experiment available').count(), 7);
     assert.equal(await rows.getByText('Levels not checked').count(), 4);
     assert.equal(await rows.getByText('No experiments on OpenCode Go yet').count(), 2);
-    assert.equal(await rows.getByText('No experiments on Antigravity yet').count(), 1);
+    assert.equal(await rows.getByText('Review Antigravity settings').count(), 1);
     assert.equal(await rows.getByText('Persistent can’t be compared').count(), 1);
     const shot = async (key, target = page) => {
       const dir = process.env.SWITCHBOARD_BROWSER_SCREENSHOTS;
@@ -163,6 +163,38 @@ test('healthy 15-class profile exposes five requested comparisons and keeps Pers
       assert.equal(classes[index].basis, 'requested');
       assert.equal(classes[index].modes.experiment, true);
       assert.equal(await rows.nth(index).getByText('Experiment available').count(), 1);
+    }
+    assert.equal(await rows.locator('.adp-requested').count(), 5);
+    for (const index of [8, 9, 10, 11, 14]) {
+      const row = rows.nth(index);
+      assert.match(await row.innerText(), /Experiment available\s*Unconfirmed/);
+      assert.match(await row.evaluate(node => document.getElementById(node.getAttribute('aria-describedby')).textContent),
+        /doesn’t report the level it ran/);
+    }
+    for (const id of ['allExperiment', 'allAutomatic']) {
+      await page.locator('#' + id).press('Enter');
+      const sheet = page.locator('dialog[open]');
+      const summaries = sheet.locator('.adp-key summary');
+      assert.equal(await summaries.count(), 2);
+      const pair = sheet.getByRole('radiogroup', { name: /^sample-8,/ });
+      assert.match(await pair.evaluate(node => document.getElementById(node.getAttribute('aria-describedby')).textContent),
+        /Claude Code doesn’t report/);
+      assert.equal(await sheet.getByRole('radiogroup', { name: /^sample-0,/ }).getAttribute('aria-describedby'), null);
+      const session = await page.context().newCDPSession(page);
+      const { nodes } = await session.send('Accessibility.getFullAXTree');
+      const description = label => nodes.find(n => n.role.value === 'radiogroup' && n.name?.value.startsWith(label + ','))?.description?.value;
+      assert.match(description('sample-8'), /Claude Code doesn’t report/);
+      assert.equal(description('sample-0'), undefined);
+      await session.detach();
+      await summaries.first().press('Enter');
+      await summaries.last().press('Space');
+      assert.equal(await sheet.locator('.adp-key details[open]').count(), 1);
+      assert.ok(await sheet.locator('#commitAll').isEnabled());
+      assert.ok(await sheet.evaluate(node => node.scrollWidth <= node.clientWidth));
+      if (process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) await page.screenshot({
+        path: join(process.env.SWITCHBOARD_BROWSER_SCREENSHOTS, id + '-requested-' + width + '.png') });
+      await page.keyboard.press('Escape');
+      assert.equal(await page.evaluate(() => document.activeElement.id), id);
     }
     assert.equal(classes[7].eligibility.reason, 'persistent');
     assert.equal(classes[7].modes.experiment, false);

@@ -2334,6 +2334,24 @@ dialog.sheet::backdrop{background:rgb(0 0 0 / 45%)}
  dialog.sheet[open]{display:block;overflow:auto}
  .sheetBody{overflow:visible}
 }
+.adp-help-level summary,.adp-key summary{cursor:pointer;min-height:40px;align-content:center;color:var(--accent);font-size:var(--fs-2)}
+.adp-help-level,.adp-key{min-width:0;overflow-wrap:anywhere}
+.adp-help-level[open]{flex-basis:100%}
+.adp-key details{border-top:1px solid var(--line)}
+.adp-key summary small{float:right;color:var(--muted)}
+.adp-key p{padding:0 0 var(--s3) var(--s4);max-width:72ch}
+.adp-levels{display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--s1) var(--s3)}
+.adp-levels>span+span::before{content:"·";margin-right:var(--s2);color:var(--muted)}
+.adp-requested{font-family:var(--font-sans);vertical-align:middle}
+.trialPair .adp-requested{grid-column:2}
+@media(min-width:641px){
+ .ar2:has(.adp-requested){grid-template-columns:22px 1fr 1.2fr 106px 96px 1.2fr 90px}
+}
+@media(max-width:700px){
+ .adp-help-level summary,.adp-key summary{min-height:44px}
+ .adp-levels{display:grid;gap:var(--s1)}
+ .adp-levels>span+span::before{content:none}
+}
 </style>
 </head>
 <body>
@@ -3451,6 +3469,7 @@ function classButtons() {
     const primary = cls.routes[0];
     const group = groupByName(primary?.group);
     const provider = primary && providers[routeAccount(primary)?.provider];
+    const availability = adaptive.row(cls, index);
     return button([el('span', { class: 'n' }, trunc(cls.name || 'Untitled'), adaptive.sourceBadge(cls, index),
       (changed || toolsChange) && el('span', { class: 'dirty', title: toolsChange ? 'Tools change when you save' : 'Not saved yet',
         'aria-label': toolsChange ? 'Tools change when you save' : 'Unsaved changes' }),
@@ -3460,7 +3479,8 @@ function classButtons() {
         group && ` · Group · ${group.mode === 'auto' ? 'Auto' : 'Manual'} · ${group.accounts.length} accounts`),
       primary?.model && trunc(`${modelLabel(primary)} · ${adaptive.name(primary.effort ?? 'default')}`),
       primary?.model && !changed && el('span', { class: 'sr-only' }, ' saved')),
-    adaptive.row(cls, index)], () => selectClass(cls), {
+    availability], () => selectClass(cls), {
+      'aria-describedby': availability.querySelector('[hidden]')?.id,
       id: `class-select-${index}`, class: 'cl', 'aria-current': String(cls === selected && !selectedGroup && !selectedSet),
     });
   });
@@ -5752,6 +5772,46 @@ function runsPage() {
   }
 }
 
+function requested(record) {
+  return (record?.adaptive?.basis ?? record?.basis) === 'requested';
+}
+
+function levelProvider(record) {
+  return providers[record.provider === 'group' ? 'claude' : record.provider];
+}
+
+function tokenLabel(record) {
+  return record.provider === 'agy' ? 'thinking tokens' : record.signalKind ? record.signalKind + ' tokens' : 'tokens';
+}
+
+function levelNote(record) {
+  return levelProvider(record) + ' doesn’t report the level it ran, so Switchboard goes by the level it requested. ' +
+    'A trial picks a winner only after the higher level consistently uses at least 10% more ' + tokenLabel(record) + '.';
+}
+
+function levelTag(record, note) {
+  if (!requested(record)) return null;
+  return chip(['Unconfirmed', el('span', { class: 'sr-only' }, ', ' + levelProvider(record) + ' doesn’t report the level')],
+    'tag adp-requested', note ?? levelNote(record));
+}
+
+function attemptNote(attempt) {
+  return 'Switchboard requested ' + adaptive.name(attempt.effortRequested) + '. ' + levelProvider(attempt) + ' doesn’t report the level it ran.';
+}
+
+function attemptLevel(attempt, fallback) {
+  return requested(attempt) ? [adaptive.name(attempt.effortRequested), ' ', levelTag(attempt, attemptNote(attempt))] : fallback;
+}
+
+function attemptExplanation(attempt) {
+  if (!requested(attempt)) return null;
+  const issue = attempt.trialIssue;
+  const reason = { signal: 'No token count reported', signal_changed: 'Token count changed', model: 'Ran a different model',
+    version_unknown: 'Version unknown', version_changed: 'Version changed', override: 'Local setting can change level',
+    rejected: 'Level rejected', contradiction: 'Conflicting run report' }[issue];
+  return el('p', { class: 'adp-minor' }, attemptNote(attempt), reason && ' ' + reason + '. That job doesn’t count.');
+}
+
 function runRow(run) {
   const success = run.outcome === 'ok' && run.attempts.find(attempt => attempt.outcome === 'ok');
   const name = run.origin?.agentName;
@@ -5765,6 +5825,11 @@ function runRow(run) {
   let loaded = false;
   let loadingDetail = false;
   let feedback;
+  const notes = run.attempts.filter(requested).map(attemptNote);
+  if (notes.length) {
+    toggle.setAttribute('aria-describedby', toggle.id + '-levels');
+    toggle.append(el('span', { hidden: true, id: toggle.id + '-levels' }, notes.join(' ')));
+  }
   setOpen(expandedRuns.has(run.run));
   return el('article', { class: 'rr', role: 'listitem' }, toggle,
     el('span', { class: 'num', title: nowLabel(run.started, true) }, nowLabel(run.started)),
@@ -5773,7 +5838,7 @@ function runRow(run) {
         run.platform === 'cli' ? 'CLI' : '—'), openInMultica(run, true)),
     trunc(run.class, 'mono'), runOutcomeChip(run, success),
     success ? el('span', { class: 'row' }, tile(success.provider, true),
-      el('span', { class: 'mono break' }, `${success.account} · ${success.modelRan ?? success.model} · ${success.effortRan ?? success.effort ?? 'Default'}`)) :
+      el('span', { class: 'mono break' }, `${success.account} · ${success.modelRan ?? success.model} · `, attemptLevel(success, success.effortRan ?? success.effort ?? 'Default'))) :
       el('span', { class: 'muted' }, run.outcome === 'review' ? 'Stopped for review' : 'No route completed'),
     el('span', { class: 'path', 'aria-label': run.attempts.map(attempt => `${attempt.account} ${attempt.outcome}`).join(', ') }, path),
     el('span', { class: 'num muted' }, duration(run)), detail);
@@ -5858,11 +5923,11 @@ function missingTimeline(run) {
           el('span', { role: 'cell', class: 'num' }, index + 1),
           el('span', { role: 'cell', class: 'row wrap' }, tile(attempt.provider, true), trunc(attempt.account)),
           el('span', { role: 'cell' }, trunc(attempt.modelRan ?? attempt.model, 'mono')),
-          el('span', { role: 'cell' }, trunc(attempt.effortRan ?? attempt.effort ?? 'Default')),
+          el('span', { role: 'cell' }, attemptLevel(attempt, trunc(attempt.effortRan ?? attempt.effort ?? 'Default'))),
           el('span', { role: 'cell' }, outcomeChip(attempt.outcome)),
           el('span', { role: 'cell', class: 'stack' }, reason ?? (attempt.claudeRefusalKind
             ? el('span', { class: 'break' }, attemptReason(attempt, true)) : trunc(attemptReason(attempt))),
-            runRefusalAction(attempt, 'run-' + run.run + '-attempt-' + index), attempt.handoff && chip('Hand-off', 'acc nodot')),
+            attemptExplanation(attempt), runRefusalAction(attempt, 'run-' + run.run + '-attempt-' + index), attempt.handoff && chip('Hand-off', 'acc nodot')),
           el('span', { role: 'cell', title: nowLabel(attempt.resetAt, true) }, attempt.resetAt ? nowLabel(attempt.resetAt) : '—'));
       }) :
         el('div', { class: 'rv muted' }, 'No attempts recorded.')),
@@ -6006,14 +6071,14 @@ function attemptGroup(start, end, attempt) {
   const outcome = end?.outcome;
   const policyReason = attemptPolicyReason(attempt);
   const reason = policyReason ?? attemptReason(attempt, false, end?.reason);
-  const heading = [start.account, model, level, routeWording[outcome]].filter(Boolean).join(', ');
+  const heading = [start.account, model, requested(attempt) ? adaptive.name(attempt.effortRequested) + ', Unconfirmed' : level, routeWording[outcome]].filter(Boolean).join(', ');
   const group = el('li', {},
     el('h3', { class: 'sr-only' }, `Attempt ${index}: ${heading}`),
     el('div', { class: attemptRowClass(outcome, policyReason) + ' ag-h' },
       el('span', { class: 'an', 'aria-hidden': 'true' }, index),
       el('span', { class: 'row', 'aria-hidden': 'true' }, tile(start.provider, true, true), trunc(start.account)),
       el('span', { 'aria-hidden': 'true' }, trunc(model, 'mono')),
-      el('span', { 'aria-hidden': 'true' }, trunc(level)),
+      el('span', { 'aria-hidden': 'true' }, attemptLevel(attempt, trunc(level))),
       el('span', { 'aria-hidden': 'true' }, outcome && outcomeChip(outcome)),
       el('span', { class: 'row wrap' },
         policyReason ?? (reason && trunc(reason)),
@@ -6022,7 +6087,7 @@ function attemptGroup(start, end, attempt) {
         end?.alarm && chip('Alarm', 'risk nodot'),
         end?.handoff && chip('Hand-off', 'acc nodot')),
       el('span', {}, resetTime(end?.resetAt))),
-    steps);
+    attemptExplanation(attempt), steps);
   return { group, steps, provider: start.provider, account: start.account };
 }
 
@@ -12887,12 +12952,31 @@ const adaptive = (() => {
     const mark = (r) => r.provider === 'group'
       ? el('span', { class: 'strip' }, tile('claude', true, true), tile('claude', true, true))
       : tile(r.provider, true, true);
+    const noteId = r => requested(r) && (isTrialMode(target) || r.candidate) ? 'sheet-level-' + rows.indexOf(r) : undefined;
+    function appendKey() {
+      const groups = new Map();
+      for (const row of rows.filter(requested)) {
+        if (!isTrialMode(target) && !row.candidate) continue;
+        const text = levelNote(row);
+        if (!groups.has(text)) groups.set(text, []);
+        groups.get(text).push(row);
+      }
+      if (!groups.size) return;
+      body.append(el('section', { class: 'adp-key' }, el('h3', {}, 'Unconfirmed'),
+        [...groups].map(([text, members]) => [
+          members.map(r => el('span', { hidden: true, id: noteId(r) }, text)),
+          el('details', { name: 'requested-levels' },
+            el('summary', { title: text }, el('small', {}, tokenLabel(members[0])), members.map(r => r.name).join(', ')),
+            paragraph(text)),
+        ])));
+    }
     const items = (arr, describe, label) =>
       el(
         'ul',
         { 'aria-label': label },
         arr.map((r) =>
-          el('li', {}, mark(r), el('span', { class: 'who' }, r.name), el('span', { class: 'cause' }, describe(r))),
+          el('li', { 'aria-describedby': noteId(r) }, mark(r), el('span', { class: 'who' }, r.name, ' ', levelTag(r)),
+            el('span', { class: 'cause' }, r.invalidReason ? ['Trial invalid · ', r.saved, ' runs'] : describe(r))),
         ),
       );
     const option = (group, value, label, checked, change, id) =>
@@ -12902,7 +12986,7 @@ const adaptive = (() => {
       return el(
         'li',
         { class: 'trialPair' },
-        el('span', { class: 'who' }, mark(r), r.name, el('small', {}, r.model)),
+        el('span', { class: 'who' }, mark(r), r.name, el('small', {}, r.model), levelTag(r)),
         el('span', { class: 'pin adp-pin' }, r.saved + ' · saved'),
         el('span', { class: 'muted vs' }, 'vs'),
         el(
@@ -12910,6 +12994,7 @@ const adaptive = (() => {
           {
             class: 'opts',
             role: 'radiogroup',
+            'aria-describedby': noteId(r),
             'aria-label': r.name + ', ' + r.model + ', ' + r.saved + ' saved. Compare with',
           },
           r.neighbours.map((level) =>
@@ -12980,7 +13065,7 @@ const adaptive = (() => {
             el(
               'div',
               { class: 'overrideList' },
-              p.custom.map((r) => el('span', {}, el('b', {}, r.name), ' · ' + mode(r))),
+              p.custom.map((r) => el('span', {}, el('b', {}, r.name), ' · ' + (r.invalidReason ? 'Trial invalid · ' + r.saved + ' runs' : mode(r)), ' ', noteId(r) && levelTag(r))),
             ),
             el(
               'div',
@@ -13041,7 +13126,7 @@ const adaptive = (() => {
             paragraph('Trial results and feedback stay in Analytics.', 'hint'),
           ),
         );
-      if (!p.trial || p.allKept) return;
+      if (!p.trial || p.allKept) return appendKey();
       const existing = p.carry.filter((r) => !p.changes.includes(r));
       if (existing.length)
         body.append(
@@ -13101,6 +13186,7 @@ const adaptive = (() => {
             paragraph('Only thinking changes. Models, route order and group accounts stay as saved.'),
           ),
         );
+      appendKey();
       body.append(rulesBlock('all-rules'));
     }
     async function submit() {
@@ -13236,11 +13322,18 @@ const adaptive = (() => {
 
   const providerName = view => providers[view.eligibility.provider ?? (view.provider === 'group' ? 'claude' : view.provider)];
 
+  function memberName(view, ordinal) {
+    if (!ordinal) return;
+    return primaryAccounts(view.class)[ordinal - 1];
+  }
+
   function explanation(view) {
     const { reason, modelOnly, remaining, resetAt } = view.eligibility;
     const model = view.model;
     const level = name(view.saved);
-    const meter = modelOnly ? model : providerName(view);
+    const member = memberName(view, view.eligibility.member);
+    const provider = providerName(view) + (member ? ' on ' + member : '');
+    const meter = member ?? (modelOnly ? model : providerName(view));
     const subject = meter + ' has ' + Math.round(remaining) + '% left';
     if (waiting(view)) {
       const starts = `Its trial starts once ${providerName(view)} reports more than 20%.`;
@@ -13252,9 +13345,12 @@ const adaptive = (() => {
     }
     return ({
       no_route: ['Save the route first', 'Save the route first.'],
-      claude: ['No experiments on Claude Code yet', 'Switchboard can’t yet confirm which level Claude Code ran, so a trial can’t count its jobs.'],
-      group: ['No experiments on groups yet', 'A group can run each job on a different account. Trials can’t yet tell an account difference from a level difference.'],
-      agy: ['No experiments on Antigravity yet', 'Switchboard can’t yet confirm which model and level Antigravity ran, so a trial can’t count its jobs.'],
+      version_unknown: [provider + ' version unknown', `Switchboard couldn’t read ${provider}’s version, so a trial can’t start. Check models to try again.`],
+      override: ['Local setting can change level', `A local setting can change ${provider}’s level: ${view.eligibility.setting}. Remove it to run a trial.`],
+      group_models: ['Group models don’t match', `This group’s accounts don’t all run ${model}, so a trial can’t compare them.`],
+      group_levels: ['Group levels don’t match', `This group’s accounts don’t share a level next to ${level}, so there’s nothing to compare.`],
+      group: ['Group unavailable', 'This group can’t run a trial.'],
+      agy: ['Review Antigravity settings', 'Review Antigravity settings before starting a trial.'],
       'opencode-go': ['No experiments on OpenCode Go yet', 'Switchboard can’t yet confirm which level OpenCode Go ran, so a trial can’t count its jobs.'],
       unchecked: ['Levels not checked', `Switchboard hasn’t read ${model}’s levels yet.`],
       failed: ['Couldn’t check models', 'Couldn’t check models. Try again.'],
@@ -13285,12 +13381,56 @@ const adaptive = (() => {
     const label = el('span', { id: 'availability-' + index, class: 'adp-availability' });
     if (!original) { label.textContent = 'Save the route first'; return label; }
     if (!item) return label;
-    label.append(chip(mode(item), item.paused ? 'warn' : item.mode === 'off' ? '' : 'acc'));
-    label.append(el('span', { class: item.modes.experiment ? 'positive' : '' }, rowReason(item)));
+    const invalid = item.invalidReason;
+    const checking = stateFor(item.class).checking;
+    label.append(chip(invalid ? 'Trial invalid' : mode(item), invalid || item.paused ? 'warn' : item.mode === 'off' ? '' : 'acc'));
+    const reason = el('span', { class: item.modes.experiment ? 'positive' : '' }, rowReason(item));
+    if (!item.candidate) label.append(reason);
+    if (requested(item) && (!checking || item.candidate)) label.append(levelTag(item),
+      el('span', { hidden: true, id: 'level-note-' + index }, levelNote(item)));
+    if (item.candidate) label.append(reason);
     return label;
   }
 
+  function requestedPause(view) {
+    const pause = view.paused;
+    const trial = view.trial ?? view;
+    if (!pause || !requested(trial)) return;
+    const account = memberName(view, pause.member);
+    const provider = levelProvider(trial) + (account ? ' on ' + account : '');
+    const rejected = provider + ' rejected ' + name(pause.level);
+    const previous = pause.previousVersion ?? trial.versions?.[(pause.member ?? 1) - 1];
+    const detail = {
+      version_changed: [provider + ' updated to ' + pause.reportedVersion,
+        `${provider} changed from ${previous} to ${pause.reportedVersion} during the trial`,
+        `Go back to ${previous} to resume, or start a new trial.`],
+      version_unknown: [provider + ' version unknown', `Switchboard couldn’t read ${provider}’s version`, 'Resume once Switchboard can read it.'],
+      model: ['Ran a different model', `${provider} ran ${pause.reportedModel ?? 'a different model'} instead of ${trial.model}`],
+      signal: ['No token count reported', `${provider} didn’t report ${tokenLabel(trial)} for a job`],
+      signal_changed: ['Token count changed', provider + ' changed which token count it reports', 'Start a new trial to compare again.'],
+      override: ['Local setting can change level', `a local setting can change ${provider}’s level` + (pause.setting ? ': ' + pause.setting : ''), 'Remove it, then Resume.'],
+      rejected: [rejected, rejected],
+      contradiction: ['Conflicting run report', provider + ' reported conflicting ' +
+        ({ models: 'models', levels: 'levels' }[pause.conflict] ?? 'token counts') + ' for a job'],
+    }[pause.code];
+    if (!detail) return;
+    const [short, reason, recovery] = detail;
+    const prefix = view.mode === 'automatic' || automaticTrial(view) ? 'Automatic paused' : 'Paused';
+    const next = name(view.saved) + ' runs next';
+    return [short + (account && !short.startsWith(provider) ? ' · ' + account : '') + ' · ' + next,
+      `${prefix} because ${reason}. That job doesn’t count. ${next}.` + (recovery ? ' ' + recovery : '')];
+  }
+
   function rowReason(item) {
+    if (item.invalidReason) return 'Levels didn’t differ · ' + name(item.saved) + ' runs';
+    const detail = requestedPause(item);
+    if (detail) return detail[0];
+    if (item.paused && requested(item) && capacityPause(item)) {
+      const meter = memberName(item, item.paused.member) ?? providerName(item);
+      const reason = item.paused.code === 'cap' ? ' at its limit' : item.paused.code === 'unknown_capacity'
+        ? ' usage unknown' : ' has ' + Math.round(item.paused.remaining ?? item.eligibility.remaining) + '% left';
+      return meter + reason + ' · ' + name(item.saved) + ' runs next';
+    }
     if (item.paused) return ['low_capacity', 'unknown_capacity', 'cap'].includes(item.paused.code)
       ? item.eligibility.reason ? explanation(item)[0] : providerName(item) + ' has ' + Math.round(item.eligibility.remaining) + '% left'
       : pauseReason(item, item.paused.code);
@@ -13341,7 +13481,12 @@ const adaptive = (() => {
     byId('availability')?.replaceWith(tally());
     if (focus) byId(focus)?.focus({ preventScroll: true });
     draft?.classes.forEach((cls, index) => {
-      byId('availability-' + index)?.replaceWith(row(cls, index));
+      const label = row(cls, index);
+      byId('availability-' + index)?.replaceWith(label);
+      const control = byId('class-select-' + index);
+      const note = label.querySelector('[hidden]');
+      if (note) control?.setAttribute('aria-describedby', note.id);
+      else control?.removeAttribute('aria-describedby');
       byId('source-' + index)?.replaceWith(sourceBadge(cls, index));
     });
   }
@@ -13528,6 +13673,7 @@ const adaptive = (() => {
 
   // Where a summary reads from: 'classes' (the class summary), or the 'history' or 'trial' view in Analytics.
   function suggestedText(view, source) {
+    if (invalidTrial(view) && source !== 'history') return 'None';
     if (view.mode === 'off') return 'None';
     if (source === 'history') return view.history.suggested ? name(view.history.suggested) : 'Insufficient evidence';
     if (view.dismissed) return 'Dismissed';
@@ -13559,7 +13705,12 @@ const adaptive = (() => {
       el('div', {}, el('dt', {}, 'Suggested'), el('dd', { class: suggested.length > 6 ? 'adp-long' : '' }, suggested)));
   }
 
+  function invalidTrial(view) {
+    return view.mode === 'experiment' && !!view.trial?.invalidReason;
+  }
+
   function badge(view, history = false) {
+    if (invalidTrial(view)) return chip('Trial invalid', 'warn');
     if (view.mode === 'off') return chip('Off');
     if (view.paused) return chip(`${modeName(view.mode)} · Paused`, 'warn');
     if (view.applied) {
@@ -13595,6 +13746,7 @@ const adaptive = (() => {
     const result = view.result;
     const candidate = name(result.candidate.level);
     const failure = result.gates.failure;
+    if (view.trial.invalidReason) return 'Levels didn’t differ. No winner.';
     if (!failure) return `${candidate} matched first-pass quality and used ${Math.round(result.gates.timing.saving * 100)}% less time.`;
     if (failure === 'conflict') return 'Two checks disagree. The first pass is unknown.';
     if (failure === 'worst_case' && result.candidate.unknown + result.saved.unknown > 0) {
@@ -13633,12 +13785,24 @@ const adaptive = (() => {
 
   // [text, warning]. Source as in suggestedText.
   function decision(view, source = 'classes') {
+    if (invalidTrial(view)) {
+      const trial = view.trial;
+      const [high, low] = rankedLevels(trial);
+      const reason = trial.invalidReason === 'lost_separation'
+        ? `${high} stopped using consistently more ${tokenLabel(trial)} than ${low}`
+        : `${high} didn’t consistently use at least 10% more ${tokenLabel(trial)} than ${low} in 20 pairs`;
+      const reversal = trial.reversed ? name(trial.candidate) + ' is no longer applied. ' : '';
+      return [`Invalid because ${reason}. No winner. ${reversal}${name(view.saved)} runs next. Start a new trial to try again.`, true];
+    }
+    const detail = requestedPause(view);
+    if (detail) return [detail[1], true];
     if (view.mode === 'off') return ['No trial is running. Your saved level applies.', false];
     if (view.paused) {
       if (view.paused.code === 'mismatch') {
         return [`Paused because ${pauseReason(view, 'mismatch')}. That job doesn’t count. ${name(view.saved)} runs next.`, true];
       }
-      if (view.resume && capacityPause(view)) return ['Paused · ' + resumeReason(view), true];
+      if (view.resume && capacityPause(view)) return ['Paused · ' + resumeReason(view) +
+        (requested(view.trial) ? ' ' + name(view.saved) + ' runs next.' : ''), true];
       if (view.mode === 'automatic') {
         return [`Automatic paused because ${pauseReason(view, view.paused.code)}. ${name(view.saved)} runs next.`, true];
       }
@@ -13709,7 +13873,7 @@ const adaptive = (() => {
     if (analyticsView && !historyOnly && view.suggested && view.suggestedSource === 'trial' && !view.applied && !view.dismissed &&
         view.mode === 'experiment') {
       buttons.push(button(`Apply ${name(view.suggested)}`, () => act(cls, { action: 'apply', evidence: result.evidence },
-        `${name(view.suggested)} runs next.`, prefix + '-heading', true), { class: 'btn pri', id: prefix + '-apply', disabled: busy }),
+        `${name(view.suggested)} runs next.`, prefix + '-heading', true), { class: 'btn pri', id: prefix + '-apply', 'aria-describedby': requested(view.trial) ? prefix + '-level' : undefined, disabled: busy }),
       button('Dismiss', () => act(cls, { action: 'dismiss', evidence: result.evidence },
         'Suggestion dismissed for these results.', prefix + '-heading'), { id: prefix + '-dismiss', disabled: busy }));
     }
@@ -13726,11 +13890,11 @@ const adaptive = (() => {
         id: prefix + '-stop', disabled: busy, 'aria-label': `Stop & revert to ${saved} and turn Adaptive Thinking off`,
         'aria-describedby': `${prefix}-stop-help ${prefix}-jobs-help` }));
     }
-    if (trialOpen(view) && view.paused) {
+    if ((trialOpen(view) || view.resume) && view.paused) {
       const blocked = !view.resume?.allowed;
       buttons.unshift(button('Resume', () => act(cls, { action: 'resume' }, 'Each eligible job runs once. Only thinking changes.', prefix + '-heading'), {
         id: prefix + '-resume', disabled: busy || blocked,
-        'aria-describedby': prefix + '-reason' + (blocked && !capacityPause(view) ? ` ${prefix}-resume-help` : '') }));
+        'aria-describedby': prefix + '-reason' + (blocked && view.resume && !capacityPause(view) && (!requestedPause(view) || view.eligibility.reason || view.result?.decline) ? ` ${prefix}-resume-help` : '') }));
     }
     return el('div', { class: 'adp-actions' },
       analyticsView ? link('Class settings →', () => openClass(cls), { id: prefix + '-settings' })
@@ -13742,7 +13906,7 @@ const adaptive = (() => {
 
   function resumeReason(view) {
     const { reason, modelOnly, remaining, resetAt } = view.eligibility;
-    const meter = modelOnly ? view.model : providerName(view);
+    const meter = memberName(view, view.paused.member) ?? (modelOnly ? view.model : providerName(view));
     if (view.resume?.allowed) return `${meter} now has ${Math.round(remaining)}% left. You can resume.`;
     if (reason === 'cap') return meter + ' hit its usage limit. You can resume ' +
       (resetAt ? 'after it resets ' + nowLabel(resetAt, true) + '.' : 'once it reports more than 20%.');
@@ -13754,6 +13918,7 @@ const adaptive = (() => {
   // Why Resume is unavailable, unless the pause reason already says so.
   function resumeHelp(view, prefix) {
     if (!view.resume || view.resume.allowed || capacityPause(view)) return null;
+    if (requestedPause(view) && !view.eligibility.reason && !view.result?.decline) return null;
     return el('p', { class: 'adp-fine', id: prefix + '-resume-help' }, resumeReason(view));
   }
 
@@ -13781,6 +13946,14 @@ const adaptive = (() => {
         `${pairs.jobs} ${pairs.jobs === 1 ? 'job' : 'jobs'}`));
   }
 
+  function levelDisclosure(record, id) {
+    if (!requested(record)) return null;
+    const text = levelNote(record);
+    return [el('span', { hidden: true, id }, text),
+      kept(id + '-details', { class: 'adp-help-level' }, el('summary', { title: text }, levelTag(record)),
+        el('p', { class: 'adp-minor' }, text))];
+  }
+
   function report(cls, view, prefix, analyticsView = false) {
     const history = analyticsView && historyOnly;
     const source = !analyticsView ? 'classes' : history ? 'history' : 'trial';
@@ -13790,11 +13963,14 @@ const adaptive = (() => {
       el('div', { class: 'between' },
         el('div', { class: 'row' }, el('h2', { id: prefix + '-heading', tabindex: -1 }, 'Adaptive Thinking'), beta()),
         el('div', { class: 'row wrap' }, badge(view, history),
+          (source === 'trial' || !['off', 'recommend'].includes(view.mode)) && levelDisclosure(view.trial, prefix + '-level'),
           !analyticsView && link('History →', () => openResults(cls, true), { id: prefix + '-history' }))),
       !analyticsView && closedTrial(view) && el('p', { class: 'adp-fine' }, `Randomized trial · ${trialDates}`),
       trio(view, source),
-      view.prior && el('p', { class: 'adp-minor' }, `Earlier trial · ${providers[view.prior.provider]} · ${view.prior.model} · ` +
-        `${name(view.prior.saved)} vs ${name(view.prior.candidate)} · ${range(view.prior.started, view.prior.closed.at)}`),
+      source === 'trial' && requested(view.trial) && [!view.trial.closed && progress(view), levelsCheck(view)],
+      view.prior && el('div', { class: 'row wrap adp-minor' }, `Earlier trial · ${providers[view.prior.provider]} · ${view.prior.model} · ` +
+        `${name(view.prior.saved)} vs ${name(view.prior.candidate)} · ${range(view.prior.started, view.prior.closed.at)}`,
+        levelDisclosure(view.prior, prefix + '-prior')),
       view.source?.kind === 'pending' && el('p', { class: 'adp-warn' }, 'Stop & revert all didn’t finish here. Use Try again or Stop & revert.'),
       view.source?.kind === 'custom' && el('p', { class: 'adp-minor' }, el('strong', {}, 'Custom'), ' · ' + customText),
       follows(view) && running(view) && !view.trial.pairs.jobs &&
@@ -13896,7 +14072,7 @@ const adaptive = (() => {
         'Adaptive Thinking couldn’t read its saved state. Your saved level applies.'));
     }
     const state = stateFor(original);
-    const canCheck = ['unchecked', 'failed', 'unsupported'].includes(view.eligibility.reason);
+    const canCheck = ['unchecked', 'failed', 'unsupported', 'version_unknown', 'override', 'group_models', 'group_levels'].includes(view.eligibility.reason);
     return el('section', attrs, notice(original), report(original, view, prefix),
       !readOnly() && (canCheck || state.checking) && el('div', { class: 'row wrap' },
         button(state.checking ? 'Checking models…' : 'Check models', () => checkModels(original),
@@ -13917,7 +14093,8 @@ const adaptive = (() => {
     const result = view.result;
     const qualifies = Boolean(view.suggested && view.suggestedSource === 'trial' && view.trial?.closed && result?.gates.qualifies);
     const busy = views.get(cls)?.busy;
-    if (view.mode === 'experiment' && view.trial?.closed) {
+    const restart = invalidTrial(view);
+    if (view.mode === 'experiment' && view.trial?.closed && !restart) {
       if (!qualifies) return null;
       return el('div', { class: 'adp-setup' }, el('details', { id: prefix + '-auto', open: local.autoOpen,
         ontoggle: event => { local.autoOpen = event.target.open; } },
@@ -13928,17 +14105,20 @@ const adaptive = (() => {
         rulesBlock(prefix + '-auto-rules'),
         el('div', { class: 'row wrap' },
           button('Enable Automatic', () => act(cls, { action: 'mode', mode: 'automatic', evidence: result.evidence, confirm: true },
-            `Automatic is on. ${candidate} runs next.`, prefix + '-heading', true), { class: 'btn pri', id: prefix + '-enable', disabled: busy }),
+            `Automatic is on. ${candidate} runs next.`, prefix + '-heading', true), { class: 'btn pri', id: prefix + '-enable', 'aria-describedby': requested(view.trial) ? prefix + '-level' : undefined, disabled: busy }),
           button('Cancel', () => { local.autoOpen = false; refresh(prefix + '-auto-summary'); }, { id: prefix + '-auto-cancel' })))));
     }
     const locked = trialOpen(view);
     const eligible = view.eligibility.ok;
     const unavailable = !eligible && !locked;
-    const index = modeList.findIndex(([key]) => key === view.mode);
+    const index = restart ? -1 : modeList.findIndex(([key]) => key === view.mode);
     const chosen = local.draft === 2 && !eligible ? index : local.draft ?? index;
-    const disabled = position => position !== index && (locked || (!eligible && position > 1) || position === 3 ||
+    const disabled = position => restart ? position !== 2 : position !== index && (locked || (!eligible && position > 1) || position === 3 ||
       (position === 0 && index !== 0));
-    const line = locked ? 'Use Stop & revert before switching modes.' : explanation(view)[1];
+    const line = locked ? 'Use Stop & revert before switching modes.' : explanation(view)[1] +
+      (eligible && requested(view.eligibility) && view.provider === 'group'
+        ? ' Each account’s jobs are paired only with its own, so the account can’t decide the winner.' : '');
+    const note = !locked && !local.checking && eligible && requested(view.eligibility) ? prefix + '-setup-level' : undefined;
     let extra = null;
     if (chosen === 2 && index !== 2 && !locked) {
       const choices = view.eligibility.neighbours;
@@ -13947,9 +14127,9 @@ const adaptive = (() => {
       const start = button('Start experiment', () => act(cls, { action: 'mode', mode: 'experiment',
         levels: [view.saved, picked], catalogRevision: view.eligibility.catalogRevision, confirm: true },
         `Experiment started. ${saved} and ${name(picked)} run in random order. Each eligible job runs once.`, prefix + '-heading'), {
-        class: 'btn pri', id: prefix + '-start', disabled: busy || !picked, 'aria-describedby': prefix + '-bounds' });
+        class: 'btn pri', id: prefix + '-start', disabled: busy || !picked, 'aria-describedby': prefix + '-bounds' + (note ? ' ' + note : '') });
       extra = el('div', { class: 'adp-stack' },
-        el('fieldset', { class: 'adp-pair' }, el('legend', {}, el('b', {}, 'Compare with')),
+        el('fieldset', { class: 'adp-pair', 'aria-describedby': note }, el('legend', {}, el('b', {}, 'Compare with')),
           el('p', { class: 'adp-minor' }, choices.length === 1
             ? `${name(choices[0])} is the only level next to ${saved}.` : `Pick one level next to ${saved}.`),
           el('div', { class: 'row wrap' }, el('span', { class: 'adp-pin' }, `${saved} · saved`),
@@ -13975,7 +14155,7 @@ const adaptive = (() => {
         modeList.map(([key, label, explanation], position) => unavailable && key === 'experiment'
           ? el('p', { class: 'adp-minor', id: prefix + '-eligibility' }, el('strong', {}, label), ' · ', line)
           : el('label', {},
-            el('input', { type: 'radio', name: prefix + '-mode', value: key, id: `${prefix}-mode-${key}`, checked: chosen === position,
+            el('input', { type: 'radio', name: prefix + '-mode', value: key, id: `${prefix}-mode-${key}`, checked: chosen === position, 'aria-describedby': key === 'experiment' ? note : undefined,
               disabled: busy || disabled(position), onchange: () => {
                 local.draft = position;
                 local.levels = undefined;
@@ -13983,6 +14163,7 @@ const adaptive = (() => {
               } }),
             el('span', {}, position !== 3 && el('b', {}, label), el('small', {}, position === 3 ? 'Automatic needs a finished trial with a winner.' :
               position === 1 && waiting(view) ? 'Suggests a level from past runs until this class can run a trial.' : explanation))))),
+      note && levelDisclosure(view.eligibility, note),
       !unavailable && el('p', { class: 'adp-minor', id: prefix + '-eligibility' }, line), extra);
   }
 
@@ -14056,6 +14237,36 @@ const adaptive = (() => {
 
   function runLink(id, section = 'evidence') {
     return link(`Run ${id}`, () => void openRun(id), { id: `adaptive-${section}-run-${id}`, class: 'adp-link mono' });
+  }
+
+  function rankedLevels(trial) {
+    return [name(trial.higher), name(trial.saved === trial.higher ? trial.candidate : trial.saved)];
+  }
+
+  function levelsCheck(view) {
+    const { trial } = view;
+    const check = view.result?.separation;
+    if (!requested(trial) || !check) return null;
+    const { complete, wins, nonTies, medianLift, p, status } = check;
+    const [high, low] = rankedLevels(trial);
+    const early = complete < 10 && status === 'pending';
+    const verdict = early ? 'Checked from 10 pairs' : { passed: 'Yes', pending: 'Not yet', invalid: 'No' }[status];
+    // Round conservatively so a failed threshold never looks like a pass.
+    const median = medianLift == null ? '—' : (medianLift > 0 ? '+' : '') + Math.floor(medianLift * 100) + '%';
+    const probability = p == null ? '—' : p < 0.001 ? '< 0.001' : (Math.ceil(p * 1000) / 1000).toFixed(3);
+    const ties = complete - nonTies;
+    const helper = early ? `No winner until ${high} consistently uses more ${tokenLabel(trial)} than ${low}.`
+      : status === 'passed' ? 'The quality and time checks decide the winner from here. This check reruns with every pair.'
+      : 'Needs p ≤ 0.05 and a median of at least +10% by pair 20. No winner until then.';
+    return el('div', { class: 'adp-stack' },
+      el('div', { class: 'adp-strip adp-mini num adp-levels' },
+        el('span', {}, el('b', {}, 'Levels differ'), ' · ', el('strong', {}, verdict)),
+        el('span', {}, early ? complete + ' so far' : `${high} higher in ${wins} of ${complete} pairs` + (ties ? ' · ' + ties + ' tied' : '')),
+        !early && el('span', {}, `Median ${median} · p ${probability}`)),
+      running(view) && status !== 'invalid' && el('p', { class: 'adp-mini' }, helper),
+      trial.signalKind === 'output' && kept('adaptive-proxy', { class: 'adp-help-level' },
+        el('summary', {}, 'Output tokens as a proxy'),
+        el('p', { class: 'adp-minor' }, 'Output tokens stand in for thinking here, because Claude Code doesn’t count thinking separately. Longer answers raise them too, so passing shows the levels behave differently, not which level ran.')));
   }
 
   function evidenceCards(view) {
@@ -14145,7 +14356,9 @@ const adaptive = (() => {
       const detail = mixed ? 'the model, the level or both for these runs' : `which ${field} these runs used`;
       return el('div', { class: 'adp-stack adp-mini' },
         el('b', {}, `Unconfirmed · ${total} ${total === 1 ? 'run' : 'runs'}`),
-        el('p', {}, `${providers[provider]} didn’t confirm ${detail}, so they aren’t counted.`),
+        el('p', {}, !mixed && level && ['claude', 'agy'].includes(provider)
+          ? `${providers[provider]} didn’t confirm which level these runs used, so History doesn’t count them. Trials go by the level Switchboard requested.`
+          : `${providers[provider]} didn’t confirm ${detail}, so they aren’t counted.`),
         mixed && el('div', { class: 'row wrap' }, counts.map(([label, count]) => chip(label + ' · ' + count))));
     });
     if (!history.rows.some(row => row.eligible)) {
@@ -14232,7 +14445,7 @@ const adaptive = (() => {
     if (historyOnly) body = historyCard(view);
     else if (view.trial?.closed && view.result) body = evidenceCards(view);
     else if (view.trial && !view.trial.closed) {
-      body = el('section', { class: 'card adp adp-card' }, el('h2', {}, 'Insufficient evidence'), progress(view),
+      body = el('section', { class: 'card adp adp-card' }, el('h2', {}, 'Insufficient evidence'), !requested(view.trial) && progress(view),
         el('p', { class: 'adp-minor' }, 'The trial is incomplete. No early winner.'), rulesBlock('adaptive-progress-rules'));
     } else {
       body = el('section', { class: 'card adp adp-card' }, el('h2', {}, 'No trial yet'),
@@ -14259,7 +14472,7 @@ const adaptive = (() => {
       view.changes?.map((event, index) => {
         const saved = name(event.saved);
         const level = name(event.level);
-        const why = { quality: level + ' fell below the quality limit', undo: 'You chose Undo · Now Custom',
+        const why = { invalid: 'Levels stopped differing', quality: level + ' fell below the quality limit', undo: 'You chose Undo · Now Custom',
           stop: 'Stopped on this class', stop_all: 'Stop & revert all', route_changed: 'Primary route changed' }[event.reason]
           ?? 'All classes set to ' + modeName(event.reason);
         const line = event.reason === 'winner' ? saved + ' → ' + level + ' · Trial winner' : 'back to ' + saved + ' · ' + why;
@@ -14267,6 +14480,7 @@ const adaptive = (() => {
         return el('div', { class: 'event' }, el('div', { class: 'row wrap' },
           el('span', { class: 'muted' }, day(event.at)), el('b', {}, event.class),
           el('span', { class: event.reason === 'quality' ? 'adp-warn' : '' }, line),
+          levelDisclosure(event, help + '-basis'),
           event.live && button('Undo', async () => {
             resultsClass = event.class;
             await load(event.class);
@@ -14274,7 +14488,7 @@ const adaptive = (() => {
             if (views.get(event.class)?.view?.revision !== event.revision) return;
             await act(event.class, { action: 'undo' }, undoText(event.class, saved, view.workspace), 'changesTitle');
           }, { id: `adaptive-change-undo-${event.class}-${event.revision}`,
-            'aria-label': 'Undo for ' + event.class, 'aria-describedby': help, disabled: readOnly() })),
+            'aria-label': 'Undo for ' + event.class, 'aria-describedby': help + (requested(event) ? ' ' + help + '-basis' : ''), disabled: readOnly() })),
           event.live && el('p', { class: 'adp-minor', id: help }, el('b', {}, 'Undo'),
             ` goes back to ${saved} for ${event.class} and marks it Custom, so Automatic leaves it alone.`));
       }));
@@ -14463,7 +14677,8 @@ const adaptive = (() => {
         el('div', { class: 'between adp-foot' },
           el('span', { class: 'adp-minor' }, `Local evidence · ${run.trial ? 'Randomized trial' : 'Run detail'}`),
           run.trial && link('View results →', () => openResults(run.class, false), { id: `${id}-results` })),
-        attempt?.adaptive && el('p', { class: 'adp-minor' }, `Assigned ${name(attempt.adaptive.level)} · ` +
+        requested(attempt) ? el('p', { class: 'adp-minor' }, attemptLevel(attempt)) :
+          attempt?.adaptive && el('p', { class: 'adp-minor' }, `Assigned ${name(attempt.adaptive.level)} · ` +
           (attempt.effortConfirmed ? `Confirmed ${name(attempt.effortRan)}` : 'Not confirmed')),
       ];
     }
@@ -14684,6 +14899,8 @@ function analyticsRunPage() {
   const content = events?.length ? el('ol', { class: 'insight-timeline' }, events.map(event =>
     el('li', {}, insightTime(event.t, { class: 'meta muted' }),
       el('div', {}, el('b', {}, timelineTitle(event))),
+      event.type === 'attempt_start' && requested(run.attempts[event.attempt]) &&
+        [el('div', {}, attemptLevel(run.attempts[event.attempt])), attemptExplanation(run.attempts[event.attempt])],
       el('p', {}, event.type === 'host_tool_unavailable'
         ? `${event.cause} · ${event.required ? 'Codex could not start the turn' : 'continued without it'}`
         : attemptReason(refusalEventAttempt(run, event), true,
@@ -14692,8 +14909,8 @@ function analyticsRunPage() {
       el('li', {}, attempt.started && insightTime(attempt.started, { class: 'meta muted' }),
         el('div', { class: 'row wrap' }, tile(attempt.provider, true, true),
           el('b', {}, providerName(attempt.provider)), outcomeChip(attempt.outcome)),
-        el('p', { class: 'mono muted' }, attempt.account + ' · ' + filterModel(attempt) + ' · ' +
-          (attempt.effortRan ?? attempt.effort ?? 'Default')),
+        el('p', { class: 'mono muted' }, attempt.account + ' · ' + filterModel(attempt) + ' · ',
+          attemptLevel(attempt, attempt.effortRan ?? attempt.effort ?? 'Default')), attemptExplanation(attempt),
         attempt.handoff && chip('Hand-off', 'acc nodot'),
         attemptReason(attempt, true) && el('p', {}, attemptReason(attempt, true)),
         attempt.resetAt && el('p', { class: 'muted' }, 'Resets ', insightTime(attempt.resetAt)))));

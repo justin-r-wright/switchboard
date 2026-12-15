@@ -86,6 +86,7 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
     assert.equal(await page.locator('.ws').getByText(trialHelp, { exact: true }).count(), 0);
     await page.locator('#allExperiment').press('Enter');
     await focus('sheetTitle');
+    assert.equal(await page.locator('dialog[open] .adp-key').count(), 0);
     assert.equal(await page.locator('[aria-label="Trials"] li').count(), 7);
     assert.equal(await page.locator('[aria-label="Recommend"] li').count(), 8);
     await expectText('#summaryAll', '7 classes start a trial. 8 use Recommend.');
