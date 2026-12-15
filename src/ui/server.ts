@@ -7,7 +7,7 @@ import { isLevel, scopedCapacity, type Facts } from '../adaptive-policy.js';
 import { evidenceSources, verdicts, type Evidence } from '../adaptive.js';
 import {
   AdaptiveConflict, AdaptiveInvalid, AdaptiveStateError, adaptiveAction, adaptiveView, availability, evidenceFor, reconcileSavedRoutes, recordEvidence,
-  finishStop, modes, setWorkspace, type Action, type Mode, type WorkspaceAction,
+  cacheManualCatalog, finishStop, modes, setWorkspace, type Action, type Mode, type WorkspaceAction,
 } from '../adaptive-state.js';
 import { detectCapabilities } from '../capabilities.js';
 import { classToolServer, classToolsView } from '../class-tools.js';
@@ -771,9 +771,11 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
           models = listModels(account).then(result => {
             if (configSnapshot({ readOnly: true }).revision !== snapshot.revision) throw new HttpError(409, 'Saved classes changed.');
             catalogs.set(key, result);
+            try { cacheManualCatalog(snapshot.config, target, result); } catch { /* a cache miss defers Manual enrollment */ }
             return result;
           }, (error: unknown) => {
             catalogs.set(key, null);
+            try { cacheManualCatalog(snapshot.config, target, null); } catch { /* preserve the model lookup error */ }
             throw new HttpError(422, target.provider === 'codex' ? 'Model list unavailable' :
               error instanceof Error ? error.message : 'Model list unavailable');
           }).finally(() => { probing.delete(key); });

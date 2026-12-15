@@ -7,10 +7,10 @@ import type { RunTools } from './class-tools.js';
 import {
   closeSync, constants, fchmodSync, fstatSync, linkSync, lstatSync, openSync, readdirSync, readSync, rmSync, writeFileSync,
 } from 'node:fs';
-import type { Account, Attempt, ClaudeRefusalKind, ClaudeSettingsRefusal, Failure, Job, Origin, Preflight, Provider, Route, Session, Window } from './types.js';
+import type { Account, Attempt, Basis, Signal, TrialIssue, ClaudeRefusalKind, ClaudeSettingsRefusal, Failure, Job, Origin, Preflight, Provider, Route, Session, Window } from './types.js';
 import { matchesUsageScope, usageCacheMs, usageConnection } from './usage.js';
 
-export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiKeySource' | 'hostTools'> &
+export type RouteLog = Pick<Attempt, 'setting' | 'reportedVersion' | 'reportedModel' | 'conflict' | 'modelRan' | 'effortRan' | 'reason' | 'apiKeySource' | 'hostTools'> &
   Pick<Failure, 'claudeRefusalKind' | 'claudeSettingsRefusal' | 'claudeUsageDiagnostic'> &
   Partial<Pick<Attempt, 'sideEffects' | 'uncertainActions'>> & {
     provider: Provider;
@@ -31,11 +31,18 @@ export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiK
     usageSource?: NonNullable<Attempt['usage']>['source'];
     modelConfirmed?: boolean;
     effortConfirmed?: boolean;
+    effortRequested?: string;
+    signal?: Signal;
+    cliVersion?: string;
+    trialIssue?: TrialIssue;
     /** Adaptive Thinking changed this attempt's thinking level. `effort` keeps the saved level. */
     adaptive?: AdaptiveSlot;
   };
 
 export type AdaptiveSlot = {
+  basis?: Basis;
+  signalKind?: Signal['kind'];
+  member?: number;
   kind: 'trial' | 'manual' | 'automatic';
   level: string;
   saved: string;
@@ -527,11 +534,12 @@ function runEntries(path: string, text: string): RunEntry[] {
   return [...entries, ...parseRunLines(text.slice(length))];
 }
 
-export function readRuns(limit = 50, { readOnly = false } = {}): RunLog[] {
+export function readRuns(limit = 50, { readOnly = false, logOrder = false } = {}): RunLog[] {
   if (!Number.isSafeInteger(limit) || limit < 0) throw new Error('limit must be a non-negative integer');
   if (!limit) return [];
   const path = statePath('runs.jsonl');
   const entries = runEntries(path, readPrivate(path, { readOnly }) ?? '');
+  if (logOrder) return entries.slice(-limit).map(({ run }) => run);
   const selected = entries.sort((a, b) => b.started - a.started).slice(0, limit);
   const activations = gatewayActivations();
   if (!activations.length) return selected.map(({ run }) => run);

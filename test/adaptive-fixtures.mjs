@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { primaryEligibility, primaryKey } from '../dist/adaptive-policy.js';
+import { fakeAgySignIn } from './fixtures/agy.mjs';
 import { settingsSnapshot } from '../dist/config.js';
 
 export const model = 'gpt-6.2-sol';
@@ -194,4 +195,41 @@ export function confirmingAgy(adapters) {
     if (account.bin !== fake) throw new Error('Expected the fake agy CLI');
   }
   return () => { adapters.agy = original; };
+}
+
+export function requestedTrial({ high = () => 120, low = 100, ...options } = {}) {
+  const built = buildTrial(options);
+  const { trial, runs } = built;
+  Object.assign(trial, { basis: 'requested', provider: 'claude', model: 'claude-example', versions: ['2.1.348'],
+    higher: 'xhigh' });
+  for (const run of runs) {
+    const first = run.attempts[0];
+    const { level, pair } = first.adaptive;
+    first.adaptive.basis = 'requested';
+    Object.assign(first, { provider: trial.provider, model: trial.model, modelRan: trial.model, account: 'example',
+      effortConfirmed: false, effortRan: undefined, effortRequested: level, cliVersion: trial.versions[0],
+      signal: { kind: 'output', tokens: level === trial.higher ? high(pair) : low } });
+  }
+  return built;
+}
+
+// Healthy variant of the 7/8 profile. Keep class names generic, including the persistent control.
+export function requestedProfile(configHome) {
+  const config = allClassesConfig();
+  makeCodexHomes(configHome, config);
+  const home = account => join(configHome, 'switchboard', account.home);
+  for (const account of config.accounts.filter(a => a.provider === 'claude')) {
+    writeFileSync(join(home(account), 'adaptive.json'), JSON.stringify({
+      model: 'claude-opus-example', efforts: ['medium', 'high', 'xhigh'], init: null,
+    }));
+  }
+  for (const cls of config.classes) for (const route of cls.routes) if (route.group) route.model = 'opus';
+  const google = config.accounts.find(a => a.provider === 'agy');
+  google.riskAccepted = true;
+  fakeAgySignIn(home(google));
+  config.classes[14].routes[0].model = 'gemini-test';
+  writeFileSync(join(home(google), 'adaptive.json'), JSON.stringify({
+    effort: { adjustable: true, available: ['high', 'xhigh'] }, turnUsage: { thinking_tokens: 7 },
+  }));
+  return config;
 }

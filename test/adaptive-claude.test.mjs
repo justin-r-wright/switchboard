@@ -6,9 +6,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { adapters } from '../dist/adapters/index.js';
 import { absoluteAccount, configPath, saveConfig } from '../dist/config.js';
-import { adaptiveAction, adaptiveView, readAdaptive, reconcileSavedRoutes, recordEvidence, AdaptiveConflict } from '../dist/adaptive-state.js';
+import { adaptiveAction, adaptiveView, cacheManualCatalog, readAdaptive, reconcileSavedRoutes, recordEvidence, AdaptiveConflict } from '../dist/adaptive-state.js';
 import { runClass } from '../dist/router.js';
-import { confirmingClaude, buildHistory, buildTrial, seededRun, trialId, writeState } from './adaptive-fixtures.mjs';
+import { confirmingClaude, requestedTrial, buildHistory, buildTrial, seededRun, trialId, writeState } from './adaptive-fixtures.mjs';
 
 const bin = fileURLToPath(new URL('./fake-cli/claude', import.meta.url));
 const model = 'claude-opus-example';
@@ -46,7 +46,7 @@ function fixture(t, mode) {
   return { config, setup, job, sent };
 }
 
-test('Claude lists actual IDs, resolves the alias and keeps unverified streams advisory', async t => {
+test('Claude lists actual IDs, resolves the alias and labels unverified streams requested', async t => {
   const { config, job, sent } = fixture(t);
   const account = absoluteAccount(config.accounts[0]);
   const catalog = await provider.listModels(account);
@@ -57,10 +57,10 @@ test('Claude lists actual IDs, resolves the alias and keeps unverified streams a
   assert.deepEqual(check.efforts, efforts);
   const facts = { catalog, capacity: { remaining: 90 } };
   const view = adaptiveView('coding', facts);
-  assert.equal(view.eligibility.reason, 'claude');
+  assert.equal(view.eligibility.basis, 'requested');
   const act = action => adaptiveAction('coding', 0, view.configRevision, action, facts);
   await assert.rejects(act({ action: 'mode', mode: 'experiment', levels: ['medium', 'high'],
-    confirm: true, catalogRevision: view.eligibility.catalogRevision }), AdaptiveConflict);
+    confirm: true, catalogRevision: '0'.repeat(64) }), AdaptiveConflict);
   await job('same');
   await act({ action: 'mode', mode: 'recommend' });
   await job('same');
@@ -86,7 +86,7 @@ test('Claude 2.1.348 confirms the model but neither requested effort', async t =
     const check = await provider.preflight(account, route);
     assert.equal(check.comparison.confirmable, false);
     const view = adaptiveView('coding', { catalog, capacity: { remaining: 90 } });
-    assert.equal(view.eligibility.reason, 'claude');
+    assert.equal(view.eligibility.basis, 'requested');
     const { attempts } = await job(undefined, { noTools: true });
     assert.equal(attempts.length, 1);
     assert.equal(attempts[0].outcome, 'ok');
@@ -97,7 +97,7 @@ test('Claude 2.1.348 confirms the model but neither requested effort', async t =
   assert.deepEqual(sent().map(r => r.effort), observed.requested);
 });
 
-test('Claude keeps older and unknown patches advisory even with adjacent levels', async t => {
+test('Claude keeps older and unknown patches unconfirmed even with adjacent levels', async t => {
   const { config } = fixture(t);
   const account = absoluteAccount(config.accounts[0]);
   for (const version of ['2.1.346', '2.1.999']) {
@@ -180,7 +180,9 @@ test('group uses only common immediate neighbours on a pinned model and ends on 
   const context = facts(f.config, undefined, [['medium', 'high', 'max'], ['medium', 'high', 'xhigh', 'max']]);
   assert.deepEqual(f.view(context).eligibility.neighbours, ['medium']);
   context.members[1].catalog[0].comparison.exactModel = 'different';
-  assert.equal(f.view(context).eligibility.ok, false);
+  assert.equal(f.view(context).eligibility.reason, 'group_models');
+  assert.equal(f.view(context).eligibility.member, 2);
+  assert.equal(f.view(facts(f.config, undefined, [['medium', 'high'], ['high', 'xhigh']])).eligibility.reason, 'group_levels');
   delete context.members[1].catalog;
   assert.equal(f.view(context).eligibility.reason, 'unchecked');
   await f.start();
@@ -362,4 +364,141 @@ test('History separates accounts, deduplicates tasks, and cannot authorize adopt
   assert.equal(view.history.unconfirmed[0].level, 1);
   await assert.rejects(f.act({ action: 'apply', evidence: 'history' }), AdaptiveConflict);
   await assert.rejects(f.act({ action: 'mode', mode: 'automatic', confirm: true, evidence: 'history' }), AdaptiveConflict);
+});
+
+async function requested(t, mode) {
+  const f = fixture(t, mode);
+  const members = await Promise.all(f.config.accounts.map(async account => ({
+    catalog: await provider.listModels(absoluteAccount(account)), capacity: { remaining: 90 },
+  })));
+  const context = mode ? { members } : members[0];
+  const view = () => adaptiveView('coding', context);
+  const act = async action => {
+    const current = view();
+    await adaptiveAction('coding', current.revision, current.configRevision,
+      { catalogRevision: current.eligibility.catalogRevision, ...action }, context);
+    return view();
+  };
+  const start = () => act({ action: 'mode', mode: 'experiment', confirm: true,
+    levels: mode ? ['high', 'xhigh'] : ['medium', 'high'] });
+  return { ...f, view, act, members, start };
+}
+
+test('requested Claude Auto keeps A/B/B/A order, pairs within each member and excludes a moved task', async t => {
+  const f = await requested(t, 'auto');
+  await f.start();
+  const order = [];
+  for (const [i, first] of [true, false, false, true].entries()) {
+    f.setup(0, { windows: windows(first ? 1 : 2), init: null });
+    f.setup(1, { windows: windows(first ? 2 : 1), init: null });
+    const [a] = (await f.job('a' + i)).attempts;
+    order.push(a.account);
+    assert.equal(a.adaptive.basis, 'requested');
+    assert.equal(a.effort, 'high');
+    assert.equal(a.effortRequested, a.adaptive.level);
+    assert.equal(a.effortConfirmed, false);
+    assert.equal(a.effortRan, undefined);
+    assert.equal(a.signal.kind, 'output');
+  }
+  assert.deepEqual(order, ['first', 'second', 'second', 'first']);
+  for (const id of new Set(order)) {
+    assert.deepEqual(f.sent().filter(r => r.mode === id).map(r => r.effort).sort(), ['high', 'xhigh']);
+  }
+  assert.equal(f.view().result.separation.complete, 2);
+  await f.job('a1');
+  assert.equal(f.view().result.separation.complete, 1);
+  assert.equal(f.view().result.jobs.filter(j => j.category === 'ambiguous').length, 1);
+});
+
+test('requested Manual inherits only a common checked catalog and rechecks the selected version', async t => {
+  const f = await requested(t, 'manual');
+  writeState(process.env.XDG_STATE_HOME, [], { version: 2, mode: 'automatic', classes: {}, evidence: {} });
+  assert.equal((await f.job()).attempts[0].adaptive, undefined);
+  cacheManualCatalog(f.config, f.config.accounts[1], f.members[1].catalog);
+  assert.equal((await f.job()).attempts[0].adaptive.basis, 'requested');
+  const id = readAdaptive().classes.coding.trial.id;
+  const path = join(absoluteAccount(f.config.accounts[0]).home, 'cli-version');
+  writeFileSync(path, '2.1.348');
+  assert.equal((await f.job()).attempts[0].adaptive, undefined);
+  assert.equal(f.view().paused.code, 'version_changed');
+  assert.equal(f.view().paused.reportedVersion, '2.1.348');
+  assert.equal(f.view().paused.member, 1);
+  assert.equal(f.view().trial.id, id);
+  f.members[0].catalog = await provider.listModels(absoluteAccount(f.config.accounts[0]));
+  await assert.rejects(f.act({ action: 'resume' }), AdaptiveConflict);
+  assert.ok(f.sent().every(r => r.mode === 'first'));
+});
+
+test('requested Claude requires a matching root and one stable signal, without replacement attempts', async t => {
+  const f = await requested(t);
+  for (const [patch, code] of [
+    [{ models: ['other'] }, 'model'], [{ child: true, models: [] }, 'model'], [{ reject: true }, 'rejected'],
+    [{ init: 'max' }, 'contradiction'], [{ turnUsage: {} }, 'signal'],
+    [{ turnUsage: { thinking_tokens: -1, output_tokens: 123 } }, 'signal'],
+    [{ turnUsage: { thinking_tokens: 0, output_tokens: 42 } }, 'signal_changed'],
+  ]) {
+    await f.start();
+    if (code === 'signal_changed') await f.job();
+    f.setup(0, patch);
+    const run = await f.job();
+    assert.equal(run.attempts.length, 1);
+    assert.equal(f.view().paused?.code, code);
+    assert.equal(f.view().result.jobs.at(-1).category, 'mismatch');
+    f.setup(0);
+    assert.equal((await f.job()).attempts[0].adaptive, undefined);
+    assert.equal(f.sent().at(-1).effort, 'medium');
+    await f.act({ action: 'stop' });
+  }
+  await f.start();
+  writeFileSync(join(absoluteAccount(f.config.accounts[0]).home, 'settings.json'),
+    JSON.stringify({ env: { MAX_THINKING_TOKENS: '123' } }));
+  assert.equal((await f.job()).attempts[0].adaptive, undefined);
+  assert.equal(f.view().paused.code, 'override');
+  assert.equal(f.view().paused.setting, 'MAX_THINKING_TOKENS');
+  assert.equal(f.view().trial.pairs.jobs, 0);
+});
+
+test('requested group passes 100 pairs, applies manually or automatically and records permanent reversal', async t => {
+  const f = await requested(t, 'auto');
+  await f.start();
+  const state = readAdaptive().classes.coding;
+  for (const automatic of [false, true]) {
+    const { runs, trial, file } = requestedTrial({ config: f.config, saved: 'high', candidate: 'xhigh',
+      seconds: { high: 100, xhigh: 80 }, groupOf: i => 'multica|agent-1|small|' + (1 + i % 2) });
+    Object.assign(trial, { model, catalogRevision: state.trial.catalogRevision, versions: state.trial.versions });
+    for (const run of runs) {
+      const a = run.attempts[0];
+      const member = a.adaptive.member = 1 + a.adaptive.pair % 2;
+      Object.assign(a, { account: f.config.accounts[member - 1].id, model, modelRan: model, cliVersion: trial.versions[member - 1] });
+    }
+    if (automatic) {
+      file.mode = 'automatic';
+      file.classes.coding.source = { kind: 'follows' };
+    }
+    writeState(process.env.XDG_STATE_HOME, runs, file);
+    const view = f.view();
+    assert.equal(view.result.separation.status, 'passed');
+    assert.equal(view.suggested, 'xhigh');
+    const evidence = view.result.evidence;
+    if (!automatic) await f.act({ action: 'apply', evidence });
+    const [a] = (await f.job()).attempts;
+    assert.equal(a.adaptive.kind, automatic ? 'automatic' : 'manual');
+    assert.equal(a.effortRequested, 'xhigh');
+    assert.equal(f.view().applied.basis, 'requested');
+    const applied = readAdaptive();
+    assert.equal(applied.classes.coding.trial.firstPassPairs, 10);
+    for (const run of runs) run.attempts[0].signal.tokens = 100;
+    writeState(process.env.XDG_STATE_HOME, runs, applied);
+    await assert.rejects(f.act({ action: 'apply', evidence }), AdaptiveConflict);
+    assert.equal((await f.job()).attempts[0].adaptive, undefined);
+    const after = f.view();
+    assert.equal(after.trial.closed.reason, 'invalid');
+    assert.equal(after.changes[0].reason, 'invalid');
+    assert.equal(after.trial.invalidReason, 'lost_separation');
+    assert.equal(after.trial.reversed, true);
+    assert.equal(after.applied, undefined);
+    assert.equal(after.next, 'high');
+    assert.equal(after.suggested, null);
+    assert.equal(readAdaptive().classes.coding.trial.invalid.status, 'invalid');
+  }
 });

@@ -7,9 +7,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { allClassesConfig, makeCodexHomes, buildTrial, writeState, facts } from '../adaptive-fixtures.mjs';
+import { allClassesConfig, makeCodexHomes, requestedProfile, buildTrial, writeState, facts } from '../adaptive-fixtures.mjs';
 import { configPath, saveConfig } from '../../dist/config.js';
 import { adaptivePath, readAdaptive } from '../../dist/adaptive-state.js';
+import { runClass } from '../../dist/router.js';
 import { createUiServer } from '../../dist/ui/server.js';
 import { uiAccess } from '../../dist/ui/access.js';
 import { uiHeaders } from '../ui-access.mjs';
@@ -341,4 +342,39 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
     assert.deepEqual(errors, []);
     await page.context().close();
   }
+});
+
+test('Automatic enrolls a newly eligible requested class once and preserves Custom and existing trials', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'requested-all-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  process.env.XDG_CONFIG_HOME = join(root, 'config');
+  process.env.XDG_STATE_HOME = join(root, 'state');
+  const config = requestedProfile(process.env.XDG_CONFIG_HOME);
+  saveConfig(config);
+  const secret = 'd'.repeat(64);
+  const { server } = createUiServer({ secret, latest: async () => undefined });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const headers = await uiHeaders(url, uiAccess(secret).connectKey);
+  const get = async path => (await fetch(url + '/api/' + path, { headers })).json();
+  const put = async (path, data) => assert.equal((await fetch(url + '/api/' + path, {
+    headers: { ...headers, 'Content-Type': 'application/json' }, method: 'PUT', body: JSON.stringify(data),
+  })).status, 200);
+  await get('models?account=codex');
+  await get('doctor');
+  const custom = await get('adaptive?class=sample-9');
+  await put('adaptive', { class: custom.class, revision: custom.revision, configRevision: custom.configRevision,
+    action: 'mode', mode: 'recommend' });
+  const { revision } = await get('adaptive/availability');
+  await put('adaptive/all', { mode: 'automatic', keep: true, revision, pairs: {}, confirm: true });
+  const existing = readAdaptive().classes['sample-0'].trial.id;
+  const job = name => runClass(name, { cwd: root, platform: 'cli', prompt: 'fixture' });
+  const first = await job('sample-8');
+  const second = await job('sample-8');
+  assert.equal(first.log.attempts[0].adaptive.basis, 'requested');
+  assert.equal(first.log.trial, second.log.trial);
+  assert.equal((await job('sample-9')).log.attempts[0].adaptive, undefined);
+  assert.equal(readAdaptive().classes['sample-0'].trial.id, existing);
 });

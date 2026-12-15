@@ -5,8 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { allClassesConfig, confirmingClaude, makeCodexHomes, writeState } from '../adaptive-fixtures.mjs';
-import { adapters } from '../../dist/adapters/index.js';
+import { allClassesConfig, makeCodexHomes, writeState } from '../adaptive-fixtures.mjs';
 import { absoluteAccount, configPath, saveConfig } from '../../dist/config.js';
 import { readAdaptive } from '../../dist/adaptive-state.js';
 import { runClass } from '../../dist/router.js';
@@ -58,16 +57,13 @@ test('Claude group eligibility, exact model, observed history and assigned pair 
     const panel = page.locator('#adaptive-panel');
     await rows.nth(8).click();
     await panel.locator('#adaptive-check').click();
-    await panel.getByText(/can’t yet confirm which level Claude Code ran/).first().waitFor();
-    assert.equal(await panel.locator('#adaptive-mode-experiment').count(), 0);
-    assert.equal(await rows.getByText('No experiments on Claude Code yet').count(), 4);
+    await panel.locator('#adaptive-mode-experiment:enabled').waitFor();
     assert.ok(await panel.locator('#adaptive-mode-recommend').isEnabled());
-    const restore = confirmingClaude(adapters);
-    t.after(restore);
-    for (const id of ['one', 'two']) assert.ok((await fetch(url + '/api/models?account=' + id, { headers })).ok);
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-    await rows.nth(8).click();
+    const availability = await (await fetch(url + '/api/adaptive/availability', { headers })).json();
+    for (const row of availability.classes.slice(8, 12)) {
+      assert.equal(row.basis, 'requested');
+      assert.equal(row.modes.experiment, true);
+    }
     await panel.locator('#adaptive-mode-experiment').press('Space');
     await panel.locator('#adaptive-choice-xhigh').press('Space');
     await panel.locator('#adaptive-start').click();
@@ -79,6 +75,8 @@ test('Claude group eligibility, exact model, observed history and assigned pair 
     assert.ok(requests.every(r => r.model === model && r.mode === 'usage-soon'));
     assert.deepEqual(requests.slice(1).map(r => r.effort).sort(), ['high', 'xhigh']);
     const view = await (await fetch(url + '/api/adaptive?class=sample-8', { headers })).json();
+    assert.equal(view.trial.basis, 'requested');
+    assert.equal(view.result.separation.complete, 1);
     assert.deepEqual([view.saved, view.next, view.suggested, view.trial.pairs.complete], ['high', 'random', null, 1]);
     await panel.locator('#adaptive-history').click();
     const results = page.locator('#adaptive-results');
@@ -94,7 +92,6 @@ test('Claude group eligibility, exact model, observed history and assigned pair 
     assert.deepEqual(errors, []);
     assert.equal(readAdaptive().classes['sample-8'].mode, 'experiment');
     await page.context().close();
-    restore();
   }
   assert.deepEqual(readFileSync(configPath()), before);
 });

@@ -5,12 +5,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { object } from '../config.js';
 import { redact, redacted } from '../redact.js';
 import type { Account, Adapter, Attempt, Failure, Job, Model, NormEvent, Preflight, Route, TokenCounts, Window } from '../types.js';
-import { counts, requestId, totalCounts } from '../usage.js';
+import { counter, counts, requestId, totalCounts } from '../usage.js';
 import { cap, claudeFailure, outage } from './errors.js';
 import { collect, launch, probeMs, processFailure, ProviderError, type Process } from './process.js';
 import { claudeLaunchPolicy, claudeOutage, claudeRefusal, dictionary, verifyClaudeSettings, verifyClaudeVersion,
   type ClaudeLaunch, type ClaudeLaunchPolicy } from './claude-policy.js';
-import { date, failed, json, latestReset, preflightError, records, resumeId, strings, text, validateModel } from './shared.js';
+import { date, effortRejected, failed, json, latestReset, preflightError, records, resumeId, strings, text, validateModel } from './shared.js';
 
 const streamArgs = ['-p', '--output-format', 'stream-json', '--input-format', 'stream-json', '--verbose'];
 const probeArgs = [
@@ -129,11 +129,12 @@ async function handshake(child: Process, lines: AsyncIterator<string>, policy: C
       throw claudeRefusal('the CLI subscription identity differs from sign-in or could not be confirmed. Sign in again to the selected directory.',
         'identity_mismatch');
     }
-    verifyClaudeSettings(await request('get_settings'), policy);
+    const override = verifyClaudeSettings(await request('get_settings'), policy);
     const allowance = usage ? await request('get_usage') : undefined;
     policy.verify();
     if (child.signal.aborted || signal?.aborted) throw claudeRefusal('the CLI stopped before the route was verified.');
-    return { models, usage: allowance };
+    const setting = policy.effortOverride ?? override;
+    return { models, usage: allowance, cliVersion: policy.version, effortOverride: !!setting, setting };
   } catch (error) {
     if (signal?.aborted) throw claudeRefusal('the control handshake was cancelled.');
     if (timedOut) throw claudeOutage(`the CLI timed out during ${step}. Retry shortly; the host may be overloaded.`);
@@ -293,10 +294,22 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
           refusal.failure.claudeUsageDiagnostic = failure.claudeUsageDiagnostic;
           throw refusal;
         }
+        if (job.requestedVersion && (policy.version !== job.requestedVersion || response.effortOverride)) {
+          return { ...failed('Claude trial settings changed before execution'), sideEffects: 'none', uncertainActions: [],
+            setting: response.setting, reportedVersion: policy.version,
+            trialIssue: response.effortOverride ? 'override' : 'version_changed' };
+        }
         if (job.signal?.aborted || process.signal.aborted) throw claudeRefusal('the turn stopped before sending the prompt.');
         process.send(input(job));
         sent = true;
         return await runTurn(process, lines, policy, binding.identity, route, job, emit, observeSession);
+      } catch (error) {
+        if (!sent && job.requestedVersion && error instanceof ProviderError) {
+          const issue = effortRejected(process.stderr()) ? 'rejected'
+            : /version|executable/.test(error.failure.reason) ? 'version_unknown' : undefined;
+          if (issue) return { ...error.failure, sideEffects: 'none', uncertainActions: [], trialIssue: issue };
+        }
+        throw error;
       } finally {
         process.stop();
         await process.closed;
@@ -306,7 +319,8 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
     if (sent) throw error;
     const failure = error instanceof ProviderError ? error.failure
       : claudeRefusal('the CLI could not safely start. Check the selected CLI and settings.').failure;
-    return { ...failure, sideEffects: 'none', uncertainActions: [] };
+    return { ...failure, sideEffects: 'none', uncertainActions: [],
+      trialIssue: job.requestedVersion && /version|executable/.test(failure.reason) ? 'version_unknown' : undefined };
   }
 }
 
@@ -319,6 +333,7 @@ async function runTurn(process: Process, lines: AsyncIterableIterator<string>, p
   const levels = new Set<unknown>();
   let finalText = '';
   let result: Record<string, unknown> | undefined;
+  let conflictingResult = false;
   let failure: Failure | undefined;
   let availableTools = new Set<string>();
   const reported = new Set<string>();
@@ -447,6 +462,8 @@ async function runTurn(process: Process, lines: AsyncIterableIterator<string>, p
     if (type === 'result') {
       if (!top || (root && session && session !== root)) continue;
       process.toolsFinished();
+      if (result && (object(result.usage).thinking_tokens !== object(event.usage).thinking_tokens ||
+          object(result.usage).output_tokens !== object(event.usage).output_tokens || result.session_id !== session)) conflictingResult = true;
       result = event;
       finalText = text(event.result) ?? finalText;
       if (onRoot && event.effort !== undefined) levels.add(event.effort);
@@ -481,12 +498,20 @@ async function runTurn(process: Process, lines: AsyncIterableIterator<string>, p
   const complete = !!root && result?.session_id === root && !failure;
   const modelRan = models.size === 1 ? text([...models][0]) : undefined;
   const effortRan = levels.size === 1 ? text([...levels][0]) : undefined;
+  const usage = object(result?.usage);
+  const kind = Object.hasOwn(usage, 'thinking_tokens') ? 'thinking' : 'output';
+  const tokens = counter(usage[kind + '_tokens']);
+  const rejected = effortRejected(process.stderr()) || (failure && effortRejected(strings(result?.errors).join(' ') + ' ' + finalText));
+  const conflict = conflictingResult ? 'tokens' : models.size > 1 ? 'models'
+    : levels.size && effortRan !== route.effort ? 'levels' : undefined;
   const finalUsage = tokenCounts(result?.usage);
   const partialUsage = totalCounts(responses.values());
   const hasFinal = Object.keys(finalUsage).length > 0;
   return {
     ...failure ?? { outcome: 'ok', reason: 'completed' },
     providerSession, apiKeySource, modelRan, effortRan, finalText, claudeResult: result,
+    signal: complete && tokens !== undefined ? { kind, tokens } : undefined,
+    conflict, trialIssue: rejected ? 'rejected' : conflict ? 'contradiction' : undefined,
     modelConfirmed: complete && modelRan === route.model,
     effortConfirmed: complete && effortRan !== undefined && effortRan === route.effort,
     usage: {
@@ -503,7 +528,8 @@ export const claude: Adapter = {
   async listModels(account) {
     return claudeLaunchPolicy(account).use(undefined, async launch => {
       const identity = await authenticate(launch);
-      return modelsFrom((await controls(launch, identity, false)).models).models;
+      const { models, cliVersion, effortOverride, setting } = await controls(launch, identity, false);
+      return modelsFrom(models).models.map(entry => ({ ...entry, cliVersion, effortOverride, setting }));
     });
   },
   async preflight(account, route, job) {
@@ -535,7 +561,8 @@ async function check(account: Account, route: Route, job?: Job): Promise<Preflig
       const { windows, failure } = claudeAllowance(response.usage!, model);
       return failure
         ? { ...failure, ok: false, kind: failure.outcome, windows, subscription: true, claudeAccountEmail }
-        : { ok: true, model, windows, efforts: entry?.efforts, comparison: entry?.comparison, claudeAccountEmail, ...(job && { binding: { policy, identity } }) };
+        : { ok: true, model, windows, efforts: entry?.efforts, comparison: entry?.comparison, cliVersion: response.cliVersion,
+          effortOverride: response.effortOverride, setting: response.setting, claudeAccountEmail, ...(job && { binding: { policy, identity } }) };
     });
   } catch (error) {
     if (error instanceof SignedOut) return {
