@@ -898,7 +898,7 @@ test('confirmed Medium compares with either neighbour, once per job and never on
 });
 
 test('a successful but unconfirmed last slot pauses, stays excluded and is not replaced', async t => {
-  for (const suffix of ['mismatch', 'no-model', 'no-level', 'wrong-model', 'conflict-model', 'conflict-level', 'rerouted']) {
+  for (const suffix of ['mismatch', 'no-model', 'no-level', 'wrong-model', 'conflict-model', 'conflict-level', 'rerouted', 'version-change']) {
     await t.test(suffix, async t => {
       const home = 'adaptive-' + suffix;
       const f = isolate(t, adaptiveConfig({ home }));
@@ -998,22 +998,31 @@ test('a stale or failed check revokes capacity and a changed catalogue invalidat
   assert.equal(readAdaptive().classes.coding.mode, 'off');
 });
 
-test('the production Codex adapter never infers confirmation from available levels', async t => {
+test('Codex catalog and preflight require a verified app-server version for trials', async t => {
   const { codex } = await import('../dist/adapters/codex.js');
   const { absoluteAccount } = await import('../dist/config.js');
   const { primaryEligibility } = await import('../dist/adaptive-policy.js');
-  const config = adaptiveConfig({ home: 'adaptive-full' });
-  isolate(t, config);
-  const account = absoluteAccount(config.accounts[0]);
-  const cls = config.classes[0];
-  const catalog = await codex.listModels(account);
-  const entry = catalog.find(item => item.id === cls.routes[0].model);
-  const preflight = await codex.preflight(account, cls.routes[0]);
-  assert.equal(preflight.ok, true);
-  assert.deepEqual(entry.comparison, preflight.comparison);
-  assert.deepEqual(entry.comparison.ordered, ['low', 'medium', 'high', 'xhigh', 'max']);
-  assert.ok(entry.efforts.includes('ultra') && entry.efforts.includes('persistent'));
-  assert.equal(primaryEligibility(config, cls, { catalog, capacity: { remaining: 95 } }).reason, 'unconfirmed');
+  for (const home of ['adaptive-full', 'adaptive-unconfirmed', 'adaptive-no-version', 'adaptive-unknown-version']) {
+    await t.test(home, async t => {
+      const config = adaptiveConfig({ home });
+      isolate(t, config);
+      const account = absoluteAccount(config.accounts[0]);
+      const cls = config.classes[0];
+      const catalog = await codex.listModels(account);
+      const entry = catalog.find(item => item.id === cls.routes[0].model);
+      const preflight = await codex.preflight(account, cls.routes[0]);
+      assert.equal(preflight.ok, true);
+      assert.deepEqual(entry.comparison, preflight.comparison);
+      const verified = home === 'adaptive-full';
+      assert.equal(entry.comparison.confirmable, verified);
+      const eligibility = primaryEligibility(config, cls, { catalog, capacity: { remaining: 95 } });
+      assert.equal(eligibility.ok, verified);
+      if (verified) {
+        assert.deepEqual(entry.comparison.ordered, ['low', 'medium', 'high', 'xhigh', 'max']);
+        assert.ok(entry.efforts.includes('ultra') && entry.efforts.includes('persistent'));
+      } else assert.equal(eligibility.reason, 'unconfirmed');
+    });
+  }
 });
 
 async function workspace(t) {
@@ -1056,7 +1065,10 @@ test('All classes starts seven trials, keeps Custom choices and reverts every ro
   const kept = await change('automatic');
   assert.equal(kept.classes[0].source.kind, 'custom');
   assert.equal(kept.classes[0].mode, 'off');
-  assert.equal((await change('automatic', false)).classes[0].mode, 'experiment');
+  const automatic = await change('automatic', false);
+  assert.equal(automatic.classes[0].mode, 'experiment');
+  assert.equal(automatic.classes.filter(r => r.mode === 'experiment').length, 7);
+  assert.equal(automatic.classes.filter(r => r.mode === 'recommend' && r.eligibility.reason).length, 8);
   const stop = await send({ action: 'stop', confirm: true, revision: (await list()).revision });
   assert.equal(stop.status, 200);
   assert.equal((await list()).classes.filter(r => r.mode === 'off' && r.source.kind === 'follows').length, 15);

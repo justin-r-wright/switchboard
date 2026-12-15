@@ -129,7 +129,7 @@ export type Preflight = (
     efforts?: string[];
     comparison?: Comparison;
   }
-  | ({ ok: false; kind: Failure['outcome']; subscription?: boolean; windows?: Window[] } & Omit<Failure, 'outcome'>)
+  | ({ ok: false; kind: Failure['outcome']; subscription?: boolean; windows?: Window[]; capacityUnknown?: boolean } & Omit<Failure, 'outcome'>)
 ) & { claudeAccountEmail?: string };
 
 export type Window = {

@@ -19,13 +19,17 @@ const maxUsageBytes = 64 * 1024;
 const goKeyPattern = /^[A-Za-z0-9_-]{1,512}$/;
 export const testedMajor = 2; // OpenCode 2.4.3 verified alongside 1.19.6.
 type GoMajor = 1 | 2;
+type GoVersion = { major: GoMajor; confirmable: boolean };
 type ProbeOptions = { signal?: AbortSignal };
 
-async function installedMajor(account: Account, options?: ProbeOptions): Promise<GoMajor> {
+async function installedMajor(account: Account, options?: ProbeOptions): Promise<GoVersion> {
   const result = await collect(account, ['--version'], options);
   const version = requireSuccess(result, 'OpenCode version check');
   const major = /^(?:opencode\s+v?)?(\d+)\.\d+\.\d+\b/im.exec(version)?.[1];
-  if (major === '1' || major === '2') return Number(major) as GoMajor;
+  if (major === '1' || major === '2') {
+    // Only 1.19.5 has matching root assistant updates and records at two distinct levels.
+    return { major: major === '1' ? 1 : 2, confirmable: /^(?:opencode\s+v?)?1\.19\.5$/i.test(version.trim()) };
+  }
   throw new ProviderError(failed('Switchboard supports OpenCode major versions 1 and 2'));
 }
 
@@ -125,12 +129,12 @@ export async function goUsage(
     ['monthly', 'monthly', 'monthly'],
   ] as const) {
     const entry = object(usage[field]);
-    if (typeof entry.percent !== 'number' || !Number.isFinite(entry.percent)) continue;
-    const rateLimited = entry.status === 'rate-limited';
-    const remainingPercent = rateLimited ? 0 : Math.min(100, Math.max(0, 100 - entry.percent));
+    const percent = entry.status === 'rate-limited' ? 100 : entry.percent;
+    if (typeof percent !== 'number' || !Number.isFinite(percent)) continue;
+    const remainingPercent = Math.min(100, Math.max(0, 100 - percent));
     const resetAt = date(entry.resetsAt);
     windows.push({ name, remainingPercent, resetAt });
-    if (rateLimited || entry.percent >= 100) exhausted.push({ label, resetAt });
+    if (percent >= 100) exhausted.push({ label, resetAt });
   }
   if (!windows.length) {
     return { windows: [], failure: outage('OpenCode Go usage could not be read') };
@@ -143,18 +147,24 @@ export async function goUsage(
   return { windows };
 }
 
-export function parseGoModels(stdout: string): Model[] {
+function goEntry(id: string, label: string, efforts: string[], confirmable: boolean): Model {
+  const ordered = ['low', 'medium', 'high', 'xhigh', 'max'].filter(level => efforts.includes(level));
+  return { id, label, efforts, comparison: { exactModel: id, ordered, confirmable } };
+}
+
+export function parseGoModels(stdout: string, confirmable = false): Model[] {
   const models: Model[] = [];
   const re = /^(\S+\/\S+)\r?\n(\{[\s\S]*?\r?\n\})/gm;
   for (const [, id, body] of stdout.matchAll(re)) {
     if (!goModel.test(id)) continue;
     const model = json(body);
-    models.push({ id, label: text(model.name) ?? id, efforts: Object.keys(object(model.variants)) });
+    if (model.enabled === false || model.disabled === true) continue;
+    models.push(goEntry(id, text(model.name) ?? id, Object.keys(object(model.variants)), confirmable));
   }
   return models;
 }
 
-async function listModelsFor(account: Account, major: GoMajor, options: ProbeOptions = {}): Promise<Model[]> {
+async function listModelsFor(account: Account, { major, confirmable }: GoVersion, options: ProbeOptions = {}): Promise<Model[]> {
   if (major === 2) {
     // The v2 API exposes variants, and its initial snapshot may precede plugin settlement.
     const { signal } = options;
@@ -166,10 +176,9 @@ async function listModelsFor(account: Account, major: GoMajor, options: ProbeOpt
         const data = records(object(await response.json()).data);
         const models = data.flatMap(model => {
           const id = `opencode-go/${text(model.id) ?? ''}`;
-          return model.providerID === 'opencode-go' && model.enabled === true && goModel.test(id) ? [{
-            id, label: text(model.name) ?? id,
-            efforts: records(model.variants).flatMap(variant => text(variant.id) ?? []),
-          }] : [];
+          return model.providerID === 'opencode-go' && model.enabled === true && goModel.test(id)
+            ? [goEntry(id, text(model.name) ?? id, records(model.variants).flatMap(variant => text(variant.id) ?? []), confirmable)]
+            : [];
         });
         if (models.length) return models;
         await delay(250, undefined, { signal: deadline });
@@ -182,7 +191,7 @@ async function listModelsFor(account: Account, major: GoMajor, options: ProbeOpt
     }
   }
   const result = await collect(account, ['models', 'opencode-go', '--verbose'], options);
-  return parseGoModels(requireSuccess(result, 'OpenCode Go model list'));
+  return parseGoModels(requireSuccess(result, 'OpenCode Go model list'), confirmable);
 }
 
 async function* events(response: Response) {
@@ -347,6 +356,28 @@ async function prepareHostTools(major: GoMajor, job: Job, emit: (event: NormEven
   } while (pending.length);
 }
 
+// Retain only execution identifiers. Repeated updates must agree, independently for each field.
+function goReport(id: unknown, model: Record<string, unknown>, modelID: unknown) {
+  if (model.providerID && model.providerID !== 'opencode-go') {
+    throw new ProviderError(failed('OpenCode returned a non-Go provider', { alarm: true }));
+  }
+  return { id: text(id), model: model.providerID === 'opencode-go' ? text(modelID) : undefined, variant: text(model.variant) };
+}
+
+type GoReport = ReturnType<typeof goReport>;
+function confirmTurn(attempt: Attempt, stream: GoReport[], exported: GoReport[], confirmable: boolean) {
+  const last = exported.at(-1);
+  const ids = new Set(exported.map(report => report.id));
+  const seen = new Set(stream.map(report => report.id));
+  const complete = !!last && !ids.has(undefined) && ids.size === exported.length &&
+    ids.size === seen.size && [...ids].every(id => seen.has(id));
+  const reports = [...stream, ...exported];
+  attempt.modelConfirmed = complete && !!last.model && reports.every(report => report.model === last.model);
+  attempt.effortRan = complete && last.variant && reports.every(report => report.variant === last.variant)
+    ? last.variant : undefined;
+  attempt.effortConfirmed = confirmable && !!attempt.effortRan;
+}
+
 async function runV2(account: Account, route: Route, job: Job, emit: (event: NormEvent) => void,
   observeSession: ((id: string) => void) | undefined, server: ReturnType<typeof startGoServer>,
   attempt: Attempt, steps: Map<string, TokenCounts>, exportedSteps: Set<string>) {
@@ -374,6 +405,7 @@ async function runV2(account: Account, route: Route, job: Job, emit: (event: Nor
     if (!promptId) throw new ProviderError(failed('OpenCode did not return a prompt id'));
 
     const sessionIds = new Set([session]);
+    const reports: GoReport[] = [];
     const tools = new Map<string, { name: string; input?: unknown; started?: number }>();
     const reportTool = toolEvents(emit, process);
     let complete = false;
@@ -417,9 +449,9 @@ async function runV2(account: Account, route: Route, job: Job, emit: (event: Nor
       } else if (type === 'session.step.started') {
         const actual = object(data.model);
         if (actual.providerID !== 'opencode-go') throw new ProviderError(failed('OpenCode returned a non-Go provider', { alarm: true }));
-        if (root && text(actual.id)) {
-          attempt.modelRan = `opencode-go/${actual.id}`;
-          attempt.effortRan = text(actual.variant);
+        if (root) {
+          reports.push(goReport(data.assistantMessageID, actual, actual.id));
+          if (text(actual.id)) attempt.modelRan = `opencode-go/${actual.id}`;
         }
       } else if (root && type === 'session.step.ended' && text(data.assistantMessageID)) {
         recordStep(steps, String(data.assistantMessageID), data.tokens);
@@ -451,12 +483,14 @@ async function runV2(account: Account, route: Route, job: Job, emit: (event: Nor
     // This is the transcript endpoint used by `opencode session export`. Use the
     // same authenticated server to avoid opening another service on the account.
     const exported = await request(`/experimental/session/${encodeURIComponent(session)}/export`);
-    const messages = records(object(object(await exported.json()).data).messages);
+    const payload = object(object(await exported.json()).data);
+    const messages = records(payload.messages);
     const index = messages.findIndex(message => message.type === 'user' && message.id === promptId);
     if (index < 0) throw new ProviderError(failed('OpenCode export did not identify the submitted prompt'));
     const current = messages.slice(index + 1);
     const next = current.findIndex(message => message.type === 'user');
-    const assistants = (next < 0 ? current : current.slice(0, next)).filter(message => message.type === 'assistant');
+    const assistants = (next < 0 ? current : current.slice(0, next)).filter(message =>
+      message.type === 'assistant' && (message.sessionID === undefined || message.sessionID === session));
     for (const message of assistants) {
       const id = text(message.id);
       if (!id || !message.tokens) continue;
@@ -465,15 +499,19 @@ async function runV2(account: Account, route: Route, job: Job, emit: (event: Nor
     }
     const last = assistants.at(-1);
     const actual = object(last?.model);
-    if (actual.providerID && actual.providerID !== 'opencode-go') {
-      throw new ProviderError(failed('OpenCode returned a non-Go provider', { alarm: true }));
-    }
+    const recordsForTurn = assistants.map(message => {
+      const model = object(message.model);
+      return goReport(message.id, model, model.id);
+    });
     if (last?.error) throw new ProviderError(v2Failure(last.error) ?? failed('OpenCode assistant error'));
     if (actual.providerID !== 'opencode-go' || !text(actual.id)) {
       throw new ProviderError(failed('OpenCode export did not identify the model that ran'));
     }
     attempt.modelRan = `opencode-go/${actual.id}`;
-    attempt.effortRan = text(actual.variant);
+    // v2 has no verified two-level contract yet. Keep the observed value for Runs only.
+    const matches = object(payload.info).id === session &&
+      (messages[index].sessionID === undefined || messages[index].sessionID === session);
+    confirmTurn(attempt, reports, matches ? recordsForTurn : [], false);
     attempt.finalText = records(last?.content).filter(part => part.type === 'text').map(part => text(part.text) ?? '').join('');
   } finally {
     if (promptPending) attempt.sideEffects = 'uncertain';
@@ -486,16 +524,19 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
   const attempt = { outcome: 'ok', reason: 'completed', sideEffects: 'none', uncertainActions: [] } as Attempt;
   const guard = optIn(account);
   if (guard || !goModel.test(route.model)) return { ...attempt, ...failed(guard ?? 'OpenCode Go subscription model required') };
-  let major: GoMajor;
+  let version: GoVersion;
   try {
-    major = await installedMajor(account, { signal: job.signal });
+    version = await installedMajor(account, { signal: job.signal });
   } catch (error) {
     return { ...attempt, ...(error instanceof ProviderError ? error.failure : failed('OpenCode version check failed')) };
   }
+  const { major } = version;
   const server = startGoServer(account, major, { cwd: job.cwd, signal: job.signal }, job.mcpServers);
   const { process, request } = server;
   let iterator: ReturnType<typeof events> | undefined;
   let session: string | undefined;
+  let userId: string | undefined;
+  const reports: GoReport[] = [];
   const steps = new Map<string, TokenCounts>();
   const exportedSteps = new Set<string>();
   function observeV1Step(part: Record<string, unknown>) {
@@ -586,10 +627,12 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
           }
         } else if (event.type === 'message.updated') {
           roles.set(info.id, info.role);
+          if (root && info.sessionID === session && info.role === 'user') userId ??= text(info.id);
           if (info.role === 'assistant') {
-            if (root && info.providerID === 'opencode-go' && text(info.modelID)) {
-              attempt.modelRan = `opencode-go/${info.modelID}`;
-              attempt.effortRan = text(info.variant) ?? route.effort ?? undefined;
+            if (root && info.sessionID === session && userId && info.parentID === userId) {
+              const report = goReport(info.id, info, info.modelID);
+              reports.push(report);
+              if (report.model) attempt.modelRan = `opencode-go/${report.model}`;
             }
             if (info.error) {
               const failure = goFailure(info.error);
@@ -657,20 +700,27 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
       const payload = json(requireSuccess(exported, 'OpenCode session export'));
       const messages = records(payload.messages);
       const index = messages.findLastIndex(message => object(message.info).role === 'user');
-      const current = messages.slice(index + 1);
+      const current = messages.slice(index + 1).filter(message => {
+        const info = object(message.info);
+        return info.role === 'assistant' && (info.sessionID === undefined || info.sessionID === session);
+      });
       for (const part of index < 0 ? [] : current.flatMap(message => records(message.parts))) {
         const id = observeV1Step(part);
         if (id) exportedSteps.add(id);
       }
-      const assistant = current.findLast(message => object(message.info).role === 'assistant');
+      const assistant = current.at(-1);
       const info = object(assistant?.info);
       const user = object(messages[index]?.info);
       if (info.error) Object.assign(attempt, goFailure(info.error) ?? failed('OpenCode assistant error'));
       const model = text(info.modelID);
       if (model && info.providerID === 'opencode-go') attempt.modelRan = `opencode-go/${model}`;
-      if (info.providerID && info.providerID !== 'opencode-go') Object.assign(attempt, failed('OpenCode returned a non-Go provider', { alarm: true }));
+      const recordsForTurn = current.map(message => {
+        const info = object(message.info);
+        return goReport(info.sessionID === session && info.parentID === userId ? info.id : undefined, info, info.modelID);
+      });
       if (!attempt.modelRan && attempt.outcome === 'ok') Object.assign(attempt, failed('OpenCode export did not identify the model that ran'));
-      attempt.effortRan = text(info.variant ?? user.variant) ?? route.effort ?? undefined;
+      const matches = userId && user.id === userId && user.sessionID === session && object(payload.info).id === session;
+      confirmTurn(attempt, reports, matches ? recordsForTurn : [], version.confirmable);
       attempt.finalText = records(assistant?.parts).filter(part => part.type === 'text').map(part => text(part.text) ?? '').join('');
     } catch (error) {
       Object.assign(attempt, error instanceof ProviderError ? error.failure : failed('OpenCode session export failed'));
@@ -717,7 +767,7 @@ async function probe(account: Account, major: GoMajor, options: ProbeOptions): P
 export async function probeOpenCodeGo(account: Account, signal?: AbortSignal): Promise<Preflight> {
   try {
     const options = { signal };
-    return await probe(account, await installedMajor(account, options), options);
+    return await probe(account, (await installedMajor(account, options)).major, options);
   } catch (error) {
     return preflightError(error);
   }
@@ -733,11 +783,12 @@ export const opencodeGo: Adapter = {
       if (guard) return { ok: false, kind: 'other', reason: guard };
       if (route.model && !goModel.test(route.model)) return { ok: false, kind: 'other', reason: 'OpenCode Go subscription model required' };
       const options = { signal: job?.signal };
-      const major = await installedMajor(account, options);
-      const result = await probe(account, major, options);
-      if (!result.ok) return result;
-      if (route.model) validateModel(await listModelsFor(account, major, options), route);
-      return result;
+      const version = await installedMajor(account, options);
+      const result = await probe(account, version.major, options);
+      if (!result.ok) return result.kind === 'outage' ? { ...result, capacityUnknown: true } : result;
+      if (!route.model) return result;
+      const { efforts, comparison } = validateModel(await listModelsFor(account, version, options), route);
+      return { ...result, efforts, comparison };
     } catch (error) {
       return preflightError(error);
     }

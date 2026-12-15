@@ -56,7 +56,7 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
     assert.equal(await rows.count(), 15);
     assert.equal(await rows.getByText('Off', { exact: true }).count(), 15);
     assert.equal(await rows.getByText('Experiment available').count(), 7);
-    assert.equal(await rows.getByText('No experiments on groups yet').count(), 4);
+    assert.equal(await rows.getByText('Levels not checked').count(), 4);
     assert.equal(await rows.getByText('No experiments on OpenCode Go yet').count(), 2);
     assert.equal(await rows.getByText('No experiments on Antigravity yet').count(), 1);
     assert.equal(await rows.getByText('Persistent can’t be compared').count(), 1);
@@ -66,7 +66,7 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
     };
     await shot('classes');
     assert.equal(await page.getByRole('button', {
-      name: /^sample-8 Claude Code · Group · Auto · 2 accounts haiku · High saved Off No experiments on groups yet$/,
+      name: /^sample-8 Claude Code · Group · Auto · 2 accounts [Hh]aiku · High saved Off Levels not checked$/,
     }).count(), 1);
 
     const availability = '**/api/adaptive/availability';
