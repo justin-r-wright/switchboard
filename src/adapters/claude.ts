@@ -167,7 +167,8 @@ function modelsFrom(response: Record<string, unknown>) {
     if (!id) continue;
     const efforts = strings(entry.supportedEffortLevels);
     const label = text(entry.displayName) ?? id;
-    // Session files record assistant.effort, but that does not establish the stream-json contract.
+    // 2.1.348 omitted both root init.effort and result.effort at Low and Medium.
+    // No verified stream version yet. A saved session's assistant.effort is insufficient.
     const rank = ['low', 'medium', 'high', 'xhigh', 'max'];
     const ordered = efforts.every(level => rank.includes(level)) ? rank.filter(level => efforts.includes(level)) : [];
     const comparison = { exactModel: id, ordered, confirmable: false };
