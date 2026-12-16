@@ -49,14 +49,14 @@ export function scopedCapacity(account: Account, route: Route, windows: Window[]
     value === undefined || !Number.isFinite(value) || value < 0 || value > 100)) return { code: 'unknown_capacity' };
   const lowest = relevant.reduce((a, b) => a.remainingPercent! <= b.remainingPercent! ? a : b);
   const remaining = lowest.remainingPercent!;
-  return { remaining, modelOnly: !!lowest.appliesTo, code: remaining <= 20 ? 'low_capacity' : undefined };
+  return { remaining, ...(remaining <= 20 && lowest.resetAt && { resetAt: lowest.resetAt }), modelOnly: !!lowest.appliesTo, code: remaining <= 20 ? 'low_capacity' : undefined };
 }
 
 export type CatalogCheck = {
   account: string; status: 'checking' | 'checked' | 'failed'; retryAt?: string; timeoutSeconds?: number;
   code?: 'signed_out' | 'identity_mismatch' | 'blocked' | 'cli_missing' | 'timeout' | 'unreadable' | 'unavailable' | 'other';
 };
-type MemberFacts = { check?: CatalogCheck; catalog?: Model[] | null; capacity?: Capacity };
+type MemberFacts = { checkedAt?: number; check?: CatalogCheck; catalog?: Model[] | null; capacity?: Capacity };
 export type Facts = MemberFacts & { members?: MemberFacts[]; selected?: number };
 type Reason = 'no_route' | 'group' | Provider | 'unchecked' | 'failed' | 'default' | 'ultra' | 'persistent' |
   'version_unknown' | 'group_models' | 'group_levels' | 'override' | 'unranked' | 'singleton' | 'unconfirmed' | 'unsupported' | Capacity['code'];

@@ -56,6 +56,7 @@ export type Trial = {
   id: string;
   started: string;
   ends: string;
+  capacityPauses?: { start: string; end?: string }[];
   saved: Level;
   candidate: Level;
   model: string;

@@ -279,6 +279,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
   for (let i = 0; i < routes.length; i++) {
     if (job.signal?.aborted) return unfinished('Switchboard run aborted');
     const { group, slot } = routes[i];
+    const checkedAt = Date.now();
     let probe: Preflight | undefined;
     let groupChecks: Map<string, Preflight | undefined> | undefined;
     if (group && autoGroups.has(group) && slot !== routes[i - 1]?.slot &&
@@ -403,7 +404,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       if (restriction.state === 'capped') {
         attempt.quotaSkipped = true;
         attempt.resetAt = restriction.cap.resetAt;
-        if (primaryJob) await adaptivePrimaryRefused(selected.name, 'cap', member).catch(() => {});
+        if (primaryJob) await adaptivePrimaryRefused(selected.name, 'cap', member, attempt.resetAt).catch(() => {});
       }
       finish();
       continue;
@@ -439,7 +440,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       });
       if (preflight.kind === 'cap') {
         await recordCap(account.id, preflight.capScope ?? capScope(account, route), attempt.reason, preflight.resetAt);
-        if (primaryJob) await adaptivePrimaryRefused(selected.name, 'cap', member).catch(() => {});
+        if (primaryJob) await adaptivePrimaryRefused(selected.name, 'cap', member, attempt.resetAt).catch(() => {});
       }
       if (primaryJob && preflight.kind !== 'cap') {
         const unknown = preflight.capacityUnknown || preflight.claudeRefusalKind === 'unreadable';
@@ -464,7 +465,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       attempt.reason = blockedModel.reason;
       attempt.quotaSkipped = true;
       attempt.resetAt = blockedModel.resetAt;
-      if (primaryJob) await adaptivePrimaryRefused(selected.name, 'cap', member).catch(() => {});
+      if (primaryJob) await adaptivePrimaryRefused(selected.name, 'cap', member, attempt.resetAt).catch(() => {});
       finish();
       continue;
     }
@@ -479,7 +480,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     if (account.provider === 'claude' && resolved.model !== route.model) attempt.resolvedModel = resolved.model;
     if (primaryJob) {
       const slot = await adaptiveDispatch(selected.name, {
-        account: configuredAccounts.get(account.id)!, route, resolved, preflight, groupChecks, job, run: log.run,
+        account: configuredAccounts.get(account.id)!, route, resolved, preflight, checkedAt, groupChecks, job, run: log.run,
       }).catch(() => undefined);
       if (slot) {
         attempt.adaptive = slot;

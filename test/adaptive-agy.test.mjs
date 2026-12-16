@@ -208,7 +208,7 @@ test('missing, child-only, conflicting or wrong turn fields pause without retry 
   assert.equal(f.sent().length, 16);
 });
 
-test('only the selected pool and shared meters count, and 21% requires explicit Resume', async t => {
+test('only the selected pool and shared meters count, and 21% resumes automatically', async t => {
   const f = await trial(t);
   const shared = { name: 'shared', remainingPercent: 20 };
   const other = { name: 'other', remainingPercent: 90, appliesTo: { pool: 'Claude and GPT models' } };
@@ -232,8 +232,6 @@ test('only the selected pool and shared meters count, and 21% requires explicit 
       await assert.rejects(f.act({ action: 'resume' }, { ...f.facts, capacity }), AdaptiveConflict);
     }
     f.setup({ usage: { groups: pools(0.21) } });
-    assert.equal((await f.job()).attempts[0].adaptive, undefined);
-    await f.act({ action: 'resume' }, { ...f.facts, capacity: scopedCapacity(f.account, route, [matching]) });
     assert.equal((await f.job()).attempts[0].adaptive.kind, 'trial');
   }
 });
@@ -417,4 +415,28 @@ test('requested agy rejects session totals, unsafe counts, conflicting reports a
     assert.equal(paused.next, 'xhigh');
     await adaptiveAction('coding', paused.revision, paused.configRevision, { action: 'stop' }, facts);
   }
+});
+
+test('scheduled agy checks never start a CLI and wait for a fresh scoped reading', async t => {
+  const { capacityScheduler } = await import('../dist/ui/capacity.js');
+  const f = await trial(t);
+  await f.start();
+  f.setup({ usage: { groups: pools(0.07, 1) } });
+  await f.job();
+  const path = join(f.account.home, 'agy-calls');
+  const before = readFileSync(path, 'utf8');
+  let now = Date.now() + 15 * 60000;
+  t.mock.method(Date, 'now', () => now);
+  let requests = 0;
+  let reading = {};
+  const scheduler = capacityScheduler(async () => { requests++; }, () => reading);
+  t.after(() => scheduler.close());
+  await scheduler.run();
+  assert.equal(f.view().paused.code, 'low_capacity');
+  now += 15 * 60000;
+  reading = { ...f.facts, checkedAt: now };
+  await scheduler.run();
+  assert.equal(f.view().paused, undefined);
+  assert.equal(requests, 0);
+  assert.equal(readFileSync(path, 'utf8'), before);
 });

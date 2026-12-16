@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { capacityScheduler } from './capacity.js';
 import { modelCatalogs } from './catalogs.js';
 import { analyticsHistory } from './analytics.js';
 import { capScope } from '../adapters/index.js';
@@ -310,7 +311,7 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
   type UsageReading = Pick<AccountReport, 'windows'> & { updatedAt: number; capped: boolean; poolCapped: boolean };
   type Report = { result: DoctorResult; revision: string; connections: Set<string> };
   type Recovery = UsageFailure | 'sign_in' | 'unknown';
-  type UsageStatus = { attemptedAt: number; recovery?: Recovery; cap: ReturnType<typeof capState>; reading?: UsageReading };
+  type UsageStatus = { startedAt: number; attemptedAt: number; recovery?: Recovery; cap: ReturnType<typeof capState>; reading?: UsageReading };
   let report: Report | undefined;
   const usageStatuses = new Map<string, UsageStatus>();
   let checking: { revision: string; accountId?: string; pending: ReturnType<typeof checkSnapshot> } | undefined;
@@ -333,16 +334,16 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
       const resolved = { account: id, model, effort: route.effort };
       const status = usageStatuses.get(connection(account));
       const row = report?.revision === snapshot.revision && report.result.accounts.find(item => item.id === id);
-      if (!row || !status || Date.now() - status.attemptedAt >= usageCacheMs || row.blocked) return { catalog, check };
+      if (!row || !status || Date.now() < status.startedAt || Date.now() - status.startedAt >= usageCacheMs || row.blocked) return { catalog, check };
       const cap = caps.find(item => item.account === id &&
         (item.scope === '*' || item.scope === route.model || item.scope === capScope(account, resolved)));
       if (cap || row.failureKind === 'cap') {
-        return { catalog, check, capacity: { code: 'cap' as const, remaining: 0, resetAt: cap?.resetAt ?? row.failedResetAt,
+        return { catalog, check, checkedAt: status.startedAt, capacity: { code: 'cap' as const, remaining: 0, resetAt: cap?.resetAt ?? row.failedResetAt,
           modelOnly: !!cap && cap.scope !== '*' } };
       }
       // Never reuse a retained account-card reading after a failed check.
       if (status.recovery || !row.usable || status.reading?.updatedAt !== status.attemptedAt) return { catalog, check };
-      return { catalog, check, capacity: scopedCapacity(account, resolved, row.windows), reset: memberReset(row.windows) };
+      return { catalog, check, checkedAt: status.startedAt, capacity: scopedCapacity(account, resolved, row.windows), reset: memberReset(row.windows) };
     });
     if (!group) return members[0];
     const selected = group.mode === 'auto' ? autoOrder(members.map((member, i) => ({
@@ -401,7 +402,7 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
       const reading = available ? { windows: account.windows, updatedAt: checkedAt, ...cap } :
         usageStatuses.get(identity)?.reading;
       const recovery = available ? undefined : account.usageFailure ?? (canOfferSignIn(account) ? 'sign_in' : 'unknown');
-      usageStatuses.set(identity, { attemptedAt: checkedAt, recovery, cap, reading });
+      usageStatuses.set(identity, { startedAt, attemptedAt: checkedAt, recovery, cap, reading });
     }
     await enrollWaiting(primaryCapacity).catch(() => {}); // Account reporting remains independent of adaptive state.
     return {
@@ -879,8 +880,20 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
     return sweep;
   }
   server.once('listening', () => {
+    const capacity = capacityScheduler(async (account, snapshot, members) => {
+      await check(account.id, snapshot.revision, { coalesceFull: true });
+      // Revalidate levels and pinned CLI versions before a scheduled resume.
+      for (const item of snapshot.config.accounts) {
+        if (!members.has(item.id) || item.provider === 'agy') continue;
+        const pending = catalogs.read(item, true);
+        if (!pending) throw new Error('Model checks busy');
+        await pending;
+      }
+    }, primaryCapacity);
+    server.once('close', capacity.close);
     server.once('close', catalogs.close);
     catalogs.refresh();
+    void capacity.run();
     const run = () => { void sweepToolAdds().catch(() => {}); };
     const timer = setInterval(run, 60 * 60_000).unref();
     server.once('close', () => clearInterval(timer));
