@@ -395,10 +395,23 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
     await where(page).locator(`#${prefix}-resume`).waitFor();
     assert.equal(await page.locator(`#${prefix}-resume`).isDisabled(), true, `${prefix} keeps Resume off at 10%`);
   }
-  await results(page).getByText(/30 days of active time · .* paused for usage · 60 days maximum/).waitFor();
+  await results(page).getByText(/30 days of active time · .* paused for usage, not counted · Ends by day 60/).waitFor();
   await shot(page, '#adaptive-results', 'adaptive-paused-low');
   const viewNow = await (await fetch(url + '/api/adaptive?class=coding', { headers })).json();
   assert.equal(viewNow.resume.allowed, false);
+  // Even without a Resume action, a usage pause must not be attributed to quality.
+  const endpoint = '**/api/adaptive?class=coding';
+  const paused = { ...viewNow, resume: undefined };
+  await page.route(endpoint, route => route.fulfill({ json: paused }));
+  await page.reload();
+  await classes(page);
+  await ready(panel(page), 'Paused because Codex had 20% or less left. XHigh runs next.');
+  paused.resume = viewNow.resume;
+  paused.eligibility = { ...viewNow.eligibility, reason: 'unchecked' };
+  await page.reload();
+  await classes(page);
+  await ready(panel(page), 'Paused · Checking models… XHigh runs next.');
+  await page.unroute(endpoint);
   const refused = await fetch(url + '/api/adaptive', { method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' },
     body: JSON.stringify({ class: 'coding', revision: viewNow.revision, configRevision: viewNow.configRevision, action: 'resume' }) });
   assert.equal(refused.status, 409);
@@ -485,6 +498,7 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
     [...node.querySelectorAll('*')].filter(child => child.getBoundingClientRect().right > window.innerWidth + 1).length);
   assert.equal(await fits('#adaptive-panel'), 0, 'the Classes panel fits at 375px');
   await analytics(narrow);
+  await ready(results(narrow), '30 days of active time · Ends by day 60');
   for (const selector of ['#adaptive-results']) {
     const overflow = await narrow.locator(selector).evaluate(node =>
       [...node.querySelectorAll('*')].filter(child => child.getBoundingClientRect().right > window.innerWidth + 1).length);

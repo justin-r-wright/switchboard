@@ -13769,6 +13769,7 @@ const adaptive = (() => {
     const provider = providers[view.trial?.provider] ?? providerName(view);
     return ({
       cap: provider + ' hit its usage limit',
+      low_capacity: provider + ' had 20% or less left',
       unknown_capacity: provider + ' didn’t report how much is left',
       mismatch: provider + ' didn’t confirm the assigned ' + (view.paused.field ?? 'model and level'),
       unsupported: 'the model no longer supports both levels',
@@ -13841,8 +13842,10 @@ const adaptive = (() => {
       if (view.paused.code === 'mismatch') {
         return [`Paused because ${pauseReason(view, 'mismatch')}. That job doesn’t count. ${name(view.saved)} runs next.`, true];
       }
-      if (view.resume && capacityPause(view)) return ['Paused · ' + capacityStatus(view) +
-        '. ' + name(view.saved) + ' runs next.', true];
+      if (view.resume && capacityPause(view)) {
+        const status = capacityStatus(view);
+        return ['Paused · ' + status + (status.endsWith('…') ? ' ' : '. ') + name(view.saved) + ' runs next.', true];
+      }
       if (view.mode === 'automatic') {
         return [`Automatic paused because ${pauseReason(view, view.paused.code)}. ${name(view.saved)} runs next.`, true];
       }
@@ -13949,18 +13952,22 @@ const adaptive = (() => {
     const meter = memberName(view, view.paused.member) ?? (modelOnly ? view.model : providerName(view));
     if (view.result?.decline) return pauseReason(view, 'decline');
     if (reason && !['low_capacity', 'unknown_capacity', 'cap'].includes(reason)) return explanation(view)[0];
-    if (remaining > 20) return meter + ' ' + Math.round(remaining) + '% left · resumes automatically after checks pass';
+    if (remaining > 20) return meter + ' ' + Math.round(remaining) + '% left · resumes at the next check';
     const reset = resetAt ?? view.paused.resetAt;
-    return meter + (remaining == null ? ' usage unknown' : ' ' + Math.round(remaining) + '% left') +
-      ' · resumes after it’s above 20%' + (Date.parse(reset) > Date.now() ? ' (resets ' + day(reset) + ')' : '');
+    const usage = meter + (remaining == null ? ' usage unknown' : ' ' + Math.round(remaining) + '% left');
+    if (Date.parse(reset) > view.capacityCutoff) {
+      return usage + ' · Trial ends ' + day(view.capacityCutoff) + ' · ' + meter + ' resets ' + day(reset);
+    }
+    return usage + ' · resumes after it’s above 20%' + (Date.parse(reset) > Date.now() ? ' (resets ' + day(reset) + ')' : '');
   }
 
   function trialTime(trial) {
     const minutes = Math.floor(trial.pausedMs / 60000);
-    const duration = !trial.pausedMs ? '0 min' : !minutes ? 'less than a minute' :
+    const duration = !minutes ? 'less than a minute' :
       [Math.floor(minutes / 1440) + 'd', Math.floor(minutes / 60) % 24 + 'h', minutes % 60 + 'm']
         .filter(part => !part.startsWith('0')).join(' ');
-    return '30 days of active time · ' + duration + ' paused for usage · 60 days maximum';
+    const pause = trial.pausedMs ? duration + ' paused for usage, not counted · ' : '';
+    return '30 days of active time · ' + pause + 'Ends by day 60';
   }
 
   function resumeReason(view) {

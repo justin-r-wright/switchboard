@@ -233,14 +233,20 @@ function startInterval({ trial, paused }: ClassState) {
   if (start < Date.parse(trial.ends)) (trial.capacityPauses ??= []).push({ start: new Date(start).toISOString() });
 }
 
+const trialCutoff = (trial: Trial) => Date.parse(trial.started) + 60 * dayMs;
+
+function capacityCutoff({ trial, paused }: ClassState) {
+  return trial && !trial.closed && capacityPause(paused?.code) ? trialCutoff(trial) : undefined;
+}
+
 function pausedTime(trial: Trial, now: number) {
-  const limit = Date.parse(trial.started) + 60 * dayMs;
+  const limit = trialCutoff(trial);
   return trial.capacityPauses?.reduce((total, interval) =>
     total + Math.max(0, (interval.end ? Date.parse(interval.end) : Math.min(now, limit)) - Date.parse(interval.start)), 0) ?? 0;
 }
 
 function deadline(trial: Trial, now: number) {
-  return Date.parse(trial.started) + Math.min(60 * dayMs, trialDays * dayMs + pausedTime(trial, now));
+  return Math.min(trialCutoff(trial), Date.parse(trial.started) + trialDays * dayMs + pausedTime(trial, now));
 }
 
 function clearPause(state: ClassState, now: number) {
@@ -797,6 +803,7 @@ export type View = {
   suggestedSource: 'trial' | 'history' | null;
   applied?: ClassState['applied'] & { qualifies: boolean };
   paused?: ClassState['paused'];
+  capacityCutoff?: number;
   disabled?: ClassState['disabled'];
   dismissed: boolean;
   undone: boolean;
@@ -915,7 +922,7 @@ export function availability(snapshot: Snapshot, facts: ReadFacts, file = readAd
       separation: current && trial.basis === 'requested' ? trialResult(state, file, classRuns(cls.name))?.separation : undefined,
       candidate: current ? trial.candidate : undefined, applied: state.applied?.level,
       next: valid && !state.paused ? state.applied?.level ?? (trial.closed ? trial.saved : 'random') : route?.effort ?? 'default',
-      paused: state.paused, neighbours: eligibility.neighbours, eligibility,
+      paused: state.paused, capacityCutoff: capacityCutoff(state), neighbours: eligibility.neighbours, eligibility,
       modes: { off: true, recommend: true, history: true, experiment, automatic },
       reasons: { experiment: eligibility.reason, automatic: automatic ? undefined : 'winner_required' } };
   });
@@ -1087,7 +1094,7 @@ export function adaptiveView(className: string, facts: Context = {}, snapshot = 
     model, provider,
     next, suggested, suggestedSource: suggested ? state.mode === 'recommend' ? 'history' : 'trial' : null,
     applied: state.applied && { ...state.applied, runs: undefined, qualifies },
-    paused: state.paused, disabled: state.disabled, prior: state.prior,
+    paused: state.paused, capacityCutoff: capacityCutoff(state), disabled: state.disabled, prior: state.prior,
     dismissed: Boolean(result && state.dismissed === result.evidence),
     undone: Boolean(state.undone),
     trial: state.trial && { ...state.trial, pausedMs: pausedTime(state.trial, now), pairs: {
