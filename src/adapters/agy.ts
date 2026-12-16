@@ -118,7 +118,7 @@ async function listModels(account: Account, job?: Pick<Job, 'signal' | 'cwd'>): 
   }
   const cliVersion = await localVersion(account, job);
   const config = await command(account, '/config', [], job).catch(() => undefined);
-  const setting = config && effortSetting(config.config ?? config);
+  const setting = config && effortSetting('agy', config.config ?? config, true);
   const effortOverride = !config || !!setting;
   return models.map(entry => ({ ...entry, cliVersion, effortOverride, setting }));
 }
@@ -407,7 +407,7 @@ export async function probeAgy(
     if (route.model) {
       const effort = await command(account, '/effort', ['--model', route.model], job);
       const { efforts, comparison } = validateModel([agyModel(route.model, route.model, effort)], route);
-      const setting = effortSetting(config);
+      const setting = effortSetting('agy', config, !!route.effort);
       return { ok: true, windows: usage.windows, efforts, comparison,
         cliVersion: await localVersion(account, job), effortOverride: !!setting, setting };
     }

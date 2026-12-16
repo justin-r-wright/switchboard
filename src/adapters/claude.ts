@@ -526,7 +526,7 @@ async function runTurn(process: Process, lines: AsyncIterableIterator<string>, p
 
 export const claude: Adapter = {
   async listModels(account) {
-    return claudeLaunchPolicy(account).use(undefined, async launch => {
+    return claudeLaunchPolicy(account, undefined, true).use(undefined, async launch => {
       const identity = await authenticate(launch);
       const { models, cliVersion, effortOverride, setting } = await controls(launch, identity, false);
       return modelsFrom(models).models.map(entry => ({ ...entry, cliVersion, effortOverride, setting }));
@@ -550,7 +550,7 @@ const retryMs = 3_000;
 async function check(account: Account, route: Route, job?: Job): Promise<Preflight> {
   let claudeAccountEmail: string | undefined;
   try {
-    const policy = claudeLaunchPolicy(account, job);
+    const policy = claudeLaunchPolicy(account, job, !!route.effort);
     return await policy.use(job?.signal, async launch => {
       const identity = await authenticate(launch, job?.signal);
       if (!job) claudeAccountEmail = identity.email;

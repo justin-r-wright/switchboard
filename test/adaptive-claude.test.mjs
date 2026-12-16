@@ -68,6 +68,30 @@ test('Claude lists actual IDs, resolves the alias and labels unverified streams 
   assert.equal(sent()[0].model, model);
 });
 
+test('Claude catalog and preflight ignore only saved effort defaults with explicit effort', async t => {
+  const { config } = fixture(t);
+  const account = absoluteAccount(config.accounts[0]);
+  const route = config.classes[0].routes[0];
+  const defaults = { effortLevel: 'high', modelSettings: { [model]: { effortLevel: 'xhigh' } } };
+  for (const [settings, expected] of [
+    [defaults, undefined],
+    [{ ...defaults, env: { CLAUDE_CODE_EFFORT_LEVEL: 'low' } }, 'CLAUDE_CODE_EFFORT_LEVEL'],
+    [{ ...defaults, modelSettings: { [model]: { effortLevel: 'high', thinkingBudget: 10 } } }, 'thinkingBudget'],
+    [{ ...defaults, nested: { effortLevel: 'low' } }, 'effortLevel'],
+    [{ ...defaults, showThinking: false }, 'thinking'],
+  ]) {
+    writeFileSync(join(account.home, 'settings.json'), JSON.stringify(settings));
+    const entry = (await provider.listModels(account)).find(m => m.id === route.model);
+    const check = await provider.preflight(account, route);
+    assert.equal(check.ok, true);
+    for (const result of [entry, check]) {
+      assert.equal(result.setting, expected);
+      assert.equal(result.effortOverride, !!expected);
+    }
+    if (!expected) assert.equal((await provider.preflight(account, { ...route, effort: null })).setting, 'effortLevel');
+  }
+});
+
 // Two successful root streams on one exact model. The fake omits fields set to null.
 const observed = { version: '2.1.348', requested: ['low', 'medium'], init: null, result: null };
 

@@ -1367,8 +1367,13 @@ async function catalogFixture(t, signedIn) {
   process.env.PATH = f.root + ':' + previousPath;
   t.after(() => { process.env.PATH = previousPath; });
   const path = (id, file) => join(f.configHome, 'switchboard', accounts.find(a => a.id === id).home, file);
-  for (const { id } of accounts) {
-    writeFileSync(path(id, 'adaptive.json'), JSON.stringify({ model: 'claude-opus-example', efforts: ['high', 'medium'] }));
+  for (const { id, provider } of accounts) {
+    const model = 'claude-opus-example';
+    if (provider === 'claude') {
+      writeFileSync(path(id, 'settings.json'), JSON.stringify({ effortLevel: 'medium', modelSettings: { [model]: { effortLevel: 'high' } } }));
+    }
+    writeFileSync(path(id, 'adaptive.json'), JSON.stringify(provider === 'agy'
+      ? { config: { config: { useG1Credits: false, showThinking: false } } } : { model, efforts: ['high', 'medium'] }));
     if (!signedIn) writeFileSync(path(id, 'usage-recovery'), 'signed-out');
   }
   const signIn = () => {
