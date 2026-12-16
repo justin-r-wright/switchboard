@@ -179,8 +179,31 @@ test('Claude group eligibility, exact model, observed history and assigned pair 
     assert.match(await results.innerText(), /Medium is no longer applied. High runs next/);
     assert.equal(await results.getByRole('button', { name: /Undo/ }).count(), 0);
     await show(100, 100, { automatic: true });
+    const checkEventName = async (text, live) => {
+      if (width !== 375) return;
+      const event = results.locator('.events .event').filter({ hasText: text });
+      const summary = event.locator('.adp-help-level > summary');
+      await summary.press('Enter');
+      await event.locator('.adp-help-level[open] p').waitFor();
+      const layout = await event.locator('.row > b').evaluate(label => {
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        const undo = label.parentElement.querySelector('button')?.getBoundingClientRect();
+        return { name: label.textContent, lines: range.getClientRects().length,
+          right: range.getBoundingClientRect().right, undoLeft: undo?.left };
+      });
+      assert.equal(layout.name, 'sample-8');
+      assert.equal(layout.lines, 1, text + ' class name should fit on one line');
+      if (live) assert.ok(layout.right < layout.undoLeft, 'class name should clear Undo');
+      else assert.equal(layout.undoLeft, undefined);
+      if (process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) await event.screenshot({
+        path: join(process.env.SWITCHBOARD_BROWSER_SCREENSHOTS, live ? 'winner-375.png' : 'undo-375.png') });
+      await summary.press('Space');
+    };
+    await checkEventName('Trial winner', true);
     await results.locator('#adaptive-results-undo').click();
     await results.getByText(/You chose Undo/).first().waitFor();
+    await checkEventName('You chose Undo', false);
     await results.locator('#adaptive-results-stop').click();
     await results.getByText(/Earlier trial/).first().waitFor();
     assert.doesNotMatch(await results.innerText(), /quality and time checks decide/);
