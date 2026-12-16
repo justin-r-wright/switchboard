@@ -44,12 +44,12 @@ export function modelCatalogs(onReady: () => void) {
     try { cacheManualCatalog(config, account, models); } catch { /* missing member evidence defers Manual enrollment */ }
   }
 
-  function read(account: Account) {
+  function read(account: Account, refreshModels = false) {
     const key = connection(account);
     const active = pending.get(key);
     if (active) return active;
     const cached = cache.get(key);
-    if (cached && cached.due > Date.now()) {
+    if (cached && cached.due > Date.now() && (!refreshModels || !cached.models)) {
       return cached.models ? Promise.resolve(cached.models) : Promise.reject(new Error('Model list unavailable'));
     }
     if (pending.size >= maxProbes) return;

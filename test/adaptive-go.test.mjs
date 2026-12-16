@@ -286,9 +286,6 @@ for (const field of windows) {
       const capacity = async () => scopedCapacity(f.account, route, (await adapters[provider].preflight(f.account, route)).windows);
       await assert.rejects(f.act({ action: 'resume' }, { ...f.facts, capacity: await capacity() }), AdaptiveConflict);
       meter(field, { percent: 79 });
-      assert.equal((await f.job()).attempts[0].adaptive, undefined);
-      assert.equal(f.view().trial.pairs.jobs, jobs);
-      await f.act({ action: 'resume' }, { ...f.facts, capacity: await capacity() });
       assert.equal((await f.job()).attempts[0].adaptive.kind, 'trial');
     }
     meter(field, { status: 'rate-limited', resetsAt: reset, percent: field === 'monthly' ? undefined : 1 });
@@ -298,7 +295,7 @@ for (const field of windows) {
     assert.ok(log.attempts.every(a => !a.adaptive));
     assert.equal(f.view().paused.code, 'cap');
     assert.equal(f.view().trial.pairs.jobs, 2);
-    assert.equal(f.checks(), 11);
+    assert.equal(f.checks(), 7);
   });
 }
 

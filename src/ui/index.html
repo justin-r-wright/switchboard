@@ -12606,7 +12606,7 @@ const adaptive = (() => {
   const platformNames = { multica: 'Multica', openbot: 'OpenBot', acp: 'ACP', cli: 'CLI' };
   const rules = [
     'Same class, exact model, account, platform, agent when known and input size band.',
-    'Random order within each pair · 100 pairs or 30 days · No early winner or replacement jobs.',
+    'Random order within each pair · 100 pairs or 30 days of active time · No early winner or replacement jobs.',
     '100 assignments per level · At least 90% evaluated each · Coverage gap at most 5 points.',
     'Both levels evaluated in every group · No lower first-pass rate overall or in any group.',
     '95% Wilson bounds · Quality gap at least −5 points, even under the worst case for missing outcomes.',
@@ -12868,7 +12868,7 @@ const adaptive = (() => {
     const bounds = el(
       'div',
       { id: 'boundsAll', hidden: !isTrialMode(target) },
-      'Random order · Up to 100 pairs or 30 days per class · Each job runs once',
+      'Random order · Up to 100 pairs or 30 days of active time per class · Each job runs once',
     );
     let keep = true,
       rows = reviewRows(),
@@ -13487,15 +13487,8 @@ const adaptive = (() => {
     if (item.invalidReason) return 'Levels didn’t differ · ' + name(item.saved) + ' runs';
     const detail = requestedPause(item);
     if (detail) return detail[0];
-    if (item.paused && requested(item) && capacityPause(item)) {
-      const meter = memberName(item, item.paused.member) ?? providerName(item);
-      const reason = item.paused.code === 'cap' ? ' at its limit' : item.paused.code === 'unknown_capacity'
-        ? ' usage unknown' : ' has ' + Math.round(item.paused.remaining ?? item.eligibility.remaining) + '% left';
-      return meter + reason + ' · ' + name(item.saved) + ' runs next';
-    }
-    if (item.paused) return ['low_capacity', 'unknown_capacity', 'cap'].includes(item.paused.code)
-      ? item.eligibility.reason ? explanation(item)[0] : providerName(item) + ' has ' + Math.round(item.eligibility.remaining) + '% left'
-      : pauseReason(item, item.paused.code);
+    if (capacityPause(item)) return capacityStatus(item);
+    if (item.paused) return pauseReason(item, item.paused.code);
     if (item.applied || item.undone) return name(item.next) + ' runs next';
     if (item.closed && !item.winner) return 'No winner · ' + name(item.saved) + ' still runs';
     if (item.mode === 'experiment') return name(item.saved) + ' vs ' + name(item.candidate) +
@@ -13848,8 +13841,8 @@ const adaptive = (() => {
       if (view.paused.code === 'mismatch') {
         return [`Paused because ${pauseReason(view, 'mismatch')}. That job doesn’t count. ${name(view.saved)} runs next.`, true];
       }
-      if (view.resume && capacityPause(view)) return ['Paused · ' + resumeReason(view) +
-        (requested(view.trial) ? ' ' + name(view.saved) + ' runs next.' : ''), true];
+      if (view.resume && capacityPause(view)) return ['Paused · ' + capacityStatus(view) +
+        '. ' + name(view.saved) + ' runs next.', true];
       if (view.mode === 'automatic') {
         return [`Automatic paused because ${pauseReason(view, view.paused.code)}. ${name(view.saved)} runs next.`, true];
       }
@@ -13950,6 +13943,25 @@ const adaptive = (() => {
   }
 
   const capacityPause = view => ['low_capacity', 'unknown_capacity', 'cap'].includes(view.paused?.code);
+
+  function capacityStatus(view) {
+    const { reason, remaining, resetAt, modelOnly } = view.eligibility;
+    const meter = memberName(view, view.paused.member) ?? (modelOnly ? view.model : providerName(view));
+    if (view.result?.decline) return pauseReason(view, 'decline');
+    if (reason && !['low_capacity', 'unknown_capacity', 'cap'].includes(reason)) return explanation(view)[0];
+    if (remaining > 20) return meter + ' ' + Math.round(remaining) + '% left · resumes automatically after checks pass';
+    const reset = resetAt ?? view.paused.resetAt;
+    return meter + (remaining == null ? ' usage unknown' : ' ' + Math.round(remaining) + '% left') +
+      ' · resumes after it’s above 20%' + (Date.parse(reset) > Date.now() ? ' (resets ' + day(reset) + ')' : '');
+  }
+
+  function trialTime(trial) {
+    const minutes = Math.floor(trial.pausedMs / 60000);
+    const duration = !trial.pausedMs ? '0 min' : !minutes ? 'less than a minute' :
+      [Math.floor(minutes / 1440) + 'd', Math.floor(minutes / 60) % 24 + 'h', minutes % 60 + 'm']
+        .filter(part => !part.startsWith('0')).join(' ');
+    return '30 days of active time · ' + duration + ' paused for usage · 60 days maximum';
+  }
 
   function resumeReason(view) {
     const { reason, modelOnly, remaining, resetAt } = view.eligibility;
@@ -14180,7 +14192,7 @@ const adaptive = (() => {
               checked: level === picked, disabled: busy,
               onchange: () => { local.levels = level; refresh(prefix + '-choice-' + level); },
             }), name(level))))),
-        el('p', { class: 'adp-minor', id: prefix + '-bounds' }, pair + ' · Up to 100 pairs or 30 days · Each job runs once'),
+        el('p', { class: 'adp-minor', id: prefix + '-bounds' }, pair + ' · Up to 100 pairs or 30 days of active time · Each job runs once'),
         rulesBlock(prefix + '-rules'),
         el('div', { class: 'row wrap' }, button('Cancel', () => cancel(cls, prefix), { id: prefix + '-cancel' }), start));
     } else if (chosen === 1 && index !== 1) {
@@ -14497,6 +14509,7 @@ const adaptive = (() => {
       el('section', { class: 'card adp adp-card', 'aria-labelledby': prefix + '-heading' },
         el('div', { class: 'between adp-filter' }, scope || el('span'), picker),
         el('div', { class: 'adp-status' }, switcher),
+        !historyOnly && view.trial && el('p', { class: 'adp-minor' }, trialTime(view.trial)),
         notice(cls), report(cls, view, prefix, true)),
       automaticChanges(view), body);
   }
@@ -14517,7 +14530,8 @@ const adaptive = (() => {
         const why = { invalid: 'Levels stopped differing', quality: level + ' fell below the quality limit', undo: 'You chose Undo · Now Custom',
           stop: 'Stopped on this class', stop_all: 'Stop & revert all', route_changed: 'Primary route changed' }[event.reason]
           ?? 'All classes set to ' + modeName(event.reason);
-        const line = event.reason === 'winner' ? saved + ' → ' + level + ' · Trial winner' : 'back to ' + saved + ' · ' + why;
+        const line = event.reason === 'resumed' ? `Resumed automatically: ${providers[event.provider]} back to ${Math.round(event.remaining)}%`
+          : event.reason === 'winner' ? saved + ' → ' + level + ' · Trial winner' : 'back to ' + saved + ' · ' + why;
         const help = 'undo-explain-' + index;
         return el('div', { class: 'event' }, el('div', { class: 'row wrap' },
           el('span', { class: 'muted' }, day(event.at)), el('b', {}, event.class),

@@ -422,9 +422,9 @@ test('Adaptive Thinking decisions across edits, tab changes and account checks',
         notes.every((n) =>
           remaining === undefined
             ? /hasn.t reported|unknown|unavailable|not reported/i.test(n) && !/has (?:10|0)% left/.test(n)
-            : remaining === 0 ? n.includes('Codex hit its usage limit. You can resume ' +
-              (resetsAt ? 'after it resets Mon, Jan 18, 2038, 7:14 PM PST.' : 'once it reports more than 20%.'))
-            : n.includes(remaining + '% left'),
+            : remaining > 20 ? n.includes(remaining + '% left') && n.includes('resumes automatically')
+            : n.includes('Paused · Codex ' + remaining + '% left · resumes after it’s above 20%' +
+              (resetsAt ? ' (resets Jan 18)' : '')),
         ),
         { api: current.resume, old: current.paused.remaining, notes },
       );

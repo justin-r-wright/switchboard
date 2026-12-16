@@ -221,8 +221,6 @@ test('only shared and matching family meters govern, and only the paused member 
     await assert.rejects(f.act({ action: 'resume' }, context), AdaptiveConflict);
   }
   family(79, 0);
-  assert.equal((await f.job()).attempts[0].adaptive, undefined);
-  await f.act({ action: 'resume' }, facts(f.config, [0, 21]));
   assert.equal((await f.job()).attempts[0].adaptive.kind, 'trial');
   f.setup(1, { windows: { seven_day_opus: windows(1).five_hour } });
   assert.equal((await f.job()).attempts[0].adaptive, undefined);
@@ -515,4 +513,17 @@ test('requested group passes 100 pairs, applies manually or automatically and re
     assert.equal(after.suggested, null);
     assert.equal(readAdaptive().classes.coding.trial.invalid.status, 'invalid');
   }
+});
+
+test('a recovered Claude meter cannot resume across a pinned CLI version change', async t => {
+  const f = await requested(t);
+  await f.start();
+  f.setup(0, { windows: { five_hour: { utilization: 93 } } });
+  await f.job();
+  assert.equal(f.view().paused.code, 'low_capacity');
+  f.setup(0, { windows: { five_hour: { utilization: 10 } } });
+  writeFileSync(join(absoluteAccount(f.config.accounts[0]).home, 'cli-version'), '2.1.348');
+  assert.equal((await f.job()).attempts[0].adaptive, undefined);
+  assert.equal(f.view().paused.code, 'low_capacity');
+  assert.equal(f.view().changes, undefined);
 });

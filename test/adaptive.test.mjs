@@ -1477,3 +1477,147 @@ test('catalog timer retries without a save, refreshes at six hours and stops wit
   assert.deepEqual(readFileSync(join(home, 'agy-calls'), 'utf8').trim().split('\n'),
     Array(3).fill(['models', '/effort', '/effort', '/config']).flat());
 });
+
+test('a fresh primary preflight resumes an existing v2 usage pause past day 30, once', async t => {
+  const f = isolate(t);
+  const start = Date.now() - 34 * dayMs;
+  const at = new Date(start + 27 * dayMs).toISOString();
+  seedTrial(f.stateHome, { start, pairs: 1, closed: false, classState: { paused: { code: 'low_capacity', at, remaining: 7 } } });
+  const trial = f.view().trial;
+  assert.equal(trial.closed, undefined);
+  assert.ok(Date.parse(trial.ends) >= start + 37 * dayMs);
+  await f.job();
+  assert.equal(lastRun().attempts[0].adaptive.kind, 'trial');
+  await f.job();
+  const view = f.view();
+  assert.equal(view.paused, undefined);
+  assert.equal(view.source.kind, 'custom');
+  assert.equal(view.changes.length, 1);
+  const [event] = view.changes;
+  assert.equal(event.reason, 'resumed');
+  assert.equal(event.remaining, 95);
+  assert.deepEqual(view.trial.capacityPauses, [{ start: at, end: event.at }]);
+  assert.equal(Date.parse(view.trial.ends), start + 30 * dayMs + (Date.parse(event.at) - Date.parse(at)));
+});
+
+test('manual Resume credits multiple pauses exactly and a continuing pause expires at day 60', async t => {
+  const f = isolate(t);
+  const start = Date.now() - 12 * dayMs;
+  const iso = day => new Date(start + day * dayMs).toISOString();
+  const { file, runs, trial } = seedTrial(f.stateHome, { start, pairs: 2, closed: false,
+    classState: { paused: { code: 'unknown_capacity', at: iso(9) } } });
+  trial.capacityPauses = [{ start: iso(1), end: iso(3) }];
+  writeState(f.stateHome, runs, file);
+  const view = now => adaptiveView('coding', { ...facts(), now: Date.parse(iso(now)) });
+  const current = view(12);
+  assert.equal(current.trial.ends, iso(35));
+  assert.equal(view(59).trial.ends, iso(60));
+  assert.equal(view(60).trial.closed.reason, 'time');
+  assert.equal(view(60).resume, undefined);
+  await adaptiveAction('coding', current.revision, current.configRevision, { action: 'resume' }, { ...facts(), now: start + 12 * dayMs });
+  assert.equal(view(20).trial.ends, iso(35));
+  assert.equal(view(20).changes, undefined);
+});
+
+test('a good primary reading cannot clear a mismatch or extend its deadline', async t => {
+  const f = isolate(t);
+  const { trial } = seedTrial(f.stateHome, { pairs: 1, closed: false,
+    classState: { paused: { code: 'mismatch', at: new Date(Date.now() - dayMs).toISOString() } } });
+  await f.job();
+  assert.equal(lastRun().attempts[0].adaptive, undefined);
+  assert.equal(f.view().paused.code, 'mismatch');
+  assert.equal(f.view().trial.ends, trial.ends);
+});
+
+test('reset checks share the account, retry slowly, and reject stale, unknown and exactly 20%', async t => {
+  const { capacityScheduler } = await import('../dist/ui/capacity.js');
+  const { primaryKey } = await import('../dist/adaptive-policy.js');
+  const { usageCacheMs } = await import('../dist/usage.js');
+  const config = adaptiveConfig();
+  config.classes[1].routes = config.classes[0].routes;
+  const f = isolate(t, config);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const resetAt = new Date(now + 5000).toISOString();
+  const { runs, file } = seedTrial(f.stateHome, { pairs: 0, closed: false,
+    classState: { paused: { code: 'cap', at: new Date(now - 120000).toISOString(), resetAt } } });
+  file.mode = 'automatic';
+  file.classes.review = structuredClone(file.classes.coding);
+  file.classes.review.source = { kind: 'follows' };
+  file.classes.review.route = primaryKey(settingsSnapshot().config, config.classes[1]);
+  file.classes.review.trial.id = 't_review';
+  writeState(f.stateHome, runs, file);
+  let calls = 0;
+  let reading;
+  const scheduler = capacityScheduler(async account => {
+    assert.equal(account.id, 'codex');
+    calls++;
+  }, () => reading);
+  t.after(() => scheduler.close());
+  await scheduler.run();
+  assert.equal(calls, 0);
+  now += 5000;
+  for (const [remaining, age] of [[95, usageCacheMs], [undefined, 0], [20, 0], [21, 0]]) {
+    reading = { ...facts({ remaining }), checkedAt: now - age };
+    const before = calls;
+    await scheduler.run();
+    await scheduler.run();
+    assert.equal(calls, before + 1);
+    const states = Object.values(readAdaptive().classes);
+    assert.ok(states.every(state => !!state.paused === (remaining !== 21)));
+    now += 15 * 60000;
+  }
+  await scheduler.run();
+  assert.equal(calls, 4);
+  assert.equal(f.view().changes.length, 2);
+  assert.equal(f.view('review').source.kind, 'follows');
+  assert.equal(f.view('review').trial.pairs.jobs, 0);
+});
+
+test('Settings catches a missed cap reset with a fake Codex check and no job', async t => {
+  const f = isolate(t);
+  const now = Date.now();
+  seedTrial(f.stateHome, { pairs: 1, closed: false, classState: {
+    paused: { code: 'cap', at: new Date(now - 60000).toISOString(), resetAt: new Date(now - 1).toISOString() },
+  } });
+  const { call } = await startApi(t);
+  const start = performance.now();
+  for (;;) {
+    const view = await (await call('adaptive?class=coding')).json();
+    if (!view.paused) {
+      assert.equal(view.trial.pairs.jobs, 2);
+      assert.equal(view.changes[0].remaining, 95);
+      assert.equal(view.changes[0].reason, 'resumed');
+      break;
+    }
+    assert.ok(performance.now() - start < 10000, 'scheduled check should complete');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+});
+
+test('a cap reset alone is insufficient when the primary catalog or route changed', async t => {
+  const { recheckCapacity } = await import('../dist/adaptive-state.js');
+  const f = isolate(t);
+  seedTrial(f.stateHome, { pairs: 1, closed: false, classState: {
+    paused: { code: 'cap', at: new Date(Date.now() - 1000).toISOString() },
+  } });
+  const read = () => ({ ...facts(), checkedAt: Date.now() });
+  const { revision } = settingsSnapshot();
+  await recheckCapacity(revision, ['coding'], () => ({ ...read(), catalog: facts(undefined, ['medium', 'xhigh']).catalog }));
+  assert.equal(f.view().paused.code, 'cap');
+  f.save(adaptiveConfig({ home: 'adaptive-other' }));
+  await recheckCapacity(revision, ['coding'], read);
+  assert.equal(readAdaptive().classes.coding.paused.code, 'cap');
+  assert.equal(f.view().changes, undefined);
+});
+
+test('a malformed capacity pause cannot schedule usage reads', async t => {
+  const { capacityScheduler } = await import('../dist/ui/capacity.js');
+  const f = isolate(t);
+  seedTrial(f.stateHome, { pairs: 0, closed: false, classState: { paused: { code: 'cap', at: 'unknown' } } });
+  let calls = 0;
+  const scheduler = capacityScheduler(async () => { calls++; }, () => facts());
+  t.after(() => scheduler.close());
+  await scheduler.run();
+  assert.equal(calls, 0);
+});

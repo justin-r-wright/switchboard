@@ -395,6 +395,7 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
     await where(page).locator(`#${prefix}-resume`).waitFor();
     assert.equal(await page.locator(`#${prefix}-resume`).isDisabled(), true, `${prefix} keeps Resume off at 10%`);
   }
+  await results(page).getByText(/30 days of active time · .* paused for usage · 60 days maximum/).waitFor();
   await shot(page, '#adaptive-results', 'adaptive-paused-low');
   const viewNow = await (await fetch(url + '/api/adaptive?class=coding', { headers })).json();
   assert.equal(viewNow.resume.allowed, false);
@@ -408,6 +409,12 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
     await go(page);
     await page.waitForFunction(selector => document.querySelector(selector)?.disabled === false, `#${prefix}-resume`);
   }
+
+  await job('capacity-recovered');
+  await page.reload();
+  await analytics(page);
+  await ready(results(page), 'Resumed automatically: Codex back to 95%');
+  assert.equal(await page.locator('#adaptive-results-resume').count(), 0);
 
   // A route edit wins over any older decision.
   const edited = adaptiveConfig({ effort: 'high' });
