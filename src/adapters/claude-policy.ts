@@ -614,7 +614,7 @@ function fileIdentity(path: string) {
   }
 }
 
-export function claudeLaunchPolicy(account: Account, job?: Job) {
+export function claudeLaunchPolicy(account: Account, job?: Job, explicitEffort = false) {
   const bin = resolveBinary(account, job?.cwd);
   const signature = fileIdentity(bin);
   let home: string;
@@ -672,13 +672,13 @@ export function claudeLaunchPolicy(account: Account, job?: Job) {
   }
 
   // The preflight binding also checks this snapshot before and during execution.
-  let effortOverride = effortSetting(settings);
+  let effortOverride = effortSetting('claude', settings, explicitEffort);
   let sharedHomeSignature: string | null | undefined;
   function verify(cwd: string) {
     if (resolveBinary(account, job?.cwd) !== bin || fileIdentity(bin) !== signature) throw binaryChanged();
     try {
       const current = localSettings(selected, cwd, Boolean(job), env.HOME, source => {
-        effortOverride ||= effortSetting(source);
+        effortOverride ||= effortSetting('claude', source, explicitEffort);
       }) ?? null;
       if (sharedHomeSignature !== undefined && current !== sharedHomeSignature) {
         throw claudeRefusal('shared Claude home settings changed during the check. Retry the route.');
@@ -721,6 +721,7 @@ export function claudeLaunchPolicy(account: Account, job?: Job) {
         account: selected,
         cwd: workdir,
         version: parts[0],
+        explicitEffort,
         get effortOverride() { return effortOverride; },
         settingsArgs: ['--settings', path],
         mcpArgs: ['--strict-mcp-config', '--mcp-config', mcpPath],
@@ -738,6 +739,7 @@ export function claudeLaunchPolicy(account: Account, job?: Job) {
 
 export type ClaudeLaunchPolicy = ReturnType<typeof claudeLaunchPolicy>;
 export type ClaudeLaunch = {
+  explicitEffort: boolean;
   effortOverride?: string;
   account: Account;
   cwd: string;
@@ -774,14 +776,14 @@ export function verifyClaudeSettings(response: Settings, policy: ClaudeLaunch) {
     };
   }
   const seen = new Set<string>();
-  let override = effortSetting(response.effective);
+  let override = effortSetting('claude', response.effective, policy.explicitEffort);
   let accountSettings: Settings | undefined;
   for (const source of response.sources) {
     if (!dictionary(source) || typeof source.source !== 'string' || !sources.has(source.source) ||
         seen.has(source.source) || !dictionary(source.settings)) {
       throw claudeRefusal('the CLI returned unsupported or incomplete settings sources.');
     }
-    override ||= effortSetting(source.settings);
+    override ||= effortSetting('claude', source.settings, policy.explicitEffort);
     seen.add(source.source);
     if (source.source === 'flagSettings') {
       if (!hasLock(source.settings)) {

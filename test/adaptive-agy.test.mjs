@@ -84,6 +84,27 @@ test('agy 1.5.31 reports a model at init and thinking token counts, but no execu
   assert.deepEqual(sent().map(r => r.effort), ['high', 'xhigh']);
 });
 
+test('agy catalog and preflight ignore only the root thinking display preference with explicit effort', async t => {
+  const { account, setup } = fixture(t);
+  for (const [settings, expected] of [
+    [{ showThinking: false }, undefined],
+    [{ showThinking: true }, undefined],
+    [{ showThinking: true, thinkingEnabled: false }, 'thinkingEnabled'],
+    [{ showThinking: false, effortLevel: 'high' }, 'effortLevel'],
+    [{ nested: { showThinking: true } }, 'thinking'],
+  ]) {
+    setup({ config: { config: { useG1Credits: false, ...settings } } });
+    const [entry] = await adapters.agy.listModels(account);
+    const check = await adapters.agy.preflight(account, route);
+    assert.equal(check.ok, true);
+    for (const result of [entry, check]) {
+      assert.equal(result.setting, expected);
+      assert.equal(result.effortOverride, !!expected);
+    }
+    if (!expected) assert.equal((await adapters.agy.preflight(account, { ...route, effort: null })).setting, 'thinking');
+  }
+});
+
 test('agy lists only actual neighbours and keeps lookup and stream echoes out of evidence', async t => {
   const { account, setup, job, sent } = fixture(t);
   const catalog = await adapters.agy.listModels(account);
