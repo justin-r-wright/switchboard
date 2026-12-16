@@ -56,10 +56,16 @@ test('Claude group eligibility, exact model, observed history and assigned pair 
     assert.equal(await rows.getByText('Off', { exact: true }).count(), 15);
     const panel = page.locator('#adaptive-panel');
     const checkDisclosureHeights = async (scope, section, minimumCount) => {
-      const heights = await scope.locator('.adp-help-level > summary').evaluateAll(nodes =>
-        nodes.map(node => node.getBoundingClientRect().height));
+      // A refresh can replace the disclosures. Find and measure them in the same frame.
+      const rendered = await page.waitForFunction(({ scope, minimumCount }) => {
+        const nodes = document.querySelectorAll(scope + ' .adp-help-level > summary');
+        if (nodes.length < minimumCount) return false;
+        const heights = Array.from(nodes, node => node.getBoundingClientRect().height);
+        return heights.every(height => height > 0) && heights;
+      }, { scope, minimumCount });
+      const heights = await rendered.jsonValue();
+      await rendered.dispose();
       t.diagnostic(`${section} at ${width}px: ${heights.join(', ')}px`);
-      assert.ok(heights.length >= minimumCount, `Missing disclosure in ${section}`);
       assert.ok(heights.every(height => height >= (width === 375 ? 44 : 40)), `Small disclosure in ${section} at ${width}px`);
     };
     await rows.nth(8).click();
@@ -72,7 +78,7 @@ test('Claude group eligibility, exact model, observed history and assigned pair 
       assert.equal(row.modes.experiment, true);
     }
     assert.match(await panel.innerText(), /Each account’s jobs are paired only with its own/);
-    await checkDisclosureHeights(panel, 'Setup', 1);
+    await checkDisclosureHeights('#adaptive-panel', 'Setup', 1);
     await panel.locator('.adp-help-level summary').press('Space');
     assert.match(await panel.innerText(), /Claude Code doesn’t report the level it ran/);
     await panel.locator('#adaptive-mode-experiment').press('Space');
@@ -155,7 +161,7 @@ test('Claude group eligibility, exact model, observed history and assigned pair 
     assert.match(open, /Yes[\s\S]*9 of 10 pairs[\s\S]*p 0.011/);
     assert.match(open, /quality and time checks decide/);
     const proxy = results.getByText('Output tokens as a proxy');
-    await checkDisclosureHeights(results, 'Trial results', 2);
+    await checkDisclosureHeights('#adaptive-results', 'Trial results', 2);
     await proxy.press('Enter');
     assert.match(await results.innerText(), /Longer answers raise them too/);
     await proxy.press('Space');
@@ -165,7 +171,7 @@ test('Claude group eligibility, exact model, observed history and assigned pair 
     const decided = await show(100, 100, { automatic: true });
     assert.match(decided, /Median \+20% · p < 0.001/);
     assert.match(decided, /High → Medium · Trial winner/);
-    await checkDisclosureHeights(results.locator('.events'), 'Automatic changes', 1);
+    await checkDisclosureHeights('#adaptive-results .events', 'Automatic changes', 1);
     assert.doesNotMatch(decided, /quality and time checks decide/);
     // Lost separation must also withdraw the previously live Undo.
     const applied = readAdaptive();
