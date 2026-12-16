@@ -52,14 +52,24 @@ export function scopedCapacity(account: Account, route: Route, windows: Window[]
   return { remaining, modelOnly: !!lowest.appliesTo, code: remaining <= 20 ? 'low_capacity' : undefined };
 }
 
-type MemberFacts = { catalog?: Model[] | null; capacity?: Capacity };
+export type CatalogCheck = {
+  account: string; status: 'checking' | 'checked' | 'failed'; retryAt?: string; timeoutSeconds?: number;
+  code?: 'signed_out' | 'identity_mismatch' | 'blocked' | 'cli_missing' | 'timeout' | 'unreadable' | 'unavailable' | 'other';
+};
+type MemberFacts = { check?: CatalogCheck; catalog?: Model[] | null; capacity?: Capacity };
 export type Facts = MemberFacts & { members?: MemberFacts[]; selected?: number };
 type Reason = 'no_route' | 'group' | Provider | 'unchecked' | 'failed' | 'default' | 'ultra' | 'persistent' |
   'version_unknown' | 'group_models' | 'group_levels' | 'override' | 'unranked' | 'singleton' | 'unconfirmed' | 'unsupported' | Capacity['code'];
-export type Eligibility = Capacity & { ok: boolean; reason?: Reason; neighbours: string[]; catalogRevision?: string;
+export type Eligibility = Capacity & { checks?: CatalogCheck[]; ok: boolean; reason?: Reason; neighbours: string[]; catalogRevision?: string;
   ordered?: string[]; setting?: string; basis?: Basis; versions?: string[]; member?: number; provider?: Provider; exactModel?: string };
 
 export function primaryEligibility(config: Config, cls: Class, facts: Facts, pausedMember?: number): Eligibility {
+  const checks = (facts.members ?? [facts]).flatMap(member => member.check ?? []);
+  const result = evaluatePrimary(config, cls, facts, pausedMember);
+  return checks.length ? { ...result, checks } : result;
+}
+
+function evaluatePrimary(config: Config, cls: Class, facts: Facts, pausedMember?: number): Eligibility {
   const route = cls.routes[0];
   const unavailable = (reason: Reason) => ({ ok: false, reason, neighbours: [] });
   if (!route) return unavailable('no_route');

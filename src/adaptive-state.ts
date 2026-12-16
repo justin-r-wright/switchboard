@@ -712,6 +712,31 @@ type Snapshot = ReturnType<typeof settingsSnapshot>;
 
 // One config/state snapshot for the list. Read runs only if a current decision needs evaluation.
 type ReadFacts = (snapshot: Snapshot, cls: Class) => Facts;
+
+// Either independent read can arrive last. Recheck the standing choice and capacity
+// under the same locks as dispatch. Never restart an existing trial or change a custom class.
+export async function enrollWaiting(facts: ReadFacts) {
+  if (!trialMode(readAdaptive().mode)) return;
+  await withConfigWrite(() => withLock(adaptivePath(), () => {
+    const file = readAdaptive();
+    if (!trialMode(file.mode)) return;
+    const snapshot = settingsSnapshot({ readOnly: true });
+    let changed = false;
+    for (const cls of snapshot.config.classes) {
+      const prior = file.classes[cls.name];
+      if (prior && (prior.source?.kind !== 'follows' || trialMode(prior.mode) || prior.trial?.invalid)) continue;
+      const eligibility = primaryEligibility(snapshot.config, cls, facts(snapshot, cls));
+      if (!eligibility.ok) continue;
+      const state = currentClass(file, snapshot.config, cls, eligibility, Date.now());
+      if (state.mode !== 'experiment') continue;
+      state.revision++;
+      file.classes[cls.name] = state;
+      changed = true;
+    }
+    if (changed) atomicJson(adaptivePath(), file);
+  }));
+}
+
 export function availability(snapshot: Snapshot, facts: ReadFacts, file = readAdaptive()) {
   const { config, revision: configRevision } = snapshot;
   let trials = false;
