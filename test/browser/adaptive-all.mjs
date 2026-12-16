@@ -30,6 +30,10 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
   saveConfig(config);
   makeCodexHomes(process.env.XDG_CONFIG_HOME, config);
   const before = readFileSync(configPath());
+  // A signed-out catalog retries after one minute, changing the snapshot
+  // mid-selection on slower runs. Drive stale revisions explicitly below.
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   const secret = 'a'.repeat(64);
   const { server } = createUiServer({ secret, latest: async () => undefined });
   server.listen(0, '127.0.0.1');
