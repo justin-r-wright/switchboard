@@ -24,6 +24,7 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
   process.env.XDG_CONFIG_HOME = join(root, 'config');
   process.env.XDG_STATE_HOME = join(root, 'state');
   const config = allClassesConfig();
+  config.accounts.find(account => account.id === 'one').home = 'one-signed-out';
   config.classes[0].name = 'compose';
   config.classes[8].name = 'triage';
   saveConfig(config);
@@ -90,6 +91,7 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
     assert.equal(await page.locator('[aria-label="Trials"] li').count(), 7);
     assert.equal(await page.locator('[aria-label="Recommend"] li').count(), 8);
     await expectText('#summaryAll', '7 classes start a trial. 8 use Recommend.');
+    await expectText('.cause', 'Couldn’t check models · Not signed in');
     const options = page.locator('input[name=pair0]');
     assert.ok(await options.first().isChecked());
     await options.first().press('ArrowRight');
@@ -288,7 +290,7 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
       await shot('production-' + mode);
     }
     await rows.nth(1).click();
-    await expectText('#adaptive-panel', 'Codex’s model list doesn’t include Max for gpt-6.2-sol. Check models again, or save a level it lists.');
+    await expectText('#adaptive-panel', 'Codex’s model list doesn’t include Max for gpt-6.2-sol. Save a level it lists to compare.');
     await back();
     await compose.click();
     await expectText('#adaptive-eligibility', 'Experiment · Codex isn’t confirming which model and level ran');

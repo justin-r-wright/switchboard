@@ -67,7 +67,7 @@ test('Gemini requested trial, unconfirmed history and synthetic pair at both wid
     assert.equal(await rows.getByText('Off', { exact: true }).count(), 15);
     const panel = page.locator('#adaptive-panel');
     await rows.nth(14).click();
-    await panel.locator('#adaptive-check').click();
+    assert.equal(await panel.locator('#adaptive-check').count(), 0);
     await panel.locator('#adaptive-mode-experiment:enabled').waitFor();
     assert.ok(await panel.locator('#adaptive-mode-recommend').isEnabled());
     const endpoint = url + '/api/adaptive';

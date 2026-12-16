@@ -4372,7 +4372,7 @@ function queueCatalogs() {
 }
 
 let modelQueue = Promise.resolve();
-async function loadCatalog(id, explicit = false) {
+async function loadCatalog(id) {
   const entry = { loading: true };
   catalog.set(id, entry);
   const pending = modelQueue.then(async () => {
@@ -4383,7 +4383,7 @@ async function loadCatalog(id, explicit = false) {
     entry.loading = false;
     if (catalog.get(id) !== entry) return;
     if (['codex', 'claude', 'agy'].includes(saved.accounts.find(account => account.id === id)?.provider)) await adaptive.catalogChanged(id);
-    if (!explicit && pane === 'classes' && selected && !selectedGroup && !setup) render();
+    if (pane === 'classes' && selected && !selectedGroup && !setup) render();
   });
   modelQueue = pending.catch(() => {});
   return pending;
@@ -12640,7 +12640,7 @@ const adaptive = (() => {
 
   function savedClasses() { return saved?.classes ?? []; }
 
-  let list, listRequest, listRevision, listError;
+  let list, listRequest, listRevision, listError, catalogTimer;
   const hints = {
     Off: 'Saved levels run. No suggestions or trials.',
     Recommend: 'Saved levels run. Suggests a level for each class from past runs.',
@@ -13164,7 +13164,7 @@ const adaptive = (() => {
                 'Recommend · ' + m,
                 p.keptRecs.length > 0 && el('span', { class: 'muted' }, 'Includes ' + p.keptRecs.length + ' Custom'),
               ),
-              items(p.allRecs, (r) => (r.custom && keep ? 'Custom · Keeps Recommend' : explanation(r)[0]), 'Recommend'),
+              items(p.allRecs, (r) => (r.custom && keep ? 'Custom · Keeps Recommend' : sheetReason(r)), 'Recommend'),
               p.rec.length > 0 &&
                 paragraph(
                   p.rec.length === 1
@@ -13303,7 +13303,7 @@ const adaptive = (() => {
     const savedRevision = revision;
     const token = startEdit(cls);
     // Use the fresh capacity check already started by Save. Never let its late
-    // response replace a newer edit, confirmation or check announcement.
+    // response replace a newer edit or confirmation.
     await checked;
     if (revision !== savedRevision || !latestEdit(cls, token)) return;
     await readAvailability();
@@ -13314,6 +13314,7 @@ const adaptive = (() => {
       : r.source.kind === 'custom' ? intro + 'It stays Custom: ' + mode(r) + '.'
       : open(r) ? intro + (edit ? 'Its new trial starts with the next eligible job.' :
         'It follows All classes, so its trial starts with the next eligible job.')
+      : waiting(r) && r.eligibility.reason === 'unchecked' ? intro + 'It uses Recommend while Switchboard reads ' + r.model + '’s levels.'
       : waiting(r) ? (edit ? intro + 'It' : cls + ' saved and') + ' uses Recommend for now: ' + rowReason(r).replace(/\.$/, '') + '.'
       : intro + 'It follows All classes: ' + modeName(r.workspace) + '.';
     toast(el('span', { class: 'adp-save-note', 'aria-hidden': 'true' }, message));
@@ -13327,6 +13328,55 @@ const adaptive = (() => {
     return primaryAccounts(view.class)[ordinal - 1];
   }
 
+  const retryTime = pacificFormat({ hour: 'numeric', minute: '2-digit', hour12: true });
+  function retryLine(check) {
+    const date = new Date(check?.retryAt);
+    if (!Number.isFinite(date.valueOf())) return '';
+    const now = new Date();
+    const day = pacificDay.format(date) === pacificDay.format(now) ? '' : pacificWeekday.format(date) + ' ';
+    const when = date - now < 60000 ? 'in a moment' : day + 'at ' + retryTime.format(date);
+    return ' Switchboard tries again ' + when + '.';
+  }
+
+  function sheetReason(view) {
+    const [label, , cause] = explanation(view);
+    return cause ? label + ' · ' + cause : label;
+  }
+
+  const accountList = new Intl.ListFormat('en');
+  function catalogFailure(view) {
+    const provider = providerName(view);
+    const failures = new Map();
+    for (const check of view.eligibility.checks ?? []) {
+      if (check.status !== 'failed') continue;
+      if (!failures.has(check.code)) failures.set(check.code, []);
+      failures.get(check.code).push(check);
+    }
+    const title = 'Couldn’t check models';
+    if (!failures.size) return [title, title + '.'];
+    const causes = [], lines = [];
+    for (const [code, checks] of failures) {
+      const account = accountList.format(checks.map(check => check.account));
+      const many = checks.length > 1;
+      const seconds = checks[0].timeoutSeconds;
+      const messages = new Map([
+        ['signed_out', ['Not signed in', account + (many ? ' aren’t' : ' isn’t') + ' signed in. Sign in from Terminal.']],
+        ['identity_mismatch', ['Sign-in doesn’t match', account + (many ? ' have sign-ins that don’t match their subscriptions.' :
+          '’s sign-in doesn’t match its subscription.') + ' Sign in again from Terminal.']],
+        ['blocked', ['Account blocked', 'Switchboard blocked ' + account + '. Open Accounts to see why.']],
+        ['cli_missing', [provider + ' didn’t start', provider + ' didn’t start for ' + account + '. Check that ' + provider + ' is installed.']],
+        ['timeout', [provider + ' timed out', provider + ' didn’t list models ' + (seconds ? 'within ' + seconds + ' seconds.' : 'in time.')]],
+        ['unreadable', ['Model list unreadable', 'Switchboard couldn’t read ' + provider + '’s model list. This can happen after a ' + provider + ' update.']],
+        ['unavailable', [provider + ' unavailable', provider + ' is unavailable right now.']],
+      ]);
+      const [cause, reason] = messages.get(code) ?? [provider + ' error', provider + ' returned an error for ' + account + '.'];
+      causes.push(cause);
+      const next = checks.reduce((a, b) => a.retryAt && (!b.retryAt || a.retryAt < b.retryAt) ? a : b);
+      lines.push(title + ' because ' + reason + retryLine(next));
+    }
+    return [title, lines.join(' '), causes.join(' · ')];
+  }
+
   function explanation(view) {
     const { reason, modelOnly, remaining, resetAt } = view.eligibility;
     const model = view.model;
@@ -13335,9 +13385,14 @@ const adaptive = (() => {
     const provider = providerName(view) + (member ? ' on ' + member : '');
     const meter = member ?? (modelOnly ? model : providerName(view));
     const subject = meter + ' has ' + Math.round(remaining) + '% left';
+    if (reason === 'failed') return catalogFailure(view);
+    if (reason === 'unchecked') {
+      const group = waiting(view) && view.provider === 'group' ? ' from each account' : '';
+      return ['Checking models…', 'Switchboard is reading ' + model + '’s levels' + group + '.' +
+        (waiting(view) ? ' Its trial waits for them. You don’t need to do anything.' : '')];
+    }
     if (waiting(view)) {
       const starts = `Its trial starts once ${providerName(view)} reports more than 20%.`;
-      if (reason === 'unchecked') return ['Levels not checked', `Switchboard hasn’t read ${model}’s levels yet. Its trial starts after you check models.`];
       if (reason === 'low_capacity') return [subject, subject + '. Its trial starts above 20%.'];
       if (reason === 'cap') return [meter + ' at its limit', meter + ' hit its usage limit. ' +
         (resetAt ? 'Its trial starts after the reset ' + nowLabel(resetAt, true) + '.' : starts)];
@@ -13345,21 +13400,19 @@ const adaptive = (() => {
     }
     return ({
       no_route: ['Save the route first', 'Save the route first.'],
-      version_unknown: [provider + ' version unknown', `Switchboard couldn’t read ${provider}’s version, so a trial can’t start. Check models to try again.`],
+      version_unknown: [provider + ' version unknown', `Switchboard couldn’t read ${provider}’s version, so a trial can’t start.` + retryLine(view.eligibility.checks?.find(check => check.retryAt))],
       override: ['Local setting can change level', `A local setting can change ${provider}’s level: ${view.eligibility.setting}. Remove it to run a trial.`],
       group_models: ['Group models don’t match', `This group’s accounts don’t all run ${model}, so a trial can’t compare them.`],
       group_levels: ['Group levels don’t match', `This group’s accounts don’t share a level next to ${level}, so there’s nothing to compare.`],
       group: ['Group unavailable', 'This group can’t run a trial.'],
       agy: ['Review Antigravity settings', 'Review Antigravity settings before starting a trial.'],
       'opencode-go': ['No experiments on OpenCode Go yet', 'Switchboard can’t yet confirm which level OpenCode Go ran, so a trial can’t count its jobs.'],
-      unchecked: ['Levels not checked', `Switchboard hasn’t read ${model}’s levels yet.`],
-      failed: ['Couldn’t check models', 'Couldn’t check models. Try again.'],
       default: ['No saved level', `This route uses ${model}’s default level. Save a level on the route to compare it.`],
       ultra: ['Ultra can’t be compared', 'Ultra also delegates tasks on its own, so it changes more than thinking. Trials compare thinking only.'],
       persistent: ['Persistent can’t be compared', 'Persistent keeps working on long tasks, so it changes more than thinking. Trials compare thinking only.'],
       unranked: ['Level order unknown', `Switchboard doesn’t know where ${level} sits among ${model}’s levels, so it can’t pick one to compare.`],
       singleton: [`No level next to ${level}`, `${model} offers only ${level}, so there’s no level to compare it with.`],
-      unsupported: [`${model} doesn’t list ${level}`, `${providerName(view)}’s model list doesn’t include ${level} for ${model}. Check models again, or save a level it lists.`],
+      unsupported: [`${model} doesn’t list ${level}`, `${providerName(view)}’s model list doesn’t include ${level} for ${model}. Save a level it lists to compare.`],
       unconfirmed: ['Codex can’t confirm levels', 'Codex isn’t confirming which model and level ran, so a trial can’t count its jobs.'],
       cap: [meter + ' at its limit', meter + ' hit its usage limit. You can start ' +
         (resetAt ? 'after it resets ' + nowLabel(resetAt, true) + '.' : 'once it reports more than 20%.')],
@@ -13382,11 +13435,10 @@ const adaptive = (() => {
     if (!original) { label.textContent = 'Save the route first'; return label; }
     if (!item) return label;
     const invalid = item.invalidReason;
-    const checking = stateFor(item.class).checking;
     label.append(chip(invalid ? 'Trial invalid' : mode(item), invalid || item.paused ? 'warn' : item.mode === 'off' ? '' : 'acc'));
     const reason = el('span', { class: item.modes.experiment ? 'positive' : '' }, rowReason(item));
     if (!item.candidate) label.append(reason);
-    if (requested(item) && (!checking || item.candidate)) label.append(levelTag(item),
+    if (requested(item)) label.append(levelTag(item),
       el('span', { hidden: true, id: 'level-note-' + index }, levelNote(item)));
     if (item.candidate) label.append(reason);
     return label;
@@ -13438,7 +13490,7 @@ const adaptive = (() => {
     if (item.closed && !item.winner) return 'No winner · ' + name(item.saved) + ' still runs';
     if (item.mode === 'experiment') return name(item.saved) + ' vs ' + name(item.candidate) +
       (automaticTrial(item) && !item.closed ? ', then Automatic' : '');
-    return stateFor(item.class).checking ? 'Checking models…' : explanation(item)[0];
+    return explanation(item)[0];
   }
 
   function availabilityCount(sentence = false) {
@@ -13500,6 +13552,11 @@ const adaptive = (() => {
       if (result.configRevision !== requested || !Array.isArray(result.classes)) throw new Error();
       workspace = result;
       list = result.classes.map(row => ({ ...row, workspace: result.mode }));
+      // Follow the server’s checks without asking a provider to list models.
+      clearTimeout(catalogTimer);
+      const delays = list.flatMap(row => row.eligibility.checks ?? []).map(check =>
+        check.status === 'checking' ? 1500 : Date.parse(check.retryAt) - Date.now()).filter(Number.isFinite);
+      if (delays.length) catalogTimer = setTimeout(refreshPaused, Math.max(1500, Math.min(...delays)));
       listError = false;
     } catch {
       if (listRequest !== token || revision !== requested) return;
@@ -13529,28 +13586,6 @@ const adaptive = (() => {
       if (current && !current.busy && cls.name !== active) current.for = undefined;
     }
     await Promise.all([readAvailability(), active && primaryAccounts(active).includes(id) && !views.get(active)?.busy && load(active)]);
-  }
-
-  async function checkModels(cls) {
-    const state = stateFor(cls);
-    const accounts = primaryAccounts(cls);
-    if (!accounts.length || state.checking) return;
-    const edit = startEdit(cls);
-    state.checking = true;
-    refresh('adaptive-check');
-    drawList();
-    for (const id of accounts) await loadCatalog(id, true);
-    state.checking = false;
-    const stayed = document.activeElement?.id === 'adaptive-check' && classOrigins.get(selected) === cls && latestEdit(cls, edit);
-    if (stayed) {
-      (byId('adaptive-mode-' + views.get(cls)?.view?.mode) ?? byId('adaptive-heading'))?.focus();
-      announce(accounts.some(id => catalog.get(id)?.error) ? 'Couldn’t check models. Try again.' :
-        trialOpen(views.get(cls)?.view ?? {}) && follows(views.get(cls).view) ?
-          `Models checked. ${cls}’s trial starts with the next eligible job.` :
-          views.get(cls)?.view ? explanation(views.get(cls).view)[0] : 'Couldn’t load results.');
-    }
-    refresh();
-    drawList();
   }
 
   function entry(cls) {
@@ -13600,6 +13635,7 @@ const adaptive = (() => {
   }
 
   function invalidate() {
+    clearTimeout(catalogTimer);
     for (const current of views.values()) current.token = undefined;
     views.clear();
     listRevision = undefined;
@@ -14071,12 +14107,7 @@ const adaptive = (() => {
       return el('section', attrs, head, el('p', { role: 'alert', class: 'adp-warn' },
         'Adaptive Thinking couldn’t read its saved state. Your saved level applies.'));
     }
-    const state = stateFor(original);
-    const canCheck = ['unchecked', 'failed', 'unsupported', 'version_unknown', 'override', 'group_models', 'group_levels'].includes(view.eligibility.reason);
     return el('section', attrs, notice(original), report(original, view, prefix),
-      !readOnly() && (canCheck || state.checking) && el('div', { class: 'row wrap' },
-        button(state.checking ? 'Checking models…' : 'Check models', () => checkModels(original),
-          { id: 'adaptive-check', 'aria-disabled': String(!!state.checking) })),
       setup(original, view, prefix));
   }
 
@@ -14118,7 +14149,7 @@ const adaptive = (() => {
     const line = locked ? 'Use Stop & revert before switching modes.' : explanation(view)[1] +
       (eligible && requested(view.eligibility) && view.provider === 'group'
         ? ' Each account’s jobs are paired only with its own, so the account can’t decide the winner.' : '');
-    const note = !locked && !local.checking && eligible && requested(view.eligibility) ? prefix + '-setup-level' : undefined;
+    const note = !locked && eligible && requested(view.eligibility) ? prefix + '-setup-level' : undefined;
     let extra = null;
     if (chosen === 2 && index !== 2 && !locked) {
       const choices = view.eligibility.neighbours;

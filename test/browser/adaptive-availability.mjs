@@ -21,6 +21,7 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
   process.env.XDG_CONFIG_HOME = join(root, 'config');
   process.env.XDG_STATE_HOME = join(root, 'state');
   const config = allClassesConfig();
+  config.accounts.find(account => account.id === 'one').home = 'one-signed-out';
   saveConfig(config);
   makeCodexHomes(process.env.XDG_CONFIG_HOME, config);
   const before = readFileSync(configPath());
@@ -41,22 +42,25 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
     const [name, value] = headers.Cookie.split('=');
     await page.context().addCookies([{ name, value, url }]);
     await page.addInitScript(proof => localStorage.setItem('switchboard-browser-proof', proof), headers['Switchboard-Browser-Proof']);
-    if (width === 1280) {
-      await page.route('**/api/models?account=codex', request => request.abort(), { times: 1 });
-    }
+    const availability = '**/api/adaptive/availability';
+    // Hold one response in the checking state until the row is visible.
+    await page.route(availability, async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.classes[8].eligibility = { reason: 'unchecked', checks: [{ account: 'one', status: 'checking' }] };
+      await route.fulfill({ response, json });
+    });
     await page.goto(url);
     await page.waitForLoadState('networkidle');
-    if (width === 1280) {
-      await page.getByText('Levels not checked', { exact: true }).first().waitFor();
-      await page.locator('#adaptive-check').press('Enter');
-      await page.waitForFunction(() => document.activeElement.id === 'adaptive-mode-off');
-    }
+    await page.locator('#class-select-8').getByText('Checking models…').waitFor({ state: 'attached' });
+    await page.unroute(availability);
+    await page.locator('#class-select-8').getByText('Couldn’t check models').waitFor({ state: 'attached' });
     await page.waitForFunction(() => document.querySelector('#availability')?.textContent.includes('7 of 15'));
     const rows = page.locator('#class-list .cl');
     assert.equal(await rows.count(), 15);
     assert.equal(await rows.getByText('Off', { exact: true }).count(), 15);
     assert.equal(await rows.getByText('Experiment available').count(), 7);
-    assert.equal(await rows.getByText('Levels not checked').count(), 4);
+    assert.equal(await rows.getByText('Couldn’t check models').count(), 4);
     assert.equal(await rows.getByText('No experiments on OpenCode Go yet').count(), 2);
     assert.equal(await rows.getByText('Review Antigravity settings').count(), 1);
     assert.equal(await rows.getByText('Persistent can’t be compared').count(), 1);
@@ -66,10 +70,9 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
     };
     await shot('classes');
     assert.equal(await page.getByRole('button', {
-      name: /^sample-8 Claude Code · Group · Auto · 2 accounts [Hh]aiku · High saved Off Levels not checked$/,
+      name: /^sample-8 Claude Code · Group · Auto · 2 accounts [Hh]aiku · High saved Off Couldn’t check models$/,
     }).count(), 1);
 
-    const availability = '**/api/adaptive/availability';
     for (const stay of [false, true]) {
       await page.route(availability, route => route.abort());
       await page.reload();
@@ -104,7 +107,11 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
       if (i >= 7) {
         assert.equal(await panel.locator('#adaptive-mode-experiment').count(), 0);
         assert.match(await panel.locator('.adp-modes').innerText(), /Off.*Recommend.*Experiment · .*Automatic needs/s);
-        if (i === 8) await shot('group', panel);
+        if (i === 8) {
+          assert.equal(await panel.locator('#adaptive-check').count(), 0);
+          assert.match(await panel.innerText(), /Couldn’t check models because one isn’t signed in. Sign in from Terminal. Switchboard tries again/);
+          await shot('group', panel);
+        }
       }
       assert.equal(await panel.getByText('Automatic needs a finished trial with a winner.').count(), 1);
       if (i < 2) {
@@ -144,9 +151,6 @@ test('healthy 15-class profile exposes five requested comparisons and keeps Pers
   t.after(() => { server.close(); server.closeAllConnections(); });
   const url = 'http://127.0.0.1:' + server.address().port;
   const headers = await uiHeaders(url, uiAccess(secret).connectKey);
-  for (const id of ['codex', 'one', 'two', 'google']) {
-    assert.ok((await fetch(url + '/api/models?account=' + id, { headers })).ok);
-  }
   assert.ok((await fetch(url + '/api/doctor', { headers })).ok);
   const browser = await chromium.launch();
   t.after(() => browser.close());
