@@ -102,8 +102,11 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
       }
       writes.length = 0;
       const trigger = '#all' + mode;
+      assert.equal(await page.locator('#helpExperiment').textContent(),
+        'Starts trials on the classes you include. You decide what to apply.');
       await page.locator(trigger).press('Enter');
       await focus('sheetTitle');
+      await expectText('#introAll', 'start a trial as soon as they can, without another confirmation.');
       await expectText('#sheetTitle', 'Choose classes for ' + mode);
       await expectText('#summaryAll', '7 trials start now 8 use Recommend');
       await expectText('dialog header', '15 of 15 included');
@@ -176,12 +179,14 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
         await expectText('dialog h3', 'Existing trials · 5');
         await expectText('dialog h3', 'Recommend · 7');
         await expectText('dialog h3', 'Currently Custom · 3');
+        await expectText('#summaryAll', '5 existing trials 3 Custom');
         for (const i of [1, 2, 7]) {
           assert.ok(!await box(i).isChecked());
           await expectText('dialog li:has([aria-label="Include sample-' + i + '"])', 'Custom · ' + prior);
         }
         if (target === mode) {
           await box(0).press('Space');
+          assert.equal(await page.locator('li:has([aria-label="Include sample-0"]) .cause').innerText(), 'Trial ends');
           await expectText('#deltaAll', 'Changes · 1');
           await page.locator('#deltaAll').press('Enter');
           await focus('changesAll');
@@ -193,6 +198,7 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
           assert.equal(writes.length, 1);
         } else {
           await confirm();
+          await expectText('#announcer', '5 existing trials stay as they are. 3 classes stay Custom.');
           await expectText('#availability', other + ' · 3 Custom');
           assert.equal(writes.at(-1).keep, true);
         }
@@ -238,7 +244,7 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
     assert.ok(await commit.isDisabled());
     await page.keyboard.press('Enter');
     saving.resolve();
-    await expectText('#sheetError', 'Check the selected classes and levels, then try again.');
+    await expectText('#sheetError', 'Nothing was saved. Check the selected classes and levels, then try again.');
     assert.equal(writes.length, 1);
     const loading = Promise.withResolvers();
     await reject(409);
@@ -250,13 +256,13 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
     await expectText('#commitAll', 'Loading classes…');
     assert.ok(await commit.isDisabled());
     loading.resolve();
-    await expectText('#sheetError', 'Classes changed. Review the updated list and confirm again.');
+    await expectText('#sheetError', 'Classes changed, so nothing was saved. Review the updated list and confirm again.');
     await focus('sheetTitle');
     assert.ok(await box(1).isChecked() && await page.locator('input[name=pair0]').first().isChecked());
     await reject(409);
     await page.route('**/api/adaptive/availability', route => route.fulfill({ status: 500, json: {} }), { times: 1 });
     await commit.click();
-    await expectText('#sheetError', 'Couldn’t refresh classes. Close and reopen to try again.');
+    await expectText('#sheetError', 'Classes changed, so nothing was saved. Close and reopen to try again.');
     assert.ok(await commit.isDisabled());
     assert.ok(!existsSync(adaptivePath()));
     await page.keyboard.press('Escape');
@@ -315,6 +321,7 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
     const automatic = readAdaptive();
     await page.locator('#allAutomatic').click();
     await page.getByRole('checkbox', { name: 'Include compose' }).uncheck();
+    assert.equal(await page.locator('li:has([aria-label="Include compose"]) .cause').innerText(), 'Revert · Low → Medium');
     await expectText('.impact', 'Revert · Low → Medium · Custom Off');
     await confirm();
     await expectText('#availability', 'Automatic · 1 Custom');
@@ -428,6 +435,18 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
         await back();
       }
     }
+    saveConfig({ ...sample, classes: sample.classes.slice(0, 2) });
+    rmSync(adaptivePath(), { force: true });
+    await open();
+    await page.locator('#allExperiment').click();
+    await box(1).uncheck();
+    await confirm();
+    await expectText('#announcer', '1 trial started. 1 class stays Custom.');
+    await page.locator('#allExperiment').click();
+    await expectText('#summaryAll', '1 existing trial 1 Custom');
+    await confirm();
+    await expectText('#announcer', '1 existing trial stays as it is. 1 class stays Custom.');
+
     // No eligible trials, then an entirely Custom list. The selected mode remains
     // actionable as a default, and single-class copy never announces a zero.
     const single = structuredClone(config);

@@ -12591,7 +12591,7 @@ const adaptive = (() => {
   const hints = {
     Off: 'Saved levels run. No suggestions or trials.',
     Recommend: 'Saved levels run. Suggests a level for each class from past runs.',
-    Experiment: 'Choose classes for trials. You decide what to apply.',
+    Experiment: 'Starts trials on the classes you include. You decide what to apply.',
     Automatic: 'Starts trials and switches each class to its winner. No Apply needed.',
   };
   const nClasses = (n) => n + ' ' + (n === 1 ? 'class' : 'classes'),
@@ -12657,8 +12657,12 @@ const adaptive = (() => {
       if (m) lines.push(after
         ? nClasses(m) + (m === 1 ? ' uses Recommend until it can' : ' use Recommend until they can') + ' run a trial.'
         : m + (m === 1 ? ' uses' : ' use') + ' Recommend');
-      if (e) lines.push(e + ' existing ' + (e === 1 ? 'trial' : 'trials') + (after ? '.' : ''));
-      if (p.kept.length) lines.push(p.kept.length + ' Custom' + (after ? '.' : ''));
+      if (e) {
+        const trials = e + (e === 1 ? ' existing trial' : ' existing trials');
+        lines.push(after ? trials + (e === 1 ? ' stays as it is.' : ' stay as they are.') : trials);
+      }
+      const kept = p.kept.length;
+      if (kept) lines.push(after ? nClasses(kept) + (kept === 1 ? ' stays Custom.' : ' stay Custom.') : kept + ' Custom');
       if (after) lines.push(...effects(p, true));
       return lines;
     }
@@ -12870,14 +12874,15 @@ const adaptive = (() => {
       delta.textContent = text;
       return el('section', { class: 'bucket impact', hidden: !p.changes.length },
         el('h3', { id: 'changesAll', tabindex: -1 }, text),
-        items(p.changes, r => changeText(p, r), 'Changes'),
+        items(p.changes, r => changeText(p, r, true), 'Changes'),
         paragraph('Trial results and feedback stay in Analytics.', 'hint'));
     }
-    function changeText(p, r) {
+    function changeText(p, r, inChanges = false) {
       const excluded = p.trial && !included.has(r.name);
-      if (p.ends.includes(r)) return 'Trial ends · ' + (excluded ? 'Custom Off' : r.saved + ' vs ' + r.candidate);
+      const suffix = excluded && inChanges ? ' · Custom Off' : '';
+      if (p.ends.includes(r)) return excluded ? 'Trial ends' + suffix : 'Trial ends · ' + r.saved + ' vs ' + r.candidate;
       if (p.switches.includes(r)) return r.saved + ' → ' + r.candidate;
-      return (p.trial ? 'Revert · ' : '') + r.candidate + ' → ' + r.saved + (excluded ? ' · Custom Off' : '');
+      return (p.trial ? 'Revert · ' : '') + r.candidate + ' → ' + r.saved + suffix;
     }
     function renderSelection() {
       // Build controls once per snapshot. Update counts and descriptions in place so
@@ -12897,7 +12902,7 @@ const adaptive = (() => {
         paragraph(target === 'Automatic'
           ? 'Automatic applies winners and restores saved levels if quality drops.'
           : 'You decide what to apply. Saved routes don’t change.'),
-        paragraph('Included waiting classes and new classes start trials when eligible, without another confirmation.', 'muted')));
+        paragraph('Included waiting classes and new classes start a trial as soon as they can, without another confirmation.', 'muted')));
       if (custom.length) {
         const mixed = el('span', { id: 'mixedAll', class: 'muted' });
         const preserve = option('keep', 'yes', 'Keep their settings', true, () => select(custom, false), 'keep');
@@ -13106,7 +13111,7 @@ const adaptive = (() => {
         busy = cancel.disabled = false;
         commit.textContent = primaryText(p, target);
         if (stale && (!refreshed || (trial && !workspace.trials && list.length))) {
-          error.textContent = 'Couldn’t refresh classes. Close and reopen to try again.';
+          error.textContent = 'Classes changed, so nothing was saved. Close and reopen to try again.';
         } else {
           body.inert = delta.disabled = commit.disabled = false;
           if (stale) {
@@ -13116,9 +13121,9 @@ const adaptive = (() => {
             choices.clear();
             live.textContent = '';
             renderPlan();
-            error.textContent = 'Classes changed. Review the updated list and confirm again.';
+            error.textContent = 'Classes changed, so nothing was saved. Review the updated list and confirm again.';
           } else error.textContent = trial && err.status === 400
-            ? 'Check the selected classes and levels, then try again.' : err.message;
+            ? 'Nothing was saved. Check the selected classes and levels, then try again.' : err.message;
         }
         body.scrollTop = 0;
         title.focus();
