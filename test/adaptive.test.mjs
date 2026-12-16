@@ -1,3 +1,4 @@
+import './go-usage-stub.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -1073,6 +1074,122 @@ test('All classes starts seven trials, keeps Custom choices and reverts every ro
   assert.equal(stop.status, 200);
   assert.equal((await list()).classes.filter(r => r.mode === 'off' && r.source.kind === 'follows').length, 15);
   assert.equal(f.configText(), before);
+});
+
+test('All classes validates explicit membership and pairs against one revision before writing', async t => {
+  const f = isolate(t, allClassesConfig());
+  const before = f.configText();
+  const { list, send, origin } = await workspace(t);
+  const { revision } = await list();
+  const included = ['sample-0', 'sample-7'];
+  const request = { revision, confirm: true, mode: 'automatic', keep: true, included, pairs: {} };
+  assert.equal((await send(request, {})).status, 403);
+  assert.equal((await send(request, { Origin: origin })).status, 401);
+  for (const patch of [
+    ...[null, false, 'sample-0', [], [1], ['sample-0', 'sample-0'], ['missing'], ['constructor']].map(included => ({ included })),
+    { mode: 'off' }, { mode: 'recommend' }, { pairs: { 'sample-0': 'max' } },
+    { pairs: { 'sample-2': 'medium' } }, { pairs: { 'sample-7': 'medium' } },
+  ]) assert.equal((await send({ ...request, ...patch })).status, 400, JSON.stringify(patch));
+  assert.equal((await send({ action: 'stop', revision, confirm: true, included })).status, 400);
+  assert.equal((await send({ action: 'retry', id: randomUUID(), included })).status, 400);
+  assert.ok(!existsSync(adaptivePath()));
+  assert.equal((await send(request)).status, 200);
+  const saved = readFileSync(adaptivePath());
+  assert.equal(readAdaptive().classes['sample-0'].trial.candidate, 'low');
+  assert.equal((await send({ ...request, included: ['removed'] })).status, 409);
+  const current = { ...request, revision: (await list()).revision };
+  assert.equal((await send({ ...current, included: ['sample-1'] })).status, 400);
+  assert.equal((await send({ ...current, pairs: { 'sample-0': 'low' } })).status, 400);
+  assert.deepEqual(readFileSync(adaptivePath()), saved);
+  assert.equal(f.configText(), before);
+});
+
+for (const prior of ['off', 'recommend']) test('explicit exclusions keep ' + prior + ' across defaults and eligible jobs', async t => {
+  const config = allClassesConfig();
+  const f = isolate(t, config);
+  const { list, send, change, get } = await workspace(t);
+  const excluded = ['sample-1', 'sample-2', 'sample-7'];
+  const included = config.classes.map(c => c.name).filter(name => !excluded.includes(name));
+  const select = async (mode, keep, pairs = {}) => {
+    const before = f.configText();
+    const response = await send({ mode, keep, revision: (await list()).revision, confirm: true, pairs, included });
+    assert.equal(response.status, 200, await response.text());
+    assert.equal(f.configText(), before);
+    return (await list()).classes;
+  };
+  if (prior === 'recommend') await change(prior);
+  const rows = await select('automatic', true, { 'sample-0': 'high' });
+  assert.equal(rows.filter(r => r.carry).length, 5);
+  assert.equal(rows[0].candidate, 'high');
+  assert.equal(rows.filter(r => r.mode === 'recommend' && r.source.kind === 'follows').length, 7);
+  const customs = rows => rows.filter(r => r.source.kind === 'custom').map(r => [r.class, r.mode]);
+  assert.deepEqual(customs(rows), excluded.map(name => [name, prior]));
+  assert.deepEqual(customs(await select('experiment', true)), customs(rows));
+  config.classes[7].routes[0].effort = 'medium';
+  config.classes.push({ name: 'added', routes: config.classes[0].routes });
+  f.save(config);
+  await get('models?account=codex');
+  await get('doctor');
+  await f.job({ className: 'sample-7' });
+  assert.equal(lastRun().attempts[0].adaptive?.trial, undefined);
+  await f.job({ className: 'added' });
+  assert.equal(lastRun().attempts[0].adaptive.kind, 'trial');
+  assert.deepEqual(customs((await change('recommend')).classes), customs(rows));
+  assert.deepEqual(customs((await change('off')).classes), customs(rows));
+  included.push('sample-1', 'added');
+  assert.deepEqual(customs(await select('automatic', false)), customs(rows).slice(1));
+  included.push('sample-2', 'sample-7');
+  assert.deepEqual(customs(await select('automatic', false)), []);
+  assert.equal((await send({ action: 'stop', confirm: true, revision: (await list()).revision })).status, 200);
+  assert.ok((await list()).classes.every(r => r.mode === 'off' && r.source.kind === 'follows'));
+});
+
+test('omitted Custom trials and winners survive an explicit overwrite of other classes', async t => {
+  const f = isolate(t);
+  const { list, send } = await workspace(t);
+  for (const closed of [false, true]) {
+    seedTrial(f.stateHome, { closed, pairs: closed ? 100 : 1, classState: { source: { kind: 'custom' } } });
+    if (closed) await f.act({ action: 'mode', mode: 'automatic', evidence: f.view().result.evidence, confirm: true });
+    const before = readAdaptive().classes.coding;
+    const revision = (await list()).revision;
+    const response = await send({ revision, mode: 'experiment', keep: false, confirm: true, included: ['review'], pairs: {} });
+    assert.equal(response.status, 200, await response.text());
+    assert.deepEqual(readAdaptive().classes.coding, before);
+  }
+});
+
+test('selection discards projected trials, closes inherited trials and retires pending stops', async t => {
+  const config = allClassesConfig();
+  const f = isolate(t, config);
+  const { list, send, change, get } = await workspace(t);
+  await change('automatic');
+  config.classes[7].routes[0].effort = 'medium';
+  config.classes.push({ name: 'fresh', routes: config.classes[0].routes });
+  f.save(config);
+  await get('models?account=codex');
+  await get('doctor');
+  const view = await list();
+  assert.equal(view.classes[7].excludeMode, 'recommend');
+  assert.equal(view.classes[7].projected, true);
+  const select = async revision => {
+    const before = f.configText();
+    const result = await send({ revision, mode: 'experiment', keep: true, included: ['sample-1', 'fresh'], confirm: true, pairs: {} });
+    assert.equal(result.status, 200, await result.text());
+    assert.equal(f.configText(), before);
+  };
+  await select(view.revision);
+  const saved = readAdaptive().classes;
+  assert.equal(saved.fresh.mode, 'experiment');
+  assert.equal(saved.fresh.prior, undefined);
+  assert.equal(saved['sample-7'].mode, 'recommend');
+  assert.equal(saved['sample-7'].trial, undefined);
+  assert.equal(saved['sample-0'].mode, 'off');
+  assert.equal(saved['sample-0'].trial.closed.reason, 'stopped');
+  const revision = availability(settingsSnapshot(), () => facts()).revision;
+  const ids = await setWorkspace({ action: 'stop', revision }, () => facts());
+  await select((await list()).revision);
+  for (const id of ids) assert.equal((await send({ action: 'retry', id })).status, 409);
+  assert.equal(readAdaptive().classes['sample-7'].source.kind, 'custom');
 });
 
 test('All classes Automatic adopts only a qualified trial, then rolls back on correction', async t => {
