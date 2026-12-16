@@ -270,13 +270,18 @@ function enroll(state: ClassState, cls: Class, eligibility: Eligibility, candida
   delete state.undone;
 }
 
-// Reads project the standing choice without writing. A new/waiting class joins under the
-// same lock as its first eligible dispatch, with the actual connection, catalog and meter.
-function currentClass(file: AdaptiveFile, config: Config, cls: Class, eligibility: Eligibility, now: number): ClassState {
+function savedClass(file: AdaptiveFile, config: Config, cls: Class, now: number): ClassState {
   const state: ClassState = Object.hasOwn(file.classes, cls.name) ? file.classes[cls.name] :
     { mode: 'off', revision: 0, source: { kind: 'follows' } };
   reconcileRoute(file, cls.name, state, config, cls, now);
   closeIfDone(state.trial, now);
+  return state;
+}
+
+// Reads project the standing choice without writing. A new/waiting class joins under the
+// same lock as its first eligible dispatch, with the actual connection, catalog and meter.
+function currentClass(file: AdaptiveFile, config: Config, cls: Class, eligibility: Eligibility, now: number,
+  state = savedClass(file, config, cls, now)): ClassState {
   if (cls.routes.length && state.source?.kind === 'follows' && file.mode && file.mode !== 'off' && !trialMode(state.mode)) {
     state.route = primaryKey(config, cls);
     state.mode = 'recommend';
@@ -760,9 +765,16 @@ export function availability(snapshot: Snapshot, facts: ReadFacts, file = readAd
     if (provider === 'codex' && inputs.catalog?.some(entry => entry.comparison?.confirmable)) trials = true;
     const eligibility = primaryEligibility(config, cls, inputs, file.classes[cls.name]?.paused?.member);
     if (eligibility.provider !== 'codex' && eligibility.catalogRevision && eligibility.reason !== eligibility.provider) trials = true;
-    const state = currentClass(file, config, cls, eligibility, now);
-    file.classes[cls.name] = state;
+    // Project inheritance on a copy. The locked write must start from the real
+    // setting, or a preview can become a stopped trial in the class history.
+    const savedMode = file.classes[cls.name]?.mode;
+    const saved = savedClass(file, config, cls, now);
+    file.classes[cls.name] = saved;
+    const state = currentClass(file, config, cls, eligibility, now, trialMode(saved.mode) ? saved : { ...saved });
+    const excludeMode: Mode = saved.source?.kind === 'custom' ? saved.mode :
+      route && savedMode === 'recommend' ? 'recommend' : 'off';
     const trial = state.trial;
+    const projected = !!trial && trial !== saved.trial;
     const current = trial && (state.mode === 'experiment' || state.mode === 'automatic');
     if (state.mode === 'automatic' || trial?.basis === 'requested') {
       reconcileAutomatic(cls.name, state, file, classRuns(cls.name), now);
@@ -772,9 +784,9 @@ export function availability(snapshot: Snapshot, facts: ReadFacts, file = readAd
     const automatic = state.mode === 'experiment' && !!result?.gates.qualifies && result.evidence !== state.dismissed &&
       !result.jobs.some(job => job.category === 'pending');
     const experiment = eligibility.ok && !current;
-    const carry = !!current && (!!trial.invalid || !trial.closed || (state.source?.kind !== 'custom' && state.applied?.source !== 'manual'));
+    const carry = !!current && !projected && (!!trial.invalid || !trial.closed || (state.source?.kind !== 'custom' && state.applied?.source !== 'manual'));
     return { class: cls.name, provider, model: route?.model, saved: route?.effort ?? 'default', mode: state.mode,
-      source: state.source!, revision: state.revision, carry, closed: !!current && !!trial.closed,
+      source: state.source!, revision: state.revision, excludeMode, projected, carry, closed: !!current && !!trial.closed,
       winner: automatic && !state.undone ? result?.evidence : undefined, undone: !!state.undone,
       signalKind: current ? trial.signalKind : undefined,
       invalidReason: current ? trial.invalidReason : undefined, reversed: current ? trial.reversed : undefined,
@@ -792,7 +804,7 @@ export function availability(snapshot: Snapshot, facts: ReadFacts, file = readAd
 }
 
 export type WorkspaceAction = { revision: string } & (
-  { action: 'stop' } | { action: 'set'; mode: Mode; keep: boolean; pairs: Record<string, Level> }
+  { action: 'stop' } | { action: 'set'; mode: Mode; keep: boolean; pairs: Record<string, Level>; included?: string[] }
 );
 
 // The default and every choice commit together. Stop first journals the outstanding
@@ -804,6 +816,17 @@ export async function setWorkspace(action: WorkspaceAction, facts: ReadFacts): P
     if (action.revision !== view.revision) throw new AdaptiveConflict('Some classes changed after you opened this. Check the list and try again.');
     const target = action.action === 'stop' ? 'off' : action.mode;
     const comparing = trialMode(target);
+    const active = new Set(view.classes.map(row => row.class));
+    let included: Set<string> | undefined;
+    if (action.action === 'set' && action.included !== undefined) {
+      const names = action.included;
+      if (!comparing || !Array.isArray(names) || !names.length) throw new AdaptiveInvalid('Invalid class selection.');
+      included = new Set(names);
+      if (included.size !== names.length ||
+          names.some(name => !active.has(name) || (action.keep && file.classes[name].source?.kind === 'custom'))) {
+        throw new AdaptiveInvalid('Invalid class selection.');
+      }
+    }
     if (comparing && !view.trials) throw new AdaptiveConflict('The trial can’t start until its checks pass.');
     const choices = new Map(action.action === 'set' ? Object.entries(action.pairs) : []);
     const pending: string[] = [];
@@ -811,7 +834,6 @@ export async function setWorkspace(action: WorkspaceAction, facts: ReadFacts): P
     const at = new Date(now).toISOString();
     file.mode = target;
     // A removed class has no row in the sheet. A new default still retires its old ID.
-    const active = new Set(view.classes.map(row => row.class));
     for (const [name, state] of Object.entries(file.classes)) {
       if (!active.has(name) && state.source?.kind === 'pending') {
         stop(state, at);
@@ -821,6 +843,18 @@ export async function setWorkspace(action: WorkspaceAction, facts: ReadFacts): P
     for (const [index, row] of view.classes.entries()) {
       const cls = snapshot.config.classes[index];
       const state = file.classes[cls.name];
+      if (included && !included.has(cls.name)) {
+        if (row.source.kind === 'custom') continue;
+        if (row.excludeMode === 'recommend') {
+          state.mode = 'recommend';
+          state.route = primaryKey(snapshot.config, cls);
+        } else {
+          remember(file, cls.name, state, 'stop', at);
+          stop(state, at);
+        }
+        transition(state, { kind: 'custom' });
+        continue;
+      }
       if (action.action === 'set' && action.keep && row.source.kind === 'custom') continue;
       if (action.action === 'stop' && state.mode !== 'off') {
         const id = randomUUID();

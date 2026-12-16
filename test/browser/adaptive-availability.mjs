@@ -53,8 +53,19 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
     await page.goto(url);
     await page.waitForLoadState('networkidle');
     await page.locator('#class-select-8').getByText('Checking models…').waitFor({ state: 'attached' });
+    const checkSheets = async text => {
+      for (const id of ['allExperiment', 'allAutomatic']) {
+        await page.locator('#' + id).press('Enter');
+        const row = page.locator('dialog li:has([aria-label="Include sample-8"])');
+        assert.equal(await row.locator('.cause').innerText(), text);
+        assert.equal(await row.locator('.adp-requested').count(), 0);
+        await page.keyboard.press('Escape');
+      }
+    };
+    await checkSheets('Checking models…');
     await page.unroute(availability);
     await page.locator('#class-select-8').getByText('Couldn’t check models').waitFor({ state: 'attached' });
+    await checkSheets('Couldn’t check models · Not signed in');
     await page.waitForFunction(() => document.querySelector('#availability')?.textContent.includes('7 of 15'));
     const rows = page.locator('#class-list .cl');
     assert.equal(await rows.count(), 15);
@@ -185,12 +196,29 @@ test('healthy 15-class profile exposes five requested comparisons and keeps Pers
       assert.match(await row.evaluate(node => document.getElementById(node.getAttribute('aria-describedby')).textContent),
         /doesn’t report the level it ran/);
     }
+    const sheet = page.locator('dialog[open]');
+    const include = i => sheet.getByRole('checkbox', { name: 'Include sample-' + i, exact: true });
     for (const id of ['allExperiment', 'allAutomatic']) {
       await page.locator('#' + id).press('Enter');
-      const sheet = page.locator('dialog[open]');
       const summaries = sheet.locator('.adp-key summary');
-      assert.equal(await summaries.count(), 2);
+      assert.equal(await sheet.locator('.include .adp-requested').count(), 5);
       const pair = sheet.getByRole('radiogroup', { name: /^sample-8,/ });
+      const radios = pair.getByRole('radio');
+      await radios.first().press('ArrowRight');
+      for (const i of [8, 14]) {
+        await include(i).press('Space');
+        const row = sheet.locator('li:has([aria-label="Include sample-' + i + '"])');
+        assert.equal(await row.locator('.adp-requested').count(), 1);
+        assert.ok(await row.getByRole('radio').first().isDisabled());
+        assert.equal(await row.locator('input[type=radio]:enabled').count(), 0);
+        assert.match(await row.innerText(), /Custom · Off/);
+      }
+      assert.match(await sheet.locator('header').innerText(), /13 of 15 included/);
+      assert.match(await sheet.locator('#summaryAll').textContent(), /10 trials start now 3 use Recommend 2 Custom/);
+      assert.match(await sheet.locator('#commitAll').innerText(), /10 trials/);
+      if (process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) await page.screenshot({
+        path: join(process.env.SWITCHBOARD_BROWSER_SCREENSHOTS, id + '-excluded-' + width + '.png') });
+      assert.equal(await summaries.count(), 2);
       assert.match(await pair.evaluate(node => document.getElementById(node.getAttribute('aria-describedby')).textContent),
         /Claude Code doesn’t report/);
       assert.equal(await sheet.getByRole('radiogroup', { name: /^sample-0,/ }).getAttribute('aria-describedby'), null);
@@ -198,6 +226,11 @@ test('healthy 15-class profile exposes five requested comparisons and keeps Pers
       const { nodes } = await session.send('Accessibility.getFullAXTree');
       const description = label => nodes.find(n => n.role.value === 'radiogroup' && n.name?.value.startsWith(label + ','))?.description?.value;
       assert.match(description('sample-8'), /Claude Code doesn’t report/);
+      for (const [i, provider] of [[8, 'Claude Code'], [14, 'Antigravity']]) {
+        const checkbox = nodes.find(n => n.role.value === 'checkbox' && n.name?.value === 'Include sample-' + i);
+        assert.ok(checkbox.description.value.includes(provider + ' doesn’t report'));
+        assert.match(checkbox.description.value, /Custom · Off/);
+      }
       assert.equal(description('sample-0'), undefined);
       await session.detach();
       await summaries.first().press('Enter');
@@ -207,6 +240,8 @@ test('healthy 15-class profile exposes five requested comparisons and keeps Pers
       assert.ok(await sheet.evaluate(node => node.scrollWidth <= node.clientWidth));
       if (process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) await page.screenshot({
         path: join(process.env.SWITCHBOARD_BROWSER_SCREENSHOTS, id + '-requested-' + width + '.png') });
+      await include(8).press('Space');
+      assert.ok(await radios.last().isChecked() && await radios.last().isEnabled());
       await page.keyboard.press('Escape');
       assert.equal(await page.evaluate(() => document.activeElement.id), id);
     }
@@ -214,6 +249,29 @@ test('healthy 15-class profile exposes five requested comparisons and keeps Pers
     assert.equal(classes[7].modes.experiment, false);
     assert.equal(classes[0].basis, 'confirmed');
     assert.ok(!existsSync(adaptivePath()));
+    // A saved exclusion must stay Custom in either sheet, even after the
+    // automatic checks have supplied fresh levels for both providers.
+    await page.locator('#allAutomatic').click();
+    for (const i of [8, 14]) await include(i).uncheck();
+    await sheet.locator('#commitAll').click();
+    await sheet.waitFor({ state: 'detached' });
+    await page.reload();
+    await page.waitForLoadState('networkidle');
+    for (const id of ['allExperiment', 'allAutomatic']) {
+      await page.locator('#' + id).press('Enter');
+      assert.ok(await sheet.locator('#keep').isChecked());
+      assert.match(await sheet.locator('#summaryAll').textContent(), /10 existing trials 2 Custom/);
+      assert.equal(await sheet.locator('.include .adp-requested').count(), 5);
+      for (const i of [8, 14]) assert.ok(!await include(i).isChecked());
+      await sheet.locator('#replace').check();
+      assert.match(await sheet.locator('#summaryAll').textContent(), /2 trials start now/);
+      await sheet.locator('#keep').check();
+      assert.equal(await sheet.locator('.trialPair input[type=radio]:enabled').count(), 0);
+      await include(9).uncheck();
+      assert.match(await sheet.locator('.impact').innerText(), /Unconfirmed/);
+      await page.keyboard.press('Escape');
+    }
+    rmSync(adaptivePath());
     await page.context().close();
   }
 });

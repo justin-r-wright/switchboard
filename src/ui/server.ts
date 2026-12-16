@@ -143,7 +143,7 @@ function className(value: unknown): string {
 }
 
 function workspaceRequest(input: Record<string, unknown>): WorkspaceAction | { action: 'retry'; id: string } {
-  const { revision, action, mode, keep, pairs, confirm, id } = input;
+  const { revision, action, mode, keep, pairs, confirm, id, included } = input;
   if (action === 'retry') {
     only(input, ['action', 'id']);
     if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw new HttpError(400, 'Invalid stop ID.');
@@ -156,10 +156,14 @@ function workspaceRequest(input: Record<string, unknown>): WorkspaceAction | { a
     only(input, ['action', 'revision', 'confirm']);
     return { action, revision };
   }
-  only(input, ['revision', 'mode', 'confirm', 'keep', 'pairs']);
+  only(input, ['revision', 'mode', 'confirm', 'keep', 'pairs', 'included']);
+  if (included !== undefined && ((mode !== 'experiment' && mode !== 'automatic') ||
+      !Array.isArray(included) || !included.every(name => typeof name === 'string'))) {
+    throw new HttpError(400, 'Invalid class selection.');
+  }
   if (!modes.includes(mode as Mode) || typeof keep !== 'boolean' || typeof pairs !== 'object' || !pairs ||
       Array.isArray(pairs) || !Object.values(pairs).every(isLevel)) throw new HttpError(400, 'Invalid settings.');
-  return { action: 'set', revision, mode: mode as Mode, keep, pairs: pairs as Record<string, string> };
+  return { action: 'set', revision, mode: mode as Mode, keep, included, pairs: pairs as Record<string, string> };
 }
 
 function adaptiveRequest(input: Record<string, unknown>): { name: string; revision: number; configRevision: string; action: Action } {
