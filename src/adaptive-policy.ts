@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { capScope } from './adapters/index.js';
-import type { Account, Class, Comparison, Config, Model, Provider, Route, Window } from './types.js';
+import type { Account, Basis, Class, Comparison, Config, Model, Provider, Route, Window } from './types.js';
 import { matchesUsageScope, usageConnection } from './usage.js';
 
+export const isVersion = (value: unknown): value is string =>
+  typeof value === 'string' && /^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(value);
 export const isLevel = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(value);
 export const isModel = (value: unknown): value is string =>
@@ -50,14 +52,24 @@ export function scopedCapacity(account: Account, route: Route, windows: Window[]
   return { remaining, modelOnly: !!lowest.appliesTo, code: remaining <= 20 ? 'low_capacity' : undefined };
 }
 
-type MemberFacts = { catalog?: Model[] | null; capacity?: Capacity };
+export type CatalogCheck = {
+  account: string; status: 'checking' | 'checked' | 'failed'; retryAt?: string; timeoutSeconds?: number;
+  code?: 'signed_out' | 'identity_mismatch' | 'blocked' | 'cli_missing' | 'timeout' | 'unreadable' | 'unavailable' | 'other';
+};
+type MemberFacts = { check?: CatalogCheck; catalog?: Model[] | null; capacity?: Capacity };
 export type Facts = MemberFacts & { members?: MemberFacts[]; selected?: number };
 type Reason = 'no_route' | 'group' | Provider | 'unchecked' | 'failed' | 'default' | 'ultra' | 'persistent' |
-  'unranked' | 'singleton' | 'unconfirmed' | 'unsupported' | Capacity['code'];
-export type Eligibility = Capacity & { ok: boolean; reason?: Reason; neighbours: string[]; catalogRevision?: string;
-  provider?: Provider; exactModel?: string };
+  'version_unknown' | 'group_models' | 'group_levels' | 'override' | 'unranked' | 'singleton' | 'unconfirmed' | 'unsupported' | Capacity['code'];
+export type Eligibility = Capacity & { checks?: CatalogCheck[]; ok: boolean; reason?: Reason; neighbours: string[]; catalogRevision?: string;
+  ordered?: string[]; setting?: string; basis?: Basis; versions?: string[]; member?: number; provider?: Provider; exactModel?: string };
 
 export function primaryEligibility(config: Config, cls: Class, facts: Facts, pausedMember?: number): Eligibility {
+  const checks = (facts.members ?? [facts]).flatMap(member => member.check ?? []);
+  const result = evaluatePrimary(config, cls, facts, pausedMember);
+  return checks.length ? { ...result, checks } : result;
+}
+
+function evaluatePrimary(config: Config, cls: Class, facts: Facts, pausedMember?: number): Eligibility {
   const route = cls.routes[0];
   const unavailable = (reason: Reason) => ({ ok: false, reason, neighbours: [] });
   if (!route) return unavailable('no_route');
@@ -74,24 +86,50 @@ export function primaryEligibility(config: Config, cls: Class, facts: Facts, pau
   if (members.some(item => item.catalog === null)) return unavailable('failed');
   if (members.length !== ids.length || members.some(item => !item.catalog)) return unavailable('unchecked');
   const saved = route.effort;
-  const entries = members.flatMap(item => item.catalog!.find(model => model.id === route.model) ?? []);
-  if (entries.length !== ids.length || !isModel(route.model)) return unavailable('unsupported');
+  const entries: Model[] = [];
+  for (const [index, member] of members.entries()) {
+    const entry = member.catalog!.find(model => model.id === route.model);
+    if (!entry || !isModel(route.model)) return { ...unavailable(group ? 'group_models' : 'unsupported'),
+      provider, member: group ? index + 1 : undefined };
+    entries.push(entry);
+  }
   const exactModel = entries[0].comparison?.exactModel;
-  if (!isModel(exactModel) || (provider !== 'claude' && exactModel !== route.model) ||
-      entries.some(entry => entry.comparison?.exactModel !== exactModel)) return unavailable('unsupported');
-  const limited = (reason: Reason) => ({ ...unavailable(reason), provider, exactModel });
+  if (!isModel(exactModel) || (provider !== 'claude' && exactModel !== route.model)) return unavailable('unsupported');
+  const limited = (reason: Reason, index?: number) => ({ ...unavailable(reason), provider, exactModel,
+    member: group && index !== undefined ? index + 1 : undefined });
+  const mismatch = entries.findIndex(entry => entry.comparison?.exactModel !== exactModel);
+  if (mismatch >= 0) return limited('group_models', mismatch);
   if (!saved || saved === 'default') return limited('default');
   if (saved === 'ultra' || saved === 'persistent') return limited(saved);
-  if (entries.some(entry => !entry.efforts.includes(saved))) return limited('unsupported');
-  if (!isLevel(saved) || entries.some(entry => !entry.comparison!.ordered.includes(saved))) return limited('unranked');
   // Intersect neighbours, not catalogs. One member's intermediate step must never be skipped.
-  const choices = neighbours(entries[0], saved).filter(level => entries.every(entry => neighbours(entry, saved).includes(level)));
-  if (!choices.length) return limited(group ? 'unsupported' : 'singleton');
+  let choices = neighbours(entries[0], saved);
+  for (const [index, entry] of entries.entries()) {
+    if (!entry.efforts.includes(saved)) return limited(group ? 'group_levels' : 'unsupported', index);
+    if (!isLevel(saved) || !entry.comparison!.ordered.includes(saved)) return limited(group ? 'group_levels' : 'unranked', index);
+    const adjacent = neighbours(entry, saved);
+    choices = choices.filter(level => adjacent.includes(level));
+    if (!choices.length) return limited(group ? 'group_levels' : 'singleton', index);
+  }
   const confirmable = entries.every(entry => entry.comparison!.confirmable);
-  const catalogRevision = digest(provider === 'codex' ? [route.model, entries[0].comparison!.ordered, confirmable, choices]
+  if (!confirmable && entries.some(entry => entry.comparison!.confirmable)) return limited('unconfirmed');
+  const requested = !confirmable && (provider === 'claude' || provider === 'agy');
+  const basis = requested ? 'requested' : 'confirmed';
+  const versions: string[] = [];
+  if (requested) {
+    for (const [index, entry] of entries.entries()) {
+      if (!isVersion(entry.cliVersion)) return { ...limited('version_unknown', index), basis };
+      if (entry.effortOverride) return { ...limited('override', index), basis, setting: entry.setting };
+      versions.push(entry.cliVersion);
+    }
+  }
+  const catalogRevision = digest(requested
+    ? [basis, provider, exactModel, saved, entries.map(entry => entry.comparison!.ordered), choices, versions]
+    : provider === 'codex' ? [route.model, entries[0].comparison!.ordered, confirmable, choices]
     : [provider, exactModel, entries.map(entry => entry.comparison!.ordered), confirmable, choices]);
   const capacity = group ? members[(pausedMember ?? facts.selected ?? 1) - 1]?.capacity : facts.capacity;
-  const reason = !confirmable ? (provider === 'codex' ? 'unconfirmed' : provider) : capacity?.code ??
+  const reason = !confirmable && !requested ? (provider === 'codex' ? 'unconfirmed' : provider) : capacity?.code ??
     (capacity?.remaining === undefined || !(capacity.remaining > 20 && capacity.remaining <= 100) ? 'unknown_capacity' : undefined);
-  return { ...capacity, ok: !reason, reason, neighbours: choices, catalogRevision, provider, exactModel };
+  return { ...capacity, member: group ? pausedMember ?? facts.selected ?? 1 : undefined, basis,
+    ...(requested && { versions, ordered: entries[0].comparison!.ordered }),
+    ok: !reason, reason, neighbours: choices, catalogRevision, provider, exactModel };
 }

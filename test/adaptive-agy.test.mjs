@@ -94,11 +94,11 @@ test('agy lists only actual neighbours and keeps lookup and stream echoes out of
   assert.deepEqual(probe.efforts, ['xhigh', 'high', 'high', 'other']);
   const facts = { catalog, capacity: scopedCapacity(account, route, probe.windows) };
   const view = adaptiveView('coding', facts);
-  assert.equal(view.eligibility.reason, 'agy');
+  assert.equal(view.eligibility.basis, 'requested');
   assert.deepEqual(view.eligibility.neighbours, ['high']);
   const act = action => adaptiveAction('coding', 0, view.configRevision, action, facts);
   await assert.rejects(act({ action: 'mode', mode: 'experiment', levels, confirm: true,
-    catalogRevision: view.eligibility.catalogRevision }), AdaptiveConflict);
+    catalogRevision: '0'.repeat(64) }), AdaptiveConflict);
   setup({ reports: [] });
   await job('same');
   await act({ action: 'mode', mode: 'recommend' });
@@ -336,4 +336,64 @@ test('workspace Automatic pauses on a missing Gemini pool and rejects stale Resu
   await get('doctor');
   assert.equal(await resume(), 200);
   assert.equal((await f.job()).attempts[0].adaptive.kind, 'trial');
+});
+
+test('requested agy zero ties stay pending at 19 and concurrent completions permanently invalidate at 20', async t => {
+  const f = fixture(t);
+  f.setup({ turnUsage: { thinking_tokens: 0 }, reports: [{ model }] });
+  const catalog = await adapters.agy.listModels(f.account);
+  const facts = { catalog, capacity: { remaining: 90 } };
+  const view = () => adaptiveView('coding', facts);
+  writeState(process.env.XDG_STATE_HOME, [], { version: 2, mode: 'automatic', classes: {}, evidence: {} });
+  const first = (await f.job()).attempts[0];
+  assert.equal(first.effortConfirmed, false);
+  assert.equal(first.effortRan, undefined);
+  assert.deepEqual(first.signal, { kind: 'thinking', tokens: 0 });
+  const file = readAdaptive();
+  const trial = file.classes.coding.trial;
+  const { runs, trial: seed } = buildTrial({ pairs: 19, closed: false });
+  trial.pairs = seed.pairs;
+  for (const run of runs) {
+    const slot = run.attempts[0].adaptive;
+    run.trial = trial.id;
+    run.attempts[0] = { ...first, effortRequested: slot.level, adaptive: { ...slot, basis: 'requested', trial: trial.id } };
+  }
+  writeState(process.env.XDG_STATE_HOME, runs, file);
+  assert.deepEqual(view().result.separation, { status: 'pending', complete: 19, wins: 0, nonTies: 0, medianLift: 0, p: 1 });
+  await Promise.all([f.job(), f.job()]);
+  assert.equal(readAdaptive().classes.coding.trial.invalid.complete, 20);
+  assert.equal(view().trial.invalidReason, 'no_separation');
+  assert.equal(view().suggested, null);
+  assert.equal(view().resume, undefined);
+  assert.equal((await f.job()).attempts[0].adaptive, undefined);
+  assert.equal(f.sent().at(-1).effort, 'xhigh');
+  assert.equal(view().trial.id, trial.id);
+  assert.equal(view().trial.closed.reason, 'invalid');
+  const current = view();
+  await assert.rejects(adaptiveAction('coding', current.revision, current.configRevision, { action: 'resume' }, facts), AdaptiveConflict);
+  await adaptiveAction('coding', current.revision, current.configRevision,
+    { action: 'mode', mode: 'experiment', levels, confirm: true, catalogRevision: current.eligibility.catalogRevision }, facts);
+  assert.notEqual(view().trial.id, trial.id);
+  assert.equal(view().prior.basis, 'requested');
+});
+
+test('requested agy rejects session totals, unsafe counts, conflicting reports and local settings', async t => {
+  const f = fixture(t);
+  const catalog = await adapters.agy.listModels(f.account);
+  for (const [patch, reason] of [
+    [{ numTurns: 2 }, 'signal'], [{ turnUsage: { thinking_tokens: Number.MAX_SAFE_INTEGER + 1 } }, 'signal'],
+    [{ reports: [{ model: 'other' }] }, 'model'], [{ reports: [{ model }, { model: 'other' }] }, 'contradiction'],
+    [{ config: { config: { useG1Credits: false, effort: 'high' } } }, 'override'],
+  ]) {
+    const facts = { catalog, capacity: { remaining: 90 } };
+    const current = adaptiveView('coding', facts);
+    await adaptiveAction('coding', current.revision, current.configRevision, { action: 'mode', mode: 'experiment',
+      levels, confirm: true, catalogRevision: current.eligibility.catalogRevision }, facts);
+    f.setup({ turnUsage: { thinking_tokens: 3 }, ...patch });
+    assert.equal((await f.job()).attempts.length, 1);
+    const paused = adaptiveView('coding', facts);
+    assert.equal(paused.paused?.code, reason);
+    assert.equal(paused.next, 'xhigh');
+    await adaptiveAction('coding', paused.revision, paused.configRevision, { action: 'stop' }, facts);
+  }
 });

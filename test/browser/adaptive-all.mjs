@@ -7,9 +7,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { allClassesConfig, makeCodexHomes, buildTrial, writeState, facts } from '../adaptive-fixtures.mjs';
+import { allClassesConfig, makeCodexHomes, requestedProfile, buildTrial, writeState, facts } from '../adaptive-fixtures.mjs';
 import { configPath, saveConfig } from '../../dist/config.js';
 import { adaptivePath, readAdaptive } from '../../dist/adaptive-state.js';
+import { runClass } from '../../dist/router.js';
 import { createUiServer } from '../../dist/ui/server.js';
 import { uiAccess } from '../../dist/ui/access.js';
 import { uiHeaders } from '../ui-access.mjs';
@@ -23,11 +24,16 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
   process.env.XDG_CONFIG_HOME = join(root, 'config');
   process.env.XDG_STATE_HOME = join(root, 'state');
   const config = allClassesConfig();
+  config.accounts.find(account => account.id === 'one').home = 'one-signed-out';
   config.classes[0].name = 'compose';
   config.classes[8].name = 'triage';
   saveConfig(config);
   makeCodexHomes(process.env.XDG_CONFIG_HOME, config);
   const before = readFileSync(configPath());
+  // A signed-out catalog retries after one minute, changing the snapshot
+  // mid-selection on slower runs. Drive stale revisions explicitly below.
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   const secret = 'a'.repeat(64);
   const { server } = createUiServer({ secret, latest: async () => undefined });
   server.listen(0, '127.0.0.1');
@@ -91,6 +97,7 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
     };
     page.on('request', recordWrite);
     const sample = allClassesConfig();
+    sample.accounts.find(account => account.id === 'one').home = 'one-signed-out';
     saveConfig(sample);
     for (const mode of ['Automatic', 'Experiment']) for (const prior of ['Off', 'Recommend']) {
       rmSync(adaptivePath(), { force: true });
@@ -284,9 +291,11 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
     assert.equal(await page.locator('.ws').getByText(trialHelp, { exact: true }).count(), 0);
     await page.locator('#allExperiment').press('Enter');
     await focus('sheetTitle');
+    assert.equal(await page.locator('dialog[open] .adp-key').count(), 0);
     assert.equal(await page.locator('[aria-label="Trials"] li').count(), 7);
     assert.equal(await page.locator('[aria-label="Recommend"] li').count(), 8);
     await expectText('#summaryAll', '7 trials start now 8 use Recommend');
+    await expectText('.cause', 'Couldn’t check models · Not signed in');
     const options = page.locator('input[name=pair0]');
     assert.ok(await options.first().isChecked());
     await options.first().press('ArrowRight');
@@ -511,7 +520,7 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
       await shot('production-' + mode);
     }
     await rows.nth(1).click();
-    await expectText('#adaptive-panel', 'Codex’s model list doesn’t include Max for gpt-6.2-sol. Check models again, or save a level it lists.');
+    await expectText('#adaptive-panel', 'Codex’s model list doesn’t include Max for gpt-6.2-sol. Save a level it lists to compare.');
     await back();
     await compose.click();
     await expectText('#adaptive-eligibility', 'Experiment · Codex isn’t confirming which model and level ran');
@@ -566,4 +575,39 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
     assert.deepEqual(errors, []);
     await page.context().close();
   }
+});
+
+test('Automatic enrolls a newly eligible requested class once and preserves Custom and existing trials', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'requested-all-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  process.env.XDG_CONFIG_HOME = join(root, 'config');
+  process.env.XDG_STATE_HOME = join(root, 'state');
+  const config = requestedProfile(process.env.XDG_CONFIG_HOME);
+  saveConfig(config);
+  const secret = 'd'.repeat(64);
+  const { server } = createUiServer({ secret, latest: async () => undefined });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const headers = await uiHeaders(url, uiAccess(secret).connectKey);
+  const get = async path => (await fetch(url + '/api/' + path, { headers })).json();
+  const put = async (path, data) => assert.equal((await fetch(url + '/api/' + path, {
+    headers: { ...headers, 'Content-Type': 'application/json' }, method: 'PUT', body: JSON.stringify(data),
+  })).status, 200);
+  await get('models?account=codex');
+  await get('doctor');
+  const custom = await get('adaptive?class=sample-9');
+  await put('adaptive', { class: custom.class, revision: custom.revision, configRevision: custom.configRevision,
+    action: 'mode', mode: 'recommend' });
+  const { revision } = await get('adaptive/availability');
+  await put('adaptive/all', { mode: 'automatic', keep: true, revision, pairs: {}, confirm: true });
+  const existing = readAdaptive().classes['sample-0'].trial.id;
+  const job = name => runClass(name, { cwd: root, platform: 'cli', prompt: 'fixture' });
+  const first = await job('sample-8');
+  const second = await job('sample-8');
+  assert.equal(first.log.attempts[0].adaptive.basis, 'requested');
+  assert.equal(first.log.trial, second.log.trial);
+  assert.equal((await job('sample-9')).log.attempts[0].adaptive, undefined);
+  assert.equal(readAdaptive().classes['sample-0'].trial.id, existing);
 });

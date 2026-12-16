@@ -513,6 +513,7 @@ if (provider === 'claude') {
         const effort = switchArgs('--effort');
         appendFileSync('claude-requests.jsonl', JSON.stringify({ mode, model, effort }) + '\n');
         const reported = (field, fallback) => Object.hasOwn(adaptive, field) ? adaptive[field] ?? undefined : fallback;
+        if (adaptive.reject) console.error('invalid value for --effort');
         send({ type: 'system', subtype: 'init', session_id, apiKeySource, model, tools, effort: reported('init', effort) });
         if (adaptive.child) {
           send({ type: 'system', subtype: 'init', session_id: 'child', apiKeySource, effort });
@@ -521,6 +522,7 @@ if (provider === 'claude') {
         }
         for (const id of adaptive.models ?? [model]) send({ type: 'assistant', session_id, message: { model: id } });
         send({ type: 'result', session_id, effort: reported('result'), is_error: false, subtype: 'success', result: 'ok',
+          usage: adaptive.turnUsage ?? { output_tokens: effort === 'xhigh' ? 120 : 100 },
           modelUsage: { [model]: {}, other: {} } });
         continue;
       }
@@ -1070,6 +1072,7 @@ child.unref();`;
     if (adaptive) {
       const request = { model: switchArgs('--model'), effort: switchArgs('--effort'), settings: switchArgs('--settings') };
       appendFileSync(join(account, 'agy-requests.jsonl'), JSON.stringify(request) + '\n');
+      if (adaptive.reject) console.error('unknown flag --effort');
       const reports = adaptive.reports ?? [{ model: request.model, effort: request.effort }];
       // A synthetic turn contract shared only with the injected test adapter.
       writeFileSync(join(account, 'agy-reports.json'), JSON.stringify(reports));
@@ -1080,7 +1083,7 @@ child.unref();`;
       send({ event: 'step_update', step_update: {
         conversation_id, step_index: 0, step_type: 'agent_response', text_delta: reply, usage,
       } });
-      send({ event: 'result', result: { conversation_id, status: 'SUCCESS', response: reply, num_turns: 1, usage } });
+      send({ event: 'result', result: { conversation_id, status: 'SUCCESS', response: reply, num_turns: adaptive.numTurns ?? 1, usage } });
     } else if (mode === 'usage-final' || mode === 'usage-capped' || privateUsage) {
       const prefix = 'I1124 12:00:00.123456 1 http_helpers.go:100] URL: https://provider.example/v1:streamGenerateContent?alt=sse';
       const firstTrace = mode === 'usage-capped' ? 'trace_capped_01234' : 'trace_final_012345';
