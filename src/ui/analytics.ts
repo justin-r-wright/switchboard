@@ -67,6 +67,7 @@ function analyticsAttempt(attempt: RouteLog, fallbackTokens?: RouteLog['tokens']
     effort, effortRan, resetAt, handoff, reason, claudeRefusalKind, claudeSettingsRefusal } = attempt;
   const tokens = validTokens(attempt.tokens) ?? fallbackTokens;
   return { provider, account, model, modelRan, outcome, phase, started, ended, tokens,
+    trialIssue: attempt.trialIssue, basis: attempt.adaptive?.basis, effortRequested: attempt.effortRequested, signal: attempt.signal,
     effort, effortRan, resetAt, handoff, reason, claudeRefusalKind, claudeSettingsRefusal };
 }
 
