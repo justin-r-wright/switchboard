@@ -95,6 +95,12 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
       assert.deepEqual(await page.evaluate(() => window.messages), stay ? ['7 of 15 classes can run an experiment.'] : []);
       if (stay) await shot('availability-retry');
     }
+    await page.route('**/api/adaptive?class=sample-9', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.eligibility = { ok: false, reason: 'version_unknown', member: 2, neighbours: [] };
+      await route.fulfill({ response, json });
+    });
     for (let i = 0; i < 15; i++) {
       assert.equal(await page.evaluate(() => document.activeElement.id), 'class-select-' + i);
       await page.keyboard.press(i % 2 ? 'Space' : 'Enter');
@@ -111,6 +117,10 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
           assert.equal(await panel.locator('#adaptive-check').count(), 0);
           assert.match(await panel.innerText(), /Couldn’t check models because one isn’t signed in. Sign in from Terminal. Switchboard tries again/);
           await shot('group', panel);
+        }
+        if (i === 9) {
+          assert.match(await panel.innerText(), /Switchboard couldn’t read the Claude Code version on two, so a trial can’t start\./);
+          await shot('group-version', panel);
         }
       }
       assert.equal(await panel.getByText('Automatic needs a finished trial with a winner.').count(), 1);

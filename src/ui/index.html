@@ -2334,7 +2334,7 @@ dialog.sheet::backdrop{background:rgb(0 0 0 / 45%)}
  dialog.sheet[open]{display:block;overflow:auto}
  .sheetBody{overflow:visible}
 }
-.adp-help-level summary,.adp-key summary{cursor:pointer;min-height:40px;align-content:center;color:var(--accent);font-size:var(--fs-2)}
+.adp .adp-help-level>summary,.adp-key summary{cursor:pointer;min-height:40px;align-content:center;color:var(--accent);font-size:var(--fs-2)}
 .adp-help-level,.adp-key{min-width:0;overflow-wrap:anywhere}
 .adp-help-level[open]{flex-basis:100%}
 .adp-key details{border-top:1px solid var(--line)}
@@ -2348,7 +2348,7 @@ dialog.sheet::backdrop{background:rgb(0 0 0 / 45%)}
  .ar2:has(.adp-requested){grid-template-columns:22px 1fr 1.2fr 106px 96px 1.2fr 90px}
 }
 @media(max-width:700px){
- .adp-help-level summary,.adp-key summary{min-height:44px}
+ .adp .adp-help-level>summary,.adp-key summary{min-height:44px}
  .adp-levels{display:grid;gap:var(--s1)}
  .adp-levels>span+span::before{content:none}
 }
@@ -13377,13 +13377,22 @@ const adaptive = (() => {
     return [title, lines.join(' '), causes.join(' · ')];
   }
 
+  function unreadableVersion(provider, account) {
+    return account ? `Switchboard couldn’t read the ${provider} version on ${account}`
+      : `Switchboard couldn’t read ${provider}’s version`;
+  }
+
+  function settingEffect(provider, account, setting) {
+    return `local setting${account ? ' on ' + account : ''} can change ${provider}’s level` + (setting ? ': ' + setting : '');
+  }
+
   function explanation(view) {
     const { reason, modelOnly, remaining, resetAt } = view.eligibility;
     const model = view.model;
     const level = name(view.saved);
     const member = memberName(view, view.eligibility.member);
-    const provider = providerName(view) + (member ? ' on ' + member : '');
-    const meter = member ?? (modelOnly ? model : providerName(view));
+    const provider = providerName(view);
+    const meter = member ?? (modelOnly ? model : provider);
     const subject = meter + ' has ' + Math.round(remaining) + '% left';
     if (reason === 'failed') return catalogFailure(view);
     if (reason === 'unchecked') {
@@ -13400,8 +13409,9 @@ const adaptive = (() => {
     }
     return ({
       no_route: ['Save the route first', 'Save the route first.'],
-      version_unknown: [provider + ' version unknown', `Switchboard couldn’t read ${provider}’s version, so a trial can’t start.` + retryLine(view.eligibility.checks?.find(check => check.retryAt))],
-      override: ['Local setting can change level', `A local setting can change ${provider}’s level: ${view.eligibility.setting}. Remove it to run a trial.`],
+      version_unknown: [member ? 'Version unknown on ' + member : provider + ' version unknown',
+        unreadableVersion(provider, member) + ', so a trial can’t start.' + retryLine(view.eligibility.checks?.find(check => check.retryAt))],
+      override: ['Local setting can change level', 'A ' + settingEffect(provider, member, view.eligibility.setting) + '. Remove it to run a trial.'],
       group_models: ['Group models don’t match', `This group’s accounts don’t all run ${model}, so a trial can’t compare them.`],
       group_levels: ['Group levels don’t match', `This group’s accounts don’t share a level next to ${level}, so there’s nothing to compare.`],
       group: ['Group unavailable', 'This group can’t run a trial.'],
@@ -13449,18 +13459,19 @@ const adaptive = (() => {
     const trial = view.trial ?? view;
     if (!pause || !requested(trial)) return;
     const account = memberName(view, pause.member);
-    const provider = levelProvider(trial) + (account ? ' on ' + account : '');
+    const cli = levelProvider(trial);
+    const provider = cli + (account ? ' on ' + account : '');
     const rejected = provider + ' rejected ' + name(pause.level);
     const previous = pause.previousVersion ?? trial.versions?.[(pause.member ?? 1) - 1];
     const detail = {
       version_changed: [provider + ' updated to ' + pause.reportedVersion,
         `${provider} changed from ${previous} to ${pause.reportedVersion} during the trial`,
         `Go back to ${previous} to resume, or start a new trial.`],
-      version_unknown: [provider + ' version unknown', `Switchboard couldn’t read ${provider}’s version`, 'Resume once Switchboard can read it.'],
+      version_unknown: [cli + ' version unknown', unreadableVersion(cli, account), 'Resume once Switchboard can read it.'],
       model: ['Ran a different model', `${provider} ran ${pause.reportedModel ?? 'a different model'} instead of ${trial.model}`],
       signal: ['No token count reported', `${provider} didn’t report ${tokenLabel(trial)} for a job`],
       signal_changed: ['Token count changed', provider + ' changed which token count it reports', 'Start a new trial to compare again.'],
-      override: ['Local setting can change level', `a local setting can change ${provider}’s level` + (pause.setting ? ': ' + pause.setting : ''), 'Remove it, then Resume.'],
+      override: ['Local setting can change level', 'a ' + settingEffect(cli, account, pause.setting), 'Remove it, then Resume.'],
       rejected: [rejected, rejected],
       contradiction: ['Conflicting run report', provider + ' reported conflicting ' +
         ({ models: 'models', levels: 'levels' }[pause.conflict] ?? 'token counts') + ' for a job'],
