@@ -692,7 +692,7 @@ async function startApi(t) {
   return { origin, auth, call };
 }
 
-test('a primary saved in settings stays Off after the old primary returns, for Automatic and an open trial', async t => {
+test('edited Automatic routes keep policy without reusing evidence, while edited Experiments stay Off', async t => {
   const f = isolate(t);
   const { call } = await startApi(t);
   const putConfig = async config => {
@@ -709,6 +709,15 @@ test('a primary saved in settings stays Off after the old primary returns, for A
     }
     await putConfig(adaptiveConfig({ effort: level }));
     const changed = f.view();
+    if (!open) {
+      assert.equal(changed.configuredMode, 'automatic');
+      assert.equal(changed.trial, undefined);
+      assert.equal(changed.prior.saved, 'xhigh');
+      await putConfig(adaptiveConfig());
+      assert.equal(f.view().applied, undefined);
+      assert.equal(f.view().automatic.state, 'cooldown');
+      continue;
+    }
     assert.equal(changed.mode, 'off');
     // Saved and next describe the current primary, even a level trials can't use. The trial keeps its own levels.
     assert.deepEqual([changed.saved, changed.next, changed.trial.saved], [level, level, 'xhigh']);
@@ -946,7 +955,7 @@ test('availability is read-only and the API validates current catalog and ordere
   const [medium] = await rows();
   assert.equal(medium.modes.experiment, true);
   assert.deepEqual(medium.neighbours, ['low', 'high']);
-  assert.equal(medium.modes.automatic, false);
+  assert.equal(medium.modes.automatic, true);
   const view = await (await call('adaptive?class=coding')).json();
   const put = async (levels, catalogRevision = medium.eligibility.catalogRevision) => (await call('adaptive', { method: 'PUT',
     data: { class: 'coding', revision: 0, configRevision: view.configRevision, catalogRevision, levels,
@@ -1104,12 +1113,14 @@ test('All classes validates explicit membership and pairs against one revision b
   assert.ok(!existsSync(adaptivePath()));
   assert.equal((await send(request)).status, 200);
   const saved = readFileSync(adaptivePath());
-  assert.equal(readAdaptive().classes['sample-0'].trial.candidate, 'low');
+  assert.equal(readAdaptive().classes['sample-0'].trial, undefined);
+  assert.deepEqual((await list()).classes[0].automatic.pair, ['medium', 'low']);
   assert.equal((await send({ ...request, included: ['removed'] })).status, 409);
   const current = { ...request, revision: (await list()).revision };
   assert.equal((await send({ ...current, included: ['sample-1'] })).status, 400);
-  assert.equal((await send({ ...current, pairs: { 'sample-0': 'low' } })).status, 400);
   assert.deepEqual(readFileSync(adaptivePath()), saved);
+  assert.equal((await send({ ...current, pairs: { 'sample-0': 'low' } })).status, 200);
+  assert.equal(readAdaptive().classes['sample-0'].cycle.pin, 'low');
   assert.equal(f.configText(), before);
 });
 
@@ -1128,11 +1139,11 @@ for (const prior of ['off', 'recommend']) test('explicit exclusions keep ' + pri
   };
   if (prior === 'recommend') await change(prior);
   const rows = await select('automatic', true, { 'sample-0': 'high' });
-  assert.equal(rows.filter(r => r.carry).length, 8);
-  assert.deepEqual(rows.filter(r => r.carry && r.basis === 'requested').map(r => r.class),
+  assert.equal(rows.filter(r => r.automatic?.state === 'waiting').length, 8);
+  assert.deepEqual(rows.filter(r => r.automatic?.state === 'waiting' && r.basis === 'requested').map(r => r.class),
     ['sample-8', 'sample-9', 'sample-10']);
   assert.equal(rows[0].candidate, 'high');
-  assert.equal(rows.filter(r => r.mode === 'recommend' && r.source.kind === 'follows').length, 4);
+  assert.equal(rows.filter(r => r.automatic?.state !== 'waiting' && r.source.kind === 'follows').length, 4);
   const customs = rows => rows.filter(r => r.source.kind === 'custom').map(r => [r.class, r.mode]);
   assert.deepEqual(customs(rows), excluded.map(name => [name, prior]));
   assert.deepEqual(customs(await select('experiment', true)), customs(rows));
@@ -1173,7 +1184,7 @@ test('selection discards projected trials, closes inherited trials and retires p
   const config = allClassesConfig();
   const f = isolate(t, config);
   const { list, send, change, get } = await workspace(t);
-  await change('automatic');
+  await change('experiment');
   const waiting = readAdaptive();
   config.classes[7].routes[0].effort = 'medium';
   config.classes.push({ name: 'fresh', routes: config.classes[0].routes });
@@ -1235,15 +1246,15 @@ test('All classes Automatic adopts only a qualified trial, then rolls back on co
   assert.deepEqual(f.efforts(), ['high', 'xhigh']);
 });
 
-test('unconfirmed production-shaped catalog rejects standing trial opt-in', async t => {
+test('unconfirmed production-shaped catalog cannot start a trial', async t => {
   isolate(t, adaptiveConfig({ home: 'adaptive-unconfirmed' }));
   const { send, list } = await workspace(t);
   const { revision, trials } = await list();
   assert.equal(trials, false);
-  for (const mode of ['automatic', 'experiment']) {
-    assert.equal((await send({ mode, confirm: true, revision, keep: false, pairs: {} })).status, 409);
-  }
+  assert.equal((await send({ mode: 'experiment', confirm: true, revision, keep: false, pairs: {} })).status, 409);
   assert.ok(!existsSync(adaptivePath()));
+  assert.equal((await send({ mode: 'automatic', confirm: true, revision, keep: false, pairs: {} })).status, 200);
+  assert.ok((await list()).classes.every(r => r.automatic.state === 'paused' && !r.carry));
 });
 
 test('retired stop IDs cannot replace individual choices, a newer stop or a new default', async t => {
@@ -1289,7 +1300,7 @@ test('waiting, edited and new classes join at healthy preflight without enrollin
   await setWorkspace({ mode: 'automatic', revision, action: 'set', keep: true, pairs: {} }, low);
   assert.ok(Object.values(readAdaptive().classes).every(state => state.mode === 'recommend'));
   const before = readFileSync(adaptivePath());
-  assert.equal(f.view().mode, 'experiment');
+  assert.equal(f.view().automatic.state, 'waiting');
   assert.deepEqual(readFileSync(adaptivePath()), before);
   await f.job();
   const first = lastRun().attempts[0].adaptive.trial;
@@ -1300,8 +1311,13 @@ test('waiting, edited and new classes join at healthy preflight without enrollin
   for (const className of ['coding', 'draft-16']) {
     await f.job({ className });
     const slot = lastRun().attempts[0].adaptive;
-    assert.equal(slot.kind, 'trial');
-    assert.notEqual(slot.trial, first);
+    if (className === 'coding') {
+      assert.equal(slot, undefined);
+      assert.equal(f.view().automatic.state, 'cooldown');
+    } else {
+      assert.equal(slot.kind, 'trial');
+      assert.notEqual(slot.trial, first);
+    }
     const view = f.view(className);
     if (className === 'coding') assert.deepEqual([view.prior.provider, view.prior.saved, view.prior.candidate],
       ['codex', 'xhigh', 'high']);
@@ -1629,7 +1645,7 @@ test('a malformed capacity pause cannot schedule usage reads', async t => {
   assert.equal(calls, 0);
 });
 
-test('route choices are atomic and a failed 13 of 20 proxy check restarts only on confirmation', async t => {
+test('route choices are atomic and a failed 13 of 20 proxy check queues the other neighbour', async t => {
   const f = isolate(t, operatorConfig());
   setupOpus(f.configHome);
   const { list, send, get, call } = await workspace(t);
@@ -1651,11 +1667,15 @@ test('route choices are atomic and a failed 13 of 20 proxy check restarts only o
   const file = readAdaptive();
   const owner = file.classes.coding;
   const backup = owner.fallbacks[1];
-  assert.equal(backup.trial.candidate, 'xhigh');
+  assert.equal(backup.cycle.pin, 'xhigh');
+  assert.equal(backup.trial, undefined);
+  owner.mode = backup.mode = 'experiment';
+  backup.trial = buildTrial({ saved: 'high', candidate: 'xhigh', pairs: 0, closed: false }).trial;
+  backup.trial.id = 't_backup';
   const { runs, trial } = requestedTrial({ pairs: 20, closed: false, saved: 'high', candidate: 'medium',
     groupOf: i => 'multica|agent-1|small|' + (1 + i % 2) });
-  Object.assign(trial, { higher: 'high', model: owner.trial.model, versions: owner.trial.versions,
-    catalogRevision: owner.trial.catalogRevision });
+  Object.assign(trial, { higher: 'high', model: a.eligibility.exactModel, versions: a.eligibility.versions,
+    catalogRevision: a.eligibility.catalogRevision });
   for (const run of runs) {
     const attempt = run.attempts[0];
     const member = attempt.adaptive.member = 1 + attempt.adaptive.pair % 2;
@@ -1680,13 +1700,13 @@ test('route choices are atomic and a failed 13 of 20 proxy check restarts only o
   assert.equal(view.suggested, null);
   assert.equal(view.next, 'high');
   assert.equal(row.routes[0].winner, undefined);
-  const restart = { action: 'restart', class: 'coding', routeIndex: 0, levels: ['high', 'xhigh'], confirm: true,
+  const restart = { action: 'policy', policy: 'pin', class: 'coding', routeIndex: 0, levels: ['high', 'xhigh'], confirm: true,
     revision: view.revision, configRevision: view.configRevision, catalogRevision: a.eligibility.catalogRevision };
   const put = data => call('adaptive', { method: 'PUT', data });
   for (const patch of [{ confirm: false }, { routeIndex: 3 }, { routeIndex: null }, { levels: ['high', 'max'] }]) {
     assert.equal((await put({ ...restart, ...patch })).status, 400);
   }
-  for (const patch of [{ revision: view.revision + 1 }, { routeIndex: 1 }, { catalogRevision: '0'.repeat(64) }]) {
+  for (const patch of [{ revision: view.revision + 1 }, { catalogRevision: '0'.repeat(64) }]) {
     assert.equal((await put({ ...restart, ...patch })).status, 409);
   }
   assert.deepEqual(readFileSync(adaptivePath()), before);
@@ -1695,10 +1715,10 @@ test('route choices are atomic and a failed 13 of 20 proxy check restarts only o
   const after = await response.json();
   assert.equal(after.configuredMode, 'automatic');
   assert.equal(after.source.kind, 'follows');
-  assert.equal(after.prior.invalid.wins, 13);
-  assert.equal(after.trial.pairs.jobs, 0);
-  assert.equal(after.trial.candidate, 'xhigh');
-  assert.notEqual(after.trial.id, trial.id);
+  assert.equal(after.trial.invalid.wins, 13);
+  assert.equal(after.automatic.state, 'cooldown');
+  assert.deepEqual(after.automatic.pinned, ['high', 'xhigh']);
+  assert.equal(after.trial.id, trial.id);
   assert.deepEqual(readAdaptive().classes.coding.fallbacks[1], backup);
   assert.equal((await put(restart)).status, 409);
 
@@ -1711,12 +1731,12 @@ test('route choices are atomic and a failed 13 of 20 proxy check restarts only o
     ['off', true, 'no_separation', 'medium']);
   assert.equal(fallback.carry, false);
   const reinclude = { ...request, keep: false, included: ['coding'], revision: stopped.revision, routePairs: [choice] };
-  assert.equal((await send({ ...reinclude, pairs: { coding: 'medium' } })).status, 400);
+  assert.equal((await send({ ...reinclude, pairs: { coding: 'low' } })).status, 400);
   assert.equal((await send(reinclude)).status, 200);
   const resumed = await get('adaptive?class=coding');
   assert.equal(resumed.trial.id, trial.id);
   assert.equal(resumed.trial.invalid.wins, 13);
-  assert.notEqual(resumed.routes[1].trial.id, backup.trial.id);
+  assert.equal(resumed.routes[1].trial.id, backup.trial.id);
   assert.equal(resumed.routes[1].trial.candidate, 'xhigh');
 
   const swap = async () => {
@@ -1739,12 +1759,15 @@ test('route choices are atomic and a failed 13 of 20 proxy check restarts only o
     assert.equal((await put(stale)).status, 409);
     assert.equal((await send({ ...request, mode, keep: false, included: ['coding'], revision: preview.revision })).status, 200);
     const fresh = await get('adaptive?class=coding');
-    assert.deepEqual(fresh.routes.map(r => r.trial.provider), mode === 'automatic' ? ['codex', 'claude'] : ['claude', 'codex']);
-    assert.ok(fresh.routes.every(r => r.trial.pairs.jobs === 0 && !r.trial.invalid));
+    if (mode === 'automatic') assert.ok(fresh.routes.every(r => !r.trial && !r.automatic.pinned));
+    else {
+      assert.deepEqual(fresh.routes.map(r => r.trial.provider), ['claude', 'codex']);
+      assert.ok(fresh.routes.every(r => r.trial.pairs.jobs === 0 && !r.trial.invalid));
+    }
     assert.equal(fresh.prior.provider, 'claude');
     assert.equal(fresh.prior.invalid.wins, 13);
     const bytes = readFileSync(adaptivePath());
-    assert.equal((await put({ ...restart, revision: fresh.revision, configRevision: fresh.configRevision,
+    assert.equal((await put({ ...restart, action: 'restart', policy: undefined, revision: fresh.revision, configRevision: fresh.configRevision,
       catalogRevision: fresh.eligibility.catalogRevision })).status, 409);
     assert.deepEqual(readFileSync(adaptivePath()), bytes);
     if (mode === 'automatic') {

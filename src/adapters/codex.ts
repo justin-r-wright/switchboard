@@ -212,6 +212,7 @@ async function withServer<T>(
       const info = await server.request('initialize', { clientInfo: { name: 'switchboard', version: '0.1.0' }, capabilities: { experimentalApi: true } });
       // The first product token uses the client name and the app-server's own version.
       // Verified thread/start: model=gpt-6.3-astra, reasoningEffort=high and xhigh.
+      server.cliVersion = /^switchboard\/(\d{1,9}\.\d{1,9}\.\d{1,9})(?: |$)/.exec(text(info.userAgent) ?? '')?.[1];
       server.confirmable = text(info.userAgent)?.split(' ', 1)[0] === 'switchboard/0.177.4';
       initialized = true;
       process.send({ method: 'initialized' });
@@ -227,6 +228,7 @@ async function withServer<T>(
 }
 
 type Server = {
+  cliVersion?: string;
   confirmable: boolean;
   reportTools: (emit: (event: NormEvent) => void) => ReturnType<typeof toolEvents>;
   request(method: string, params?: Fields, onError?: RpcErrorHandler): Promise<Fields>;
@@ -559,7 +561,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
 export const codex: Adapter = {
   async listModels(account) {
     return withServer(account, undefined, true, async server =>
-      (await modelList(server)).map(({ id, label, efforts, comparison }) => ({ id, label, efforts, comparison })));
+      (await modelList(server)).map(({ id, label, efforts, comparison }) => ({ id, label, efforts, comparison, cliVersion: server.cliVersion })));
   },
   async preflight(account, route, job) {
     try {
@@ -569,7 +571,7 @@ export const codex: Adapter = {
         const { windows, failure, accountWindows } = codexAllowance(await readLimits(server), route.model);
         if (failure) return { ...failure, ok: false, kind: failure.outcome, windows, subscription: true };
         const model = route.model ? validateModel(await modelList(server), route) : undefined;
-        return { ok: true, windows, accountWindows, efforts: model?.efforts, comparison: model?.comparison };
+        return { ok: true, windows, accountWindows, cliVersion: server.cliVersion, efforts: model?.efforts, comparison: model?.comparison };
       });
     } catch (error) {
       return preflightError(error);

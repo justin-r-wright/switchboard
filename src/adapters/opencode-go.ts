@@ -19,7 +19,7 @@ const maxUsageBytes = 64 * 1024;
 const goKeyPattern = /^[A-Za-z0-9_-]{1,512}$/;
 export const testedMajor = 2; // OpenCode 2.4.3 verified alongside 1.19.6.
 type GoMajor = 1 | 2;
-type GoVersion = { major: GoMajor; confirmable: boolean };
+type GoVersion = { cliVersion?: string; major: GoMajor; confirmable: boolean };
 type ProbeOptions = { signal?: AbortSignal };
 
 async function installedMajor(account: Account, options?: ProbeOptions): Promise<GoVersion> {
@@ -29,7 +29,8 @@ async function installedMajor(account: Account, options?: ProbeOptions): Promise
   if (major === '1' || major === '2') {
     // Only these releases have matching root events and assistant exports at two levels.
     const confirmable = /^(?:opencode\s+v?)?(?:1\.19\.5|2\.5\.1)$/i.test(version.trim());
-    return { major: major === '1' ? 1 : 2, confirmable };
+    const cliVersion = /^(?:opencode\s+v?)?(\d{1,9}\.\d{1,9}\.\d{1,9})$/i.exec(version.trim())?.[1];
+    return { cliVersion, major: major === '1' ? 1 : 2, confirmable };
   }
   throw new ProviderError(failed('Switchboard supports OpenCode major versions 1 and 2'));
 }
@@ -775,7 +776,8 @@ export async function probeOpenCodeGo(account: Account, signal?: AbortSignal): P
 
 export const opencodeGo: Adapter = {
   async listModels(account) {
-    return listModelsFor(account, await installedMajor(account));
+    const version = await installedMajor(account);
+    return (await listModelsFor(account, version)).map(model => ({ ...model, cliVersion: version.cliVersion }));
   },
   async preflight(account, route, job) {
     try {
@@ -788,7 +790,7 @@ export const opencodeGo: Adapter = {
       if (!result.ok) return result.kind === 'outage' ? { ...result, capacityUnknown: true } : result;
       if (!route.model) return result;
       const { efforts, comparison } = validateModel(await listModelsFor(account, version, options), route);
-      return { ...result, efforts, comparison };
+      return { ...result, efforts, comparison, cliVersion: version.cliVersion };
     } catch (error) {
       return preflightError(error);
     }

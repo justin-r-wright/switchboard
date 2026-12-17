@@ -333,6 +333,8 @@ test('workspace Automatic pauses on a missing Gemini pool and rejects stale Resu
   })).status;
   await get('models?account=google');
   await get('doctor');
+  const before = await get('adaptive/availability');
+  assert.equal(await put('adaptive/all', { mode: 'experiment', keep: true, pairs: {}, confirm: true, revision: before.revision }), 200);
   const { revision } = await get('adaptive/availability');
   assert.equal(await put('adaptive/all', { mode: 'automatic', keep: true, pairs: {}, confirm: true, revision }), 200);
   f.setup({ usage: { groups: pools(undefined, 1) } });
@@ -391,10 +393,10 @@ test('requested agy zero ties stay pending at 19 and concurrent completions perm
   assert.equal(view().trial.closed.reason, 'invalid');
   const current = view();
   await assert.rejects(adaptiveAction('coding', current.revision, current.configRevision, { action: 'resume' }, facts), AdaptiveConflict);
-  await adaptiveAction('coding', current.revision, current.configRevision,
-    { action: 'restart', levels: ['xhigh', 'high'], confirm: true, catalogRevision: current.eligibility.catalogRevision }, facts);
-  assert.notEqual(view().trial.id, trial.id);
-  assert.equal(view().prior.basis, 'requested');
+  await assert.rejects(adaptiveAction('coding', current.revision, current.configRevision,
+    { action: 'restart', levels: ['xhigh', 'high'], confirm: true, catalogRevision: current.eligibility.catalogRevision }, facts), AdaptiveConflict);
+  assert.equal(view().trial.id, trial.id);
+  assert.equal(view().automatic.state, 'inconclusive');
 });
 
 test('requested agy rejects session totals, unsafe counts, conflicting reports and local settings', async t => {

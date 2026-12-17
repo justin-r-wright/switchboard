@@ -456,11 +456,11 @@ test('requested Manual inherits only a common checked catalog and rechecks the s
   const path = join(absoluteAccount(f.config.accounts[0]).home, 'cli-version');
   writeFileSync(path, '2.1.348');
   assert.equal((await f.job()).attempts[0].adaptive, undefined);
-  assert.equal(f.view().paused.code, 'version_changed');
-  assert.equal(f.view().paused.reportedVersion, '2.1.348');
-  assert.equal(f.view().paused.member, 1);
-  assert.equal(f.view().trial.id, id);
   f.members[0].catalog = await provider.listModels(absoluteAccount(f.config.accounts[0]));
+  assert.equal(f.view().automatic.reason, 'cli');
+  assert.equal(f.view().automatic.state, 'cooldown');
+  assert.equal(f.view().trial, undefined);
+  assert.equal(f.view().changes[0].trial, id);
   await assert.rejects(f.act({ action: 'resume' }), AdaptiveConflict);
   assert.ok(f.sent().every(r => r.mode === 'first'));
 });

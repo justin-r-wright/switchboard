@@ -34,10 +34,12 @@ test('a started cap reserves one excluded slot and only the completing route get
   const f = fixture(t);
   await f.workspace('automatic');
   const [primary, backup] = f.view().routes;
-  assert.notEqual(primary.trial.id, backup.trial.id);
+  assert.equal(primary.trial, undefined);
+  assert.equal(backup.trial, undefined);
   const run = await f.job('first');
   assert.deepEqual(run.attempts.map(a => [a.routeIndex, a.outcome]), [[0, 'cap'], [1, 'ok']]);
-  assert.equal(run.trial, backup.trial.id);
+  assert.equal(run.trial, f.view().routes[1].trial.id);
+  assert.notEqual(run.trial, f.view().trial.id);
   await recordEvidence({ run: run.run, source: 'user', id: 'first-pass', verdict: 'worked', revision: 1 });
   const [a, b] = f.view().routes;
   assert.equal(a.paused.code, 'cap');
@@ -98,14 +100,14 @@ test('duplicate targets and a second fallback use the saved index, even for conc
   config.classes[0].routes.splice(1, 0, { ...config.classes[0].routes[0] });
   const f = fixture(t, config);
   await f.workspace('automatic');
-  assert.equal(new Set(f.view().routes.map(r => r.trial.id)).size, 3);
+  assert.ok(f.view().routes.every(r => !r.trial));
   const logs = await Promise.all([f.job('a'), f.job('b')]);
   for (const run of logs) {
     assert.deepEqual(run.attempts.map(a => a.routeIndex), [0, 1, 2]);
     assert.equal(run.attempts[0].routeKey, run.attempts[1].routeKey);
     assert.equal(run.trial, f.view().routes[2].trial.id);
   }
-  assert.deepEqual(f.view().routes.map(r => r.trial.pairs.jobs), [0, 0, 2]);
+  assert.deepEqual(f.view().routes.map(r => r.trial?.pairs.jobs), [undefined, undefined, 2]);
   assert.equal(f.view().routes[2].trial.pairs.complete, 1);
   for (const extra of [{ effortOverride: 'high' }, { resume: { provider: 'codex', account: 'backup', id: 'prior' } }, { omitContent: true }]) {
     assert.ok((await f.job('other', extra)).attempts.every(a => !a.adaptive));

@@ -10,7 +10,7 @@ import { settingsSnapshot } from '../dist/config.js';
 export const model = 'gpt-6.2-sol';
 export const codexBin = fileURLToPath(new URL('./fake-cli/codex', import.meta.url));
 export function facts(capacity = { remaining: 95 }, ordered = ['low', 'medium', 'high', 'xhigh']) {
-  return { capacity, catalog: [{ id: model, label: 'Sol', efforts: ordered,
+  return { capacity, catalog: [{ id: model, label: 'Sol', cliVersion: '0.177.4', efforts: ordered,
     comparison: { exactModel: model, ordered, confirmable: true } }] };
 }
 
@@ -264,4 +264,32 @@ export function setupOpus(configHome, patch = {}) {
       model: 'claude-opus-example', efforts: ['medium', 'high', 'xhigh'], init: null, ...patch,
     }));
   }
+}
+
+// Complete the reservations of a real dispatch with distinct synthetic roots per trial.
+export function fillComparison(state, { pairs = 100, savings = 20, wins = pairs, verdict } = {}) {
+  const { trial } = state;
+  const { saved, candidate, id } = trial;
+  const built = buildTrial({ saved, candidate, pairs, closed: false, verdict,
+    start: Date.parse(trial.started), seconds: { [saved]: 100, [candidate]: 100 - savings } });
+  const evidence = {};
+  for (const run of built.runs) {
+    const a = run.attempts[0];
+    const { level, pair, slot } = a.adaptive;
+    run.run = 'r_' + id.slice(2) + '-' + pair + '-' + slot;
+    run.trial = a.adaptive.trial = id;
+    built.trial.pairs[pair].runs[slot] = run.run;
+    built.trial.pairs[pair].tasks[slot] = 'multica:' + run.run;
+    run.origin.taskId = run.run;
+    Object.assign(a, { routeKey: state.route, routeIndex: 0, model: trial.model, modelRan: trial.model, provider: trial.provider });
+    if (trial.basis === 'requested') {
+      a.adaptive.basis = 'requested';
+      Object.assign(a, { effortConfirmed: false, effortRan: undefined, effortRequested: level, cliVersion: trial.versions[0],
+        signal: { kind: 'output', tokens: level !== trial.higher ? 100 : pair < pairs - wins ? 90 : 130 } });
+    }
+    const value = verdict ? verdict(level, pair, slot) : 'worked';
+    if (value) evidence[run.run + '|user|first-pass'] = firstPass(run.run, value);
+  }
+  trial.pairs = built.trial.pairs;
+  return { evidence, runs: built.runs };
 }
