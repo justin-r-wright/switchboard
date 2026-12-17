@@ -55,15 +55,17 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
       await page.waitForLoadState('networkidle');
     };
     const press = (id, key = 'Enter') => page.locator('#' + id).press(key);
-    const capture = async kind => {
+    const capture = async (kind, fullPage = true) => {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       const dir = process.env.SWITCHBOARD_BROWSER_SCREENSHOTS;
-      if (dir) await page.screenshot({ animations: 'disabled', fullPage: true, path: join(dir, 'operator-' + kind + '-' + width + '.png') });
+      if (dir) await page.screenshot({ animations: 'disabled', fullPage, path: join(dir, 'operator-' + kind + '-' + width + '.png') });
     };
     await page.goto(url);
     await press('allAutomatic');
     assert.equal(await page.locator('dialog input[type=checkbox]').count(), 1);
+    await page.getByRole('heading', { name: 'Trials · 1 class', exact: true }).waitFor();
     assert.match(await page.locator('#summaryAll').innerText(), /2 trials start now/);
+    await capture('counts', false);
     const controls = page.locator('dialog .review-route');
     assert.equal(await controls.count(), 2);
     await controls.first().getByRole('radio').first().press('ArrowRight');
@@ -72,6 +74,13 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
     assert.ok(await page.locator('dialog[open]').evaluate(n => n.scrollWidth <= n.clientWidth));
     await press('commitAll');
     await page.locator('#commitAll').waitFor({ state: 'detached' });
+    await page.goto(url);
+    await press('allAutomatic');
+    await page.getByRole('heading', { name: 'Existing trials · 1 class', exact: true }).waitFor();
+    assert.match(await page.locator('#summaryAll').innerText(), /No trial starts now.*2 existing trials/s);
+    assert.equal(await controls.getByRole('radio').count(), 0);
+    await capture('repeat', false);
+    await page.keyboard.press('Escape');
     const file = readAdaptive();
     const owner = file.classes.operator;
     const { trial, runs } = requestedTrial({ pairs: 20, closed: false, saved: 'high', candidate: 'medium',
@@ -114,6 +123,55 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
     await press('adaptive-route-1-history');
     assert.equal(await page.locator('#adaptive-route').inputValue(), '1');
     await page.locator('#adaptive-results').getByText('No comparable past runs yet').first().waitFor();
+
+    // Stop keeps the invalid result. Only the fallback can start without an explicit restart.
+    await open();
+    for (const mode of ['Automatic', 'Experiment', 'Custom']) {
+      await press('adaptive-stop');
+      await page.locator('#adaptive-mode-off:checked').waitFor();
+      assert.equal(await page.locator('#adaptive-restart').count(), 0);
+      if (mode === 'Custom') {
+        await press('adaptive-mode-experiment', 'Space');
+        await press('adaptive-route-1-choice-medium', 'Space');
+        await press('adaptive-start');
+        await page.locator('#adaptive-start').waitFor({ state: 'detached' });
+      } else {
+        await page.goto(url);
+        await press('all' + mode);
+        const include = page.getByRole('checkbox', { name: 'Include operator' });
+        assert.ok(!await include.isChecked());
+        await include.press('Space');
+        assert.match(await controls.first().innerText(), /Trial invalid · Stays closed · High vs Medium/);
+        assert.equal(await controls.first().getByRole('radio').count(), 0);
+        assert.match(await controls.last().innerText(), /Start/);
+        assert.match(await page.locator('#summaryAll').innerText(), /1 trial starts now/);
+        if (mode === 'Automatic') await capture('reinclude', false);
+        const save = page.waitForResponse(r => r.url() === url + '/api/adaptive/all' && r.request().method() === 'PUT');
+        await press('commitAll');
+        const response = await save;
+        assert.equal(response.status(), 200);
+        const { pairs, routePairs } = response.request().postDataJSON();
+        assert.deepEqual(pairs, {});
+        assert.deepEqual(routePairs.map(r => [r.class, r.routeIndex, r.candidate]), [['operator', 1, 'medium']]);
+        await page.locator('#commitAll').waitFor({ state: 'detached' });
+      }
+      await open();
+      const saved = await view();
+      assert.equal(saved.configuredMode, mode === 'Automatic' ? 'automatic' : 'experiment');
+      assert.ok(await page.locator('#adaptive-mode-' + saved.configuredMode).isChecked());
+      assert.equal(saved.trial.id, trial.id);
+      assert.equal(saved.trial.pairs.complete, 20);
+      assert.equal(saved.routes[1].next, 'random');
+      assert.match(await reports.first().innerText(), /Trial invalid.*Unconfirmed.*13 of 20 pairs.*High runs next/s);
+      assert.ok(await page.locator('#adaptive-restart').isEnabled());
+    }
+    await capture('reenabled');
+    await press('adaptive-restart');
+    await press('adaptive-restart-medium', 'Space');
+    await press('adaptive-restart-start');
+    await page.locator('#adaptive-report:focus').waitFor();
+    assert.equal((await view()).trial.pairs.complete, 0);
+
     const backup = owner.fallbacks[1];
     backup.trial.pairs.push({ group: 'multica|agent-1|small', order: ['high', 'medium'], runs: ['r_waiting', null] });
     writeState(state, runs, file);

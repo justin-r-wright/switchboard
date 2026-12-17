@@ -99,9 +99,30 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
     };
     page.on('request', recordWrite);
     const sample = allClassesConfig();
-  // This matrix counts classes with one route. The fallback suite covers mixed eligibility.
-  for (const cls of sample.classes) cls.routes.length = 1;
     sample.accounts.find(account => account.id === 'one').home = 'one-signed-out';
+    // A blocked primary and a running fallback share one exclusion mode.
+    saveConfig({ ...sample, classes: [sample.classes[8], sample.classes[0]] });
+    await open();
+    await page.locator('#allAutomatic').click();
+    await confirm();
+    await open();
+    await page.locator('#allAutomatic').click();
+    await box(8).uncheck();
+    await page.locator('#deltaAll').press('Enter');
+    const fallback = page.locator('.impact li').filter({ hasText: 'sample-8 · Route 2' });
+    assert.match(await fallback.innerText(), /Trial ends · Custom Recommend/);
+    await fallback.scrollIntoViewIfNeeded();
+    await fit();
+    await shot('exclude-fallback');
+    await confirm();
+    await open();
+    const excluded = readAdaptive().classes['sample-8'];
+    assert.deepEqual([excluded.configuredMode, excluded.mode, excluded.fallbacks[1].mode],
+      ['recommend', 'recommend', 'recommend']);
+    assert.equal(excluded.fallbacks[1].trial.closed.reason, 'stopped');
+
+    // The remaining matrix counts classes with one route.
+    for (const cls of sample.classes) cls.routes.length = 1;
     saveConfig(sample);
     for (const mode of ['Automatic', 'Experiment']) for (const prior of ['Off', 'Recommend']) {
       rmSync(adaptivePath(), { force: true });

@@ -1701,4 +1701,21 @@ test('route choices are atomic and a failed 13 of 20 proxy check restarts only o
   assert.notEqual(after.trial.id, trial.id);
   assert.deepEqual(readAdaptive().classes.coding.fallbacks[1], backup);
   assert.equal((await put(restart)).status, 409);
+
+  // From the same invalid result, Stop and bulk re-inclusion must not authorize a restart.
+  writeState(f.stateHome, runs, file);
+  assert.equal((await put({ class: 'coding', action: 'stop', revision: view.revision, configRevision: view.configRevision })).status, 200);
+  const stopped = await list();
+  const [primary, fallback] = stopped.classes[0].routes;
+  assert.deepEqual([primary.mode, primary.carry, primary.invalidReason, primary.candidate],
+    ['off', true, 'no_separation', 'medium']);
+  assert.equal(fallback.carry, false);
+  const reinclude = { ...request, keep: false, included: ['coding'], revision: stopped.revision, routePairs: [choice] };
+  assert.equal((await send({ ...reinclude, pairs: { coding: 'medium' } })).status, 400);
+  assert.equal((await send(reinclude)).status, 200);
+  const resumed = await get('adaptive?class=coding');
+  assert.equal(resumed.trial.id, trial.id);
+  assert.equal(resumed.trial.invalid.wins, 13);
+  assert.notEqual(resumed.routes[1].trial.id, backup.trial.id);
+  assert.equal(resumed.routes[1].trial.candidate, 'xhigh');
 });

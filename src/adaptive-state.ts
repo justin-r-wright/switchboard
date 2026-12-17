@@ -1007,7 +1007,9 @@ export function availability(snapshot: Snapshot, facts: ReadFacts, file = readAd
       route && savedMode === 'recommend' ? 'recommend' : 'off';
     const trial = state.trial;
     const projected = !!trial && trial !== saved.trial;
-    const current = trial && (state.mode === 'experiment' || state.mode === 'automatic');
+    // Stop keeps an invalid comparison closed. Bulk setup must not offer a pair
+    // that only an explicit restart can replace.
+    const current = trial && (trialMode(state.mode) || (!!trial.invalid && !state.disabled));
     if (state.mode === 'automatic' || trial?.basis === 'requested') {
       reconcileAutomatic(cls.name, state, file, classRuns(cls.name), now, routeIndex);
     }
@@ -1139,7 +1141,9 @@ export async function setWorkspace(action: WorkspaceAction, facts: ReadFacts): P
       for (const route of row.routes) {
         const i = route.routeIndex;
         const state = ensureRoute(owner, i);
-        if (comparing && route.carry) {
+        // A retained invalid result on an inactive route still needs the new
+        // workspace policy below, without enrolling another trial.
+        if (comparing && route.carry && trialMode(state.mode)) {
           if (target === 'experiment' && state.mode === 'automatic') {
             remember(file, cls.name, state, target, at, i);
             delete state.applied;

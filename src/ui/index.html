@@ -12778,7 +12778,8 @@ const adaptive = (() => {
     retrying = false;
   const pendingRows = () => list.filter((r) => r.source.kind === 'pending');
   const follows = (view) => view.source?.kind === 'follows';
-  const waiting = (view) => follows(view) && view.mode === 'recommend' && ['experiment', 'automatic'].includes(view.workspace);
+  const waiting = (view) => follows(view) && view.mode === 'recommend' && !view.invalidReason && !invalidTrial(view) &&
+    ['experiment', 'automatic'].includes(view.workspace);
   const automaticTrial = view => view.mode === 'experiment' &&
     (views.get(view.class)?.view?.configuredMode === 'automatic' || follows(view) && view.workspace === 'automatic');
   const mode = r => modeName(r.configuredMode ?? r.mode);
@@ -12787,7 +12788,8 @@ const adaptive = (() => {
   function reviewRows() {
     return list.map(row => {
       const routes = row.routes.map(r => ({
-        ...r, name: row.class, workspace: row.workspace, saved: name(r.saved), candidate: r.candidate && name(r.candidate),
+        ...r, name: row.class, workspace: row.workspace, excludeMode: row.excludeMode,
+        saved: name(r.saved), candidate: r.candidate && name(r.candidate),
         custom: row.source.kind === 'custom', pause: r.paused, reason: rowReason({ ...r, workspace: row.workspace }),
         label: row.class + ' · Route ' + (r.routeIndex + 1),
       }));
@@ -13070,7 +13072,7 @@ const adaptive = (() => {
         const heading = el('h3', { class: members === starters ? 'positive' : '' });
         const all = (text, on) => link(text, () => select(members, on), { 'aria-label': text + ', ' + label });
         updates.push(() => {
-          heading.textContent = label + ' · ' + members.filter(r => included.has(r.name)).length;
+          heading.textContent = label + ' · ' + nClasses(members.filter(r => included.has(r.name)).length);
         });
         return el('section', { class: 'bucket' },
           el('div', { class: 'between' }, heading, el('div', { class: 'groupActions' }, all('Include all', true), all('Exclude all', false))),
@@ -13780,11 +13782,17 @@ const adaptive = (() => {
         el('dd', { class: `adp-next${next.length > 6 ? ' adp-long' : ''}` }, next),
         // Off an eligible primary, the saved level runs every job, so the scope note would mislead.
         (view.next === 'random' || view.applied && view.next !== view.saved) && el('dd', { class: 'adp-eligible' }, view.next === 'random' ? 'At random · Eligible jobs only' : 'Eligible jobs only')),
-      el('div', {}, el('dt', {}, source === 'history' || view.mode === 'recommend' ? 'Suggested' : 'Result'), el('dd', { class: suggested.length > 6 ? 'adp-long' : '' }, suggested)));
+      el('div', {}, el('dt', {}, source === 'history' || (view.mode === 'recommend' && !invalidTrial(view)) ? 'Suggested' : 'Result'), el('dd', { class: suggested.length > 6 ? 'adp-long' : '' }, suggested)));
   }
 
   function invalidTrial(view) {
-    return view.mode === 'experiment' && !!view.trial?.invalidReason;
+    // Re-enabling a class can leave its closed route executing in Recommend.
+    const policy = views.get(view.class)?.view?.configuredMode;
+    return !!view.trial?.invalidReason && !view.disabled && (policy === 'experiment' || policy === 'automatic');
+  }
+
+  function currentTrial(view) {
+    return view.trial && (view.mode === 'experiment' || view.mode === 'automatic' || invalidTrial(view));
   }
 
   function routeBadge(view) {
@@ -14094,7 +14102,7 @@ const adaptive = (() => {
     const source = !analyticsView ? 'classes' : history ? 'history' : 'trial';
     const [text, warning] = decision(view, source);
     const trial = view.trial;
-    const active = trial && !['off', 'recommend'].includes(view.mode);
+    const active = currentTrial(view);
     const label = cls + ', route ' + (view.routeIndex + 1);
     return [
       el('div', { class: 'between wrap' },
@@ -14669,8 +14677,8 @@ const adaptive = (() => {
         el('p', { role: 'alert', class: 'adp-warn' }, 'Adaptive Thinking couldn’t read its saved state. Your saved level applies.')));
     }
     const trialLabel = historyOnly ? 'Observational · Last 30 days'
-      : !view.trial ? 'No trial' : (view.mode === 'off' || view.mode === 'recommend'
-        ? `Earlier trial · ${via} · ${name(view.trial.saved)} vs ${name(view.trial.candidate)}` : 'Randomized') +
+      : !view.trial ? 'No trial' : (currentTrial(view) ? 'Randomized'
+        : `Earlier trial · ${via} · ${name(view.trial.saved)} vs ${name(view.trial.candidate)}`) +
         ' · ' + range(view.trial.started, view.trial.closed?.at ?? view.trial.ends);
     const switcher = el('div', { class: 'between' },
       el('div', { role: 'group', 'aria-label': 'Evidence source', class: 'row' },
