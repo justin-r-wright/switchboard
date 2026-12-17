@@ -141,7 +141,7 @@ test('Recommend belongs to the current saved primary, with or without an earlier
     const read = async (page, key, where = panel(page)) => {
       const state = await view();
       const info = {
-        mode:state.mode, next:state.next, saved:state.saved,
+        mode:state.mode, configured:state.configuredMode, next:state.next, saved:state.saved,
         choice:await where.locator('input[name=adaptive-mode]:checked').evaluateAll(nodes => nodes[0]?.value),
         stop:await where.locator('[id$="-stop"]').count(),
         banner:await where.locator('.adp-notice').allInnerTexts(),
@@ -173,8 +173,8 @@ test('Recommend belongs to the current saved primary, with or without an earlier
       await capturePanel(page, width, key+'1');
       await setEffort(page,level);
       const changed = await read(page,key+'2');
-      check(key+'2 Saving a changed primary turns the class Off',
-        changed.mode==='off' && changed.next===level && changed.choice==='off', changed);
+      check(key+'2 Saving a changed primary turns that route Off',
+        changed.mode==='off' && changed.next===level && changed.choice===changed.configured, changed);
       if(start !== 'fresh') {
         const put = await optIn(page);
         const chosen = await read(page,key+'3');
@@ -193,8 +193,8 @@ test('Recommend belongs to the current saved primary, with or without an earlier
       }
       await setEffort(page,'xhigh');
       const back = await read(page,key+'6');
-      check(key+'6 Saving the original XHigh primary leaves the class Off',
-         back.mode==='off' && back.choice==='off' && back.next==='xhigh',back);
+      check(key+'6 Saving the original XHigh primary leaves that route Off',
+         back.mode==='off' && back.choice===back.configured && back.next==='xhigh',back);
       await page.context().close();
     }
     // The UI confirms only the mode the server returned. A response that says Off must not announce Recommend.
@@ -204,7 +204,7 @@ test('Recommend belongs to the current saved primary, with or without an earlier
     await page.route(url + '/api/adaptive', async route => {
       if (route.request().method() !== 'PUT') return route.continue();
       const response = await route.fetch();
-      await route.fulfill({ response, json: { ...(await response.json()), mode: 'off', next: 'xhigh' } });
+      await route.fulfill({ response, json: { ...(await response.json()), configuredMode: 'off', mode: 'off', next: 'xhigh' } });
     });
     assert.equal(await optIn(page),'off');
     const missed = await read(page,'F1');

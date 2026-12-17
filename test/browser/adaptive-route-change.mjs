@@ -119,7 +119,7 @@ test('Adaptive Thinking respects changed primaries after a return to the origina
       console.log(width, ok ? 'PASS' : 'FAIL', id, JSON.stringify(observed));
       if (!ok) failures.push(width + ' ' + id);
     }
-    async function capture(page, key, area = page.locator('.card.rt:has(#adaptive-panel)')) {
+    async function capture(page, key, area = page.locator('#adaptive-panel')) {
       if (!process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) return;
       await area.waitFor();
       await page.getByText('Loading run history…',{exact:true}).waitFor({ state:'hidden' });
@@ -161,7 +161,7 @@ test('Adaptive Thinking respects changed primaries after a return to the origina
       }
       await capture(page,key+'1');
       await setEffort(page, level);
-      await ready(panel(page), 'Turned off because the primary route changed.');
+      await ready(panel(page), 'Turned off because the saved route changed.');
       assert.equal((await view()).mode,'off');
       await capture(page,key+'2');
       if (automatic) check(key+' The previous Automatic confirmation is gone',
