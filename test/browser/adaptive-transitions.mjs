@@ -391,7 +391,7 @@ test('Adaptive Thinking decisions across edits, tab changes and account checks',
     await card.getByText(warning).waitFor();
     assert.ok(await card.evaluate(node => node.scrollWidth <= node.clientWidth));
     if (process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) {
-      await card.screenshot({ path: join(process.env.SWITCHBOARD_BROWSER_SCREENSHOTS, 'cutoff-' + width + '.png') });
+      await page.screenshot({ fullPage: true, path: join(process.env.SWITCHBOARD_BROWSER_SCREENSHOTS, 'cutoff-' + width + '.png') });
     }
     for (const [remaining, resetsAt] of [[10], [21], [undefined], [0], [0, cutoff / 1000], [20], [95]]) {
       if (remaining !== 10) {

@@ -11,8 +11,8 @@ export const isModel = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(value);
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-export function primaryKey(config: Config, cls: Class) {
-  const route = cls.routes[0];
+export function primaryKey(config: Config, cls: Class, routeIndex = 0) {
+  const route = cls.routes[routeIndex];
   if (!route) return;
   const group = 'group' in route ? config.groups?.find(item => item.name === route.group) : undefined;
   const members = 'account' in route ? [route.account] : group?.accounts ?? [];
@@ -63,14 +63,14 @@ type Reason = 'no_route' | 'group' | Provider | 'unchecked' | 'failed' | 'defaul
 export type Eligibility = Capacity & { checks?: CatalogCheck[]; ok: boolean; reason?: Reason; neighbours: string[]; catalogRevision?: string;
   ordered?: string[]; setting?: string; basis?: Basis; versions?: string[]; member?: number; provider?: Provider; exactModel?: string };
 
-export function primaryEligibility(config: Config, cls: Class, facts: Facts, pausedMember?: number): Eligibility {
+export function primaryEligibility(config: Config, cls: Class, facts: Facts, pausedMember?: number, routeIndex = 0): Eligibility {
   const checks = (facts.members ?? [facts]).flatMap(member => member.check ?? []);
-  const result = evaluatePrimary(config, cls, facts, pausedMember);
+  const result = evaluatePrimary(config, cls, facts, pausedMember, routeIndex);
   return checks.length ? { ...result, checks } : result;
 }
 
-function evaluatePrimary(config: Config, cls: Class, facts: Facts, pausedMember?: number): Eligibility {
-  const route = cls.routes[0];
+function evaluatePrimary(config: Config, cls: Class, facts: Facts, pausedMember?: number, routeIndex = 0): Eligibility {
+  const route = cls.routes[routeIndex];
   const unavailable = (reason: Reason) => ({ ok: false, reason, neighbours: [] });
   if (!route) return unavailable('no_route');
   const group = 'group' in route ? config.groups?.find(item => item.name === route.group) : undefined;

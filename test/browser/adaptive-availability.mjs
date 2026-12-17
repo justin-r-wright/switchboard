@@ -21,6 +21,8 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
   process.env.XDG_CONFIG_HOME = join(root, 'config');
   process.env.XDG_STATE_HOME = join(root, 'state');
   const config = allClassesConfig();
+  // This matrix counts classes with one route. The fallback suite covers mixed eligibility.
+  for (const cls of config.classes) cls.routes.length = 1;
   config.accounts.find(account => account.id === 'one').home = 'one-signed-out';
   saveConfig(config);
   makeCodexHomes(process.env.XDG_CONFIG_HOME, config);
@@ -47,7 +49,7 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
     await page.route(availability, async route => {
       const response = await route.fetch();
       const json = await response.json();
-      json.classes[8].eligibility = { reason: 'unchecked', checks: [{ account: 'one', status: 'checking' }] };
+      json.classes[8].routes[0].eligibility = json.classes[8].eligibility = { reason: 'unchecked', checks: [{ account: 'one', status: 'checking' }] };
       await route.fulfill({ response, json });
     });
     await page.goto(url);
@@ -57,7 +59,7 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
       for (const id of ['allExperiment', 'allAutomatic']) {
         await page.locator('#' + id).press('Enter');
         const row = page.locator('dialog li:has([aria-label="Include sample-8"])');
-        assert.equal(await row.locator('.cause').innerText(), text);
+        assert.equal(await row.locator('.cause').innerText(), 'Recommend until ready · ' + text);
         assert.equal(await row.locator('.adp-requested').count(), 0);
         await page.keyboard.press('Escape');
       }
@@ -109,7 +111,7 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
     await page.route('**/api/adaptive?class=sample-9', async route => {
       const response = await route.fetch();
       const json = await response.json();
-      json.eligibility = { ok: false, reason: 'version_unknown', member: 2, neighbours: [] };
+      json.routes[0].eligibility = json.eligibility = { ok: false, reason: 'version_unknown', member: 2, neighbours: [] };
       await route.fulfill({ response, json });
     });
     for (let i = 0; i < 15; i++) {
@@ -122,8 +124,8 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
       assert.equal(await panel.locator('#adaptive-history').isVisible(), true);
       assert.equal(await panel.locator('#adaptive-mode-experiment:enabled').count(), i < 7 ? 1 : 0);
       if (i >= 7) {
-        assert.equal(await panel.locator('#adaptive-mode-experiment').count(), 0);
-        assert.match(await panel.locator('.adp-modes').innerText(), /Off.*Recommend.*Experiment · .*Automatic needs/s);
+        assert.equal(await panel.locator('#adaptive-mode-experiment').isDisabled(), true);
+        assert.match(await panel.locator('.adp-modes').innerText(), /Off.*Recommend.*Experiment.*Automatic/s);
         if (i === 8) {
           assert.equal(await panel.locator('#adaptive-check').count(), 0);
           assert.match(await panel.innerText(), /Couldn’t check models because one isn’t signed in. Sign in from Terminal. Switchboard tries again/);
@@ -134,7 +136,7 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
           await shot('group-version', panel);
         }
       }
-      assert.equal(await panel.getByText('Automatic needs a finished trial with a winner.').count(), 1);
+      assert.equal(await panel.locator('#adaptive-mode-automatic').isDisabled(), true);
       if (i < 2) {
         await page.locator('#adaptive-mode-experiment').press('Space');
         const choices = panel.locator('input[name=adaptive-levels]');
@@ -164,7 +166,9 @@ test('healthy 15-class profile exposes five requested comparisons and keeps Pers
   t.after(() => rmSync(root, { recursive: true, force: true }));
   process.env.XDG_CONFIG_HOME = join(root, 'config');
   process.env.XDG_STATE_HOME = join(root, 'state');
-  saveConfig(requestedProfile(process.env.XDG_CONFIG_HOME));
+  const profile = requestedProfile(process.env.XDG_CONFIG_HOME);
+  for (const cls of profile.classes) cls.routes.length = 1;
+  saveConfig(profile);
   const secret = 'b'.repeat(64);
   const { server } = createUiServer({ secret, latest: async () => undefined });
   server.listen(0, '127.0.0.1');
@@ -201,7 +205,7 @@ test('healthy 15-class profile exposes five requested comparisons and keeps Pers
     for (const id of ['allExperiment', 'allAutomatic']) {
       await page.locator('#' + id).press('Enter');
       const summaries = sheet.locator('.adp-key summary');
-      assert.equal(await sheet.locator('.include .adp-requested').count(), 5);
+      assert.equal(await sheet.locator('.review-route .adp-requested').count(), 5);
       const pair = sheet.getByRole('radiogroup', { name: /^sample-8,/ });
       const radios = pair.getByRole('radio');
       await radios.first().press('ArrowRight');
@@ -261,7 +265,7 @@ test('healthy 15-class profile exposes five requested comparisons and keeps Pers
       await page.locator('#' + id).press('Enter');
       assert.ok(await sheet.locator('#keep').isChecked());
       assert.match(await sheet.locator('#summaryAll').textContent(), /10 existing trials 2 Custom/);
-      assert.equal(await sheet.locator('.include .adp-requested').count(), 5);
+      assert.equal(await sheet.locator('.review-route .adp-requested').count(), 5);
       for (const i of [8, 14]) assert.ok(!await include(i).isChecked());
       await sheet.locator('#replace').check();
       assert.match(await sheet.locator('#summaryAll').textContent(), /2 trials start now/);

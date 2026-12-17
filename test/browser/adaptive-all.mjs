@@ -24,6 +24,8 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
   process.env.XDG_CONFIG_HOME = join(root, 'config');
   process.env.XDG_STATE_HOME = join(root, 'state');
   const config = allClassesConfig();
+  // This matrix counts classes with one route. The fallback suite covers mixed eligibility.
+  for (const cls of config.classes) cls.routes.length = 1;
   config.accounts.find(account => account.id === 'one').home = 'one-signed-out';
   config.classes[0].name = 'compose';
   config.classes[8].name = 'triage';
@@ -98,6 +100,29 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
     page.on('request', recordWrite);
     const sample = allClassesConfig();
     sample.accounts.find(account => account.id === 'one').home = 'one-signed-out';
+    // A blocked primary and a running fallback share one exclusion mode.
+    saveConfig({ ...sample, classes: [sample.classes[8], sample.classes[0]] });
+    await open();
+    await page.locator('#allAutomatic').click();
+    await confirm();
+    await open();
+    await page.locator('#allAutomatic').click();
+    await box(8).uncheck();
+    await page.locator('#deltaAll').press('Enter');
+    const fallback = page.locator('.impact li').filter({ hasText: 'sample-8 · Route 2' });
+    assert.match(await fallback.innerText(), /Trial ends · Custom Recommend/);
+    await fallback.scrollIntoViewIfNeeded();
+    await fit();
+    await shot('exclude-fallback');
+    await confirm();
+    await open();
+    const excluded = readAdaptive().classes['sample-8'];
+    assert.deepEqual([excluded.configuredMode, excluded.mode, excluded.fallbacks[1].mode],
+      ['recommend', 'recommend', 'recommend']);
+    assert.equal(excluded.fallbacks[1].trial.closed.reason, 'stopped');
+
+    // The remaining matrix counts classes with one route.
+    for (const cls of sample.classes) cls.routes.length = 1;
     saveConfig(sample);
     for (const mode of ['Automatic', 'Experiment']) for (const prior of ['Off', 'Recommend']) {
       rmSync(adaptivePath(), { force: true });
@@ -160,7 +185,7 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
       }
       const updates = await page.evaluate(() => window.updates);
       assert.equal(updates.length, 9, updates.join(' / '));
-      assert.equal(updates.at(-1), '12 of 15 included. 5 trials start now. 7 use Recommend. 3 Custom.');
+      assert.equal(updates.at(-1), '12 of 15 included. 5 trials start now. 7 use Recommend. 3 Custom. Changes · 8.');
       assert.equal(await page.locator('dialog input[type=checkbox]').count(), 15);
       await expectText('dialog header', '12 of 15 included');
       await expectText('dialog h3', 'Trials · 5');
@@ -173,7 +198,7 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
         await shot(mode + '-selection');
       }
       await confirm();
-      await expectText('#announcer', '5 trials started. 7 classes use Recommend');
+      await expectText('#announcer', '5 trials started. 7 routes use Recommend');
       await focus('all' + mode);
       assert.equal(writes.length, 1);
       assert.deepEqual(writes[0].included, sample.classes.filter((_, i) => ![1, 2, 7].includes(i)).map(c => c.name));
@@ -224,7 +249,7 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
       await page.locator('#replace').check();
       await expectText('dialog header', '15 of 15 included');
       await confirm();
-      await expectText('#availability', '8 Recommend');
+      await expectText('#availability', '15 ' + other);
       assert.ok(Object.values(readAdaptive().classes).every(r => r.source.kind === 'follows'));
     }
 
@@ -308,8 +333,7 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
     assert.ok(!existsSync(adaptivePath()));
     await page.locator('#allExperiment').click();
     await confirm();
-    await expectText('#availability', '7 Experiment');
-    await expectText('#availability', '8 Recommend');
+    await expectText('#availability', '15 Experiment');
     assert.equal(readAdaptive().classes.compose.trial.candidate, 'low');
     const trial = buildTrial({ config, saved: 'medium', candidate: 'low', seconds: { low: 80, medium: 100 },
       runPatch: () => ({ className: 'compose' }), catalog: facts(undefined, ['low','medium','high','xhigh','max']),
@@ -411,7 +435,7 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
         await confirm();
         await expectText('#availability', 'Automatic · 1 Custom');
         assert.equal(await page.locator('#tryStop').count(), 0);
-        await expectText('#class-select-8', 'Recommend');
+        await expectText('#class-select-8', 'Automatic');
         await compose.click();
         await page.locator('#class-actions').click();
         await page.getByText('Duplicate', { exact: true }).click();
@@ -429,7 +453,7 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
         await page.evaluate(() => window.scrollTo(0, 0));
         await shot('inherited');
         await rows.nth(1).click();
-        await expectText('#adaptive-panel', 'Each eligible job runs once. When the trial picks a winner, draft-16 switches to it.');
+        await expectText('#adaptive-panel', 'Each eligible job runs once. Only this route switches if a winner qualifies.');
         const progress = page.locator('#adaptive-panel .adp-prog');
         await expectText('#adaptive-panel .adp-prog', 'Ends ');
         if (width === 375) assert.ok(await progress.evaluate(node => {
@@ -470,9 +494,9 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
     await expectText('#commitAll', 'Set All classes to Experiment');
     assert.doesNotMatch(await page.locator('#summaryAll').innerText(), /\b0\b/);
     await confirm();
-    await expectText('#announcer', 'All classes set to Experiment. 1 class uses Recommend until it can run a trial.');
+    await expectText('#announcer', 'All classes set to Experiment. 1 route uses Recommend until it can run a trial.');
     await compose.click();
-    await expectText('#adaptive-panel', 'Suggests a level from past runs until this class can run a trial.');
+    await expectText('#adaptive-panel', 'All classes · Experiment');
     await page.locator('#adaptive-stop').click();
     await expectText('#adaptive-panel', 'You set this class yourself.');
     await back();
@@ -523,8 +547,8 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
     await expectText('#adaptive-panel', 'Codex’s model list doesn’t include Max for gpt-6.2-sol. Save a level it lists to compare.');
     await back();
     await compose.click();
-    await expectText('#adaptive-eligibility', 'Experiment · Codex isn’t confirming which model and level ran');
-    assert.equal(await page.locator('#adaptive-mode-experiment').count(), 0);
+    await expectText('#adaptive-panel', 'Codex isn’t confirming which model and level ran');
+    assert.equal(await page.locator('#adaptive-mode-experiment').isDisabled(), true);
     await shot('production-panel', page.locator('#adaptive-panel'));
 
     // Finish discovery on either footer button. A locator press would refocus a replaced button.

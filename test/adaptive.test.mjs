@@ -18,7 +18,7 @@ import { readRuns } from '../dist/state.js';
 import { uiAccess } from '../dist/ui/access.js';
 import { createUiServer } from '../dist/ui/server.js';
 import {
-  adaptiveConfig, allClassesConfig, facts, buildHistory, buildTrial, group, makeCodexHomes, requestedEfforts, requestedTrial, seedTrial, seededRun, trialId, writeState,
+  adaptiveConfig, allClassesConfig, facts, buildHistory, buildTrial, group, makeCodexHomes, operatorConfig, setupOpus, requestedEfforts, requestedTrial, seedTrial, seededRun, trialId, writeState,
 } from './adaptive-fixtures.mjs';
 import { uiHeaders } from './ui-access.mjs';
 
@@ -298,7 +298,9 @@ test('host overrides, unsupported levels, capacity, caps and mismatches leave th
     await f.job();
     const run = lastRun();
     assert.deepEqual(run.attempts.map(attempt => [attempt.account, attempt.outcome]), [['codex', 'cap'], ['backup', 'ok']]);
-    assert.equal(run.attempts[1].adaptive, undefined, 'fallbacks keep their saved level');
+    assert.equal(run.attempts[1].adaptive.kind, 'trial');
+    assert.equal(run.trial, f.view().routes[1].trial.id);
+    assert.equal(f.view().routes[1].result.jobs[0].category, 'eligible');
     assert.equal(readAdaptive().classes.coding.paused.code, 'cap');
     assert.equal(f.view().result.jobs.find(job => job.root === run.run).category, 'quota');
   });
@@ -485,7 +487,7 @@ test('sparse, biased and lower-quality history gives Insufficient evidence', asy
   }
 });
 
-test('history leaves out trial runs, other models, fallbacks and fixes, and counts reruns once', async t => {
+test('history leaves out trial runs, other models, ambiguous legacy fallbacks and fixes, and counts reruns once', async t => {
   const f = isolate(t);
   // A trial-only profile has no observational history.
   const trial = seedTrial(f.stateHome, { mode: 'recommend', closed: true });
@@ -877,7 +879,7 @@ test('history compares both neighbours separately, breaks ties by rank and repor
   }
 });
 
-test('confirmed Medium compares with either neighbour, once per job and never on a fallback', async t => {
+test('confirmed Medium compares with either neighbour, once per job without touching an unused fallback', async t => {
   const f = isolate(t, adaptiveConfig({ effort: 'medium', backup: true }));
   const before = f.configText();
   for (const levels of [['medium', 'low'], ['high', 'medium']]) {
@@ -1625,4 +1627,129 @@ test('a malformed capacity pause cannot schedule usage reads', async t => {
   t.after(() => scheduler.close());
   await scheduler.run();
   assert.equal(calls, 0);
+});
+
+test('route choices are atomic and a failed 13 of 20 proxy check restarts only on confirmation', async t => {
+  const f = isolate(t, operatorConfig());
+  setupOpus(f.configHome);
+  const { list, send, get, call } = await workspace(t);
+  await get('models?account=first');
+  await get('models?account=second');
+  const initial = await list();
+  const [a, b] = initial.classes[0].routes;
+  assert.deepEqual([a.routeIndex, b.routeIndex], [0, 1]);
+  assert.deepEqual(a.neighbours, ['medium', 'xhigh']);
+  const choice = { class: 'coding', routeIndex: 1, candidate: 'xhigh', catalogRevision: b.eligibility.catalogRevision };
+  const request = { revision: initial.revision, mode: 'automatic', keep: true, confirm: true, pairs: {} };
+  for (const routePairs of [[choice, choice], [{ ...choice, class: 'other' }], [{ ...choice, routeIndex: 2 }],
+      [{ ...choice, candidate: 'low' }], [null], [{ ...choice, routeIndex: -1 }], [{ ...choice, extra: true }]]) {
+    assert.equal((await send({ ...request, routePairs })).status, 400);
+  }
+  assert.equal((await send({ ...request, routePairs: [{ ...choice, catalogRevision: '0'.repeat(64) }] })).status, 409);
+  assert.ok(!existsSync(adaptivePath()));
+  assert.equal((await send({ ...request, routePairs: [choice] })).status, 200);
+  const file = readAdaptive();
+  const owner = file.classes.coding;
+  const backup = owner.fallbacks[1];
+  assert.equal(backup.trial.candidate, 'xhigh');
+  const { runs, trial } = requestedTrial({ pairs: 20, closed: false, saved: 'high', candidate: 'medium',
+    groupOf: i => 'multica|agent-1|small|' + (1 + i % 2) });
+  Object.assign(trial, { higher: 'high', model: owner.trial.model, versions: owner.trial.versions,
+    catalogRevision: owner.trial.catalogRevision });
+  for (const run of runs) {
+    const attempt = run.attempts[0];
+    const member = attempt.adaptive.member = 1 + attempt.adaptive.pair % 2;
+    Object.assign(attempt, { model: trial.model, modelRan: trial.model, account: member === 1 ? 'first' : 'second',
+      cliVersion: trial.versions[member - 1], signal: { kind: 'output',
+        tokens: attempt.effortRequested === 'medium' ? 100 : attempt.adaptive.pair < 7 ? 90 : 127 } });
+  }
+  // Existing v2 primary and an independently collecting fallback.
+  owner.trial = trial;
+  backup.trial.pairs.push({ group, order: ['high', 'xhigh'], runs: ['r_waiting', null] });
+  writeState(f.stateHome, runs, file);
+  const before = readFileSync(adaptivePath());
+  const view = await get('adaptive?class=coding');
+  const row = (await list()).classes[0];
+  assert.deepEqual([view.configuredMode, row.configuredMode], ['automatic', 'automatic']);
+  assert.equal(view.routes[1].trial.pairs.jobs, 1);
+  assert.equal(view.trial.invalidReason, 'no_separation');
+  assert.equal(view.trial.signalKind, 'output');
+  assert.equal(view.result.separation.wins, 13);
+  assert.equal(view.result.separation.medianLift, 0.27);
+  assert.equal(view.result.separation.p, 34495 / 262144);
+  assert.equal(view.suggested, null);
+  assert.equal(view.next, 'high');
+  assert.equal(row.routes[0].winner, undefined);
+  const restart = { action: 'restart', class: 'coding', routeIndex: 0, levels: ['high', 'xhigh'], confirm: true,
+    revision: view.revision, configRevision: view.configRevision, catalogRevision: a.eligibility.catalogRevision };
+  const put = data => call('adaptive', { method: 'PUT', data });
+  for (const patch of [{ confirm: false }, { routeIndex: 3 }, { routeIndex: null }, { levels: ['high', 'max'] }]) {
+    assert.equal((await put({ ...restart, ...patch })).status, 400);
+  }
+  for (const patch of [{ revision: view.revision + 1 }, { routeIndex: 1 }, { catalogRevision: '0'.repeat(64) }]) {
+    assert.equal((await put({ ...restart, ...patch })).status, 409);
+  }
+  assert.deepEqual(readFileSync(adaptivePath()), before);
+  const response = await put(restart);
+  assert.equal(response.status, 200);
+  const after = await response.json();
+  assert.equal(after.configuredMode, 'automatic');
+  assert.equal(after.source.kind, 'follows');
+  assert.equal(after.prior.invalid.wins, 13);
+  assert.equal(after.trial.pairs.jobs, 0);
+  assert.equal(after.trial.candidate, 'xhigh');
+  assert.notEqual(after.trial.id, trial.id);
+  assert.deepEqual(readAdaptive().classes.coding.fallbacks[1], backup);
+  assert.equal((await put(restart)).status, 409);
+
+  // From the same invalid result, Stop and bulk re-inclusion must not authorize a restart.
+  writeState(f.stateHome, runs, file);
+  assert.equal((await put({ class: 'coding', action: 'stop', revision: view.revision, configRevision: view.configRevision })).status, 200);
+  const stopped = await list();
+  const [primary, fallback] = stopped.classes[0].routes;
+  assert.deepEqual([primary.mode, primary.carry, primary.invalidReason, primary.candidate],
+    ['off', true, 'no_separation', 'medium']);
+  assert.equal(fallback.carry, false);
+  const reinclude = { ...request, keep: false, included: ['coding'], revision: stopped.revision, routePairs: [choice] };
+  assert.equal((await send({ ...reinclude, pairs: { coding: 'medium' } })).status, 400);
+  assert.equal((await send(reinclude)).status, 200);
+  const resumed = await get('adaptive?class=coding');
+  assert.equal(resumed.trial.id, trial.id);
+  assert.equal(resumed.trial.invalid.wins, 13);
+  assert.notEqual(resumed.routes[1].trial.id, backup.trial.id);
+  assert.equal(resumed.routes[1].trial.candidate, 'xhigh');
+
+  const swap = async () => {
+    const { config, revision } = await get('config');
+    config.classes[0].routes.reverse();
+    const saved = await call('config', { method: 'PUT', data: { config, revision } });
+    assert.equal(saved.status, 200, await saved.text());
+  };
+  const retained = readAdaptive();
+  for (const mode of ['automatic', 'experiment']) {
+    assert.equal((await put({ class: 'coding', action: 'stop', revision: resumed.revision,
+      configRevision: resumed.configRevision })).status, 200);
+    const off = await get('adaptive?class=coding');
+    const stale = { ...restart, revision: off.revision, configRevision: off.configRevision };
+    await swap();
+    if (mode === 'experiment') await swap(); // Even an edit-back retires the binding.
+    await get('doctor');
+    const preview = await list();
+    assert.ok(preview.classes[0].routes.every(r => !r.carry && !r.invalidReason));
+    assert.equal((await put(stale)).status, 409);
+    assert.equal((await send({ ...request, mode, keep: false, included: ['coding'], revision: preview.revision })).status, 200);
+    const fresh = await get('adaptive?class=coding');
+    assert.deepEqual(fresh.routes.map(r => r.trial.provider), mode === 'automatic' ? ['codex', 'claude'] : ['claude', 'codex']);
+    assert.ok(fresh.routes.every(r => r.trial.pairs.jobs === 0 && !r.trial.invalid));
+    assert.equal(fresh.prior.provider, 'claude');
+    assert.equal(fresh.prior.invalid.wins, 13);
+    const bytes = readFileSync(adaptivePath());
+    assert.equal((await put({ ...restart, revision: fresh.revision, configRevision: fresh.configRevision,
+      catalogRevision: fresh.eligibility.catalogRevision })).status, 409);
+    assert.deepEqual(readFileSync(adaptivePath()), bytes);
+    if (mode === 'automatic') {
+      await swap();
+      writeState(f.stateHome, runs, retained);
+    }
+  }
 });

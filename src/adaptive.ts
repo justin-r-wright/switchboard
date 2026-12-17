@@ -152,9 +152,33 @@ export type TrialResult = {
   evidence: string;
 };
 
-function runSeconds(run: RunLog | undefined): number | undefined {
-  if (!run) return;
-  const seconds = (Date.parse(run.ended) - Date.parse(run.started)) / 1000;
+export type Binding = { className: string; routeIndex: number; routeKey?: string };
+
+// A reservation can fail before another route succeeds. Select by saved position and
+// fingerprint first, then check the trial. Only old, single-attempt primaries lack both.
+export function attemptFor(run: RunLog, binding?: Binding, trial?: Trial): RouteLog | undefined {
+  if (binding && run.class !== binding.className) return;
+  const matches = run.attempts.filter(attempt => {
+    if (attempt.routeIndex === undefined && attempt.routeKey === undefined) {
+      return run.attempts.length === 1 && !binding?.routeIndex;
+    }
+    if (attempt.routeIndex === undefined || !Number.isSafeInteger(attempt.routeIndex) || attempt.routeIndex < 0 || !attempt.routeKey ||
+        (binding && (binding.routeIndex !== attempt.routeIndex || binding.routeKey !== attempt.routeKey))) return false;
+    return trial ? attempt.adaptive?.trial === trial.id : attempt.outcome === 'ok';
+  });
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function completed(run: RunLog, attempt: RouteLog) {
+  return run.outcome === 'ok' && !run.cancelled && !attempt.handoff && !attempt.adaptiveExcluded && attempt.outcome === 'ok' &&
+    run.attempts.filter(a => a.outcome === 'ok').length === 1;
+}
+
+function runSeconds(run?: RunLog, attempt = run && attemptFor(run)): number | undefined {
+  if (!run || !attempt) return;
+  const span = attempt.routeIndex === undefined ? run : attempt;
+  if (!span.started || !span.ended) return;
+  const seconds = (Date.parse(span.ended) - Date.parse(span.started)) / 1000;
   return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
 }
 
@@ -174,15 +198,14 @@ export function requestedIssue(first: RouteLog, trial: Trial, level: Level): Tri
   if (trial.signalKind && trial.signalKind !== signal.kind) return 'signal_changed';
 }
 
-export function category(run: RunLog | undefined, level: Level, trial?: Trial): Category {
+export function category(run: RunLog | undefined, level: Level, trial?: Trial, binding?: Binding): Category {
   if (!run) return 'pending';
   if (run.cancelled) return 'cancelled';
   if (run.outcome === 'review') return 'review';
-  const [first] = run.attempts as (RouteLog | undefined)[];
-  if (!first) return 'error';
+  const first = attemptFor(run, binding, trial);
+  if (!first) return run.attempts.length > 1 ? 'fallback' : 'error';
   if (first.quotaSkipped || first.outcome === 'cap') return 'quota';
-  if (run.attempts.length > 1) return 'fallback';
-  if (first.outcome !== 'ok' || run.outcome !== 'ok') return 'error';
+  if (!completed(run, first)) return run.attempts.length > 1 ? 'fallback' : 'error';
   if (trial?.basis === 'requested') return requestedIssue(first, trial, level) ? 'mismatch' : 'eligible';
   if (first.adaptive?.basis === 'requested' || first.adaptive?.level !== level || first.effortRan !== level || first.effortConfirmed !== true ||
       first.modelConfirmed !== true || first.modelRan !== (first.resolvedModel ?? first.model)) return 'mismatch';
@@ -210,28 +233,24 @@ function combine(records: Evidence[]): { verdict: JobResult['verdict']; sources:
   return { verdict: values.size === 1 ? [...values][0] : 'conflict', sources };
 }
 
-function tokenTotal(runs: (RunLog | undefined)[]): JobResult['tokens'] {
+function tokenTotal(attempts: (RouteLog | undefined)[]): JobResult['tokens'] {
   let input = 0;
   let output = 0;
   let partial = false;
-  for (const run of runs) {
-    if (!run) return;
-    for (const attempt of run.attempts) {
-      if (!attempt.started) continue;
-      if (attempt.tokens?.input === undefined || attempt.tokens.output === undefined) return;
-      input += attempt.tokens.input;
-      output += attempt.tokens.output;
-      if (attempt.usageSource !== 'final') partial = true;
-    }
+  for (const attempt of attempts) {
+    if (!attempt?.started || attempt.tokens?.input === undefined || attempt.tokens.output === undefined) return;
+    input += attempt.tokens.input;
+    output += attempt.tokens.output;
+    if (attempt.usageSource !== 'final') partial = true;
   }
   return { input, output, partial };
 }
 
 /** Runs that joined a slot later: reruns of the same task carry their first run's ID as `root`. */
-export function rerunIndex(runs: Iterable<RunLog>) {
+export function rerunIndex(runs: Iterable<RunLog>, binding?: Binding, trial?: Trial) {
   const reruns = new Map<string, RunLog[]>();
   for (const run of runs) {
-    const root = run.attempts[0]?.adaptive?.root;
+    const root = attemptFor(run, binding, trial)?.adaptive?.root;
     if (root && root !== run.run) (reruns.get(root) ?? reruns.set(root, []).get(root)!).push(run);
   }
   return reruns;
@@ -239,31 +258,41 @@ export function rerunIndex(runs: Iterable<RunLog>) {
 
 export function jobResult(root: string, level: Level, runs: Map<string, RunLog>, reruns: Map<string, RunLog[]>,
   evidence: ReturnType<typeof activeEvidence>, place: Pick<JobResult, 'group' | 'pair' | 'slot'>,
-  classify: (run: RunLog | undefined, level: Level) => Category = category): JobResult {
+  classify: (run: RunLog | undefined, level: Level) => Category = category,
+  select: (run: RunLog) => RouteLog | undefined = attemptFor): JobResult {
   const first = runs.get(root);
   const chain = [first, ...(reruns.get(root) ?? [])].filter((run): run is RunLog => Boolean(run))
     .sort((a, b) => Date.parse(a.started) - Date.parse(b.started));
   const last = chain.at(-1);
   const agents = new Set(chain.map(run => run.origin?.agentId ?? ''));
-  const accounts = new Set(chain.map(run => run.attempts[0]?.account));
-  const jobCategory = agents.size > 1 || accounts.size > 1 ? 'ambiguous' as const
-    : chain.some(run => classify(run, level) === 'mismatch') ? 'mismatch' as const : classify(last, level);
-  const records = chain.flatMap(run => evidence.verdicts.get(run.run) ?? []);
+  const accounts = new Set(chain.map(run => select(run)?.account));
+  const tasks = new Set(chain.filter(run => select(run)?.routeIndex !== undefined).map(run => run.origin?.taskId));
+  const jobCategory = agents.size > 1 || accounts.size > 1 || tasks.size > 1 ? 'ambiguous' as const
+    : chain.some(run => classify(run, level) === 'mismatch') ? 'mismatch' as const
+    : !first || classify(first, level) !== 'eligible' ? classify(first, level) : classify(last, level);
+  const credited = jobCategory === 'eligible' ? chain.filter(run => classify(run, level) === 'eligible') : [];
+  const records = credited.flatMap(run => evidence.verdicts.get(run.run) ?? []);
   const { verdict, sources } = combine(records);
-  const fixRecords = chain.flatMap(run => evidence.fixes.get(run.run) ?? []);
+  const fixRecords = credited.flatMap(run => evidence.fixes.get(run.run) ?? []).filter(record => {
+    const fix = runs.get(record.run);
+    return !fix || (!chain.includes(fix) && !fix.attempts.some(a => a.adaptive?.kind === 'trial'));
+  });
   const fixes = fixRecords.map(record => ({
     run: record.run, seconds: runSeconds(runs.get(record.run)), accepted: record.accepted === true,
   }));
   const accepted = verdict === 'worked' ? 'first' as const
     : (verdict === 'fixes' || verdict === 'failed') && fixes.some(fix => fix.accepted) ? 'fix' as const : null;
-  const durations = [...chain.map(runSeconds), ...fixes.map(fix => fix.seconds)];
-  const seconds = chain.length && durations.every(value => value !== undefined)
+  const durations = [...chain.map(run => runSeconds(run, select(run))), ...fixes.map(fix => fix.seconds)];
+  const seconds = credited.length > 0 && durations.every(value => value !== undefined)
     ? durations.reduce<number>((sum, value) => sum + value!, 0) : undefined;
   return {
     root, level, ...place, runs: chain.map(run => run.run), category: jobCategory, verdict, sources, accepted, fixes, seconds,
-    tokens: tokenTotal([...chain, ...fixRecords.map(record => runs.get(record.run))]),
+    tokens: credited.length ? tokenTotal([...chain.map(select), ...fixRecords.map(record => {
+      const run = runs.get(record.run);
+      return run && attemptFor(run);
+    })]) : undefined,
     retries: Math.max(0, chain.length - 1),
-    changeSha: last?.changeSha,
+    changeSha: credited.at(-1)?.changeSha,
   };
 }
 
@@ -388,7 +417,7 @@ function signTest(lifts: number[]): Separation {
 }
 
 // Replaying completions in append order also covers two writers appending before either acquired the state lock.
-function separationFor(trial: Trial, jobs: JobResult[], runs: Map<string, RunLog>) {
+function separationFor(trial: Trial, jobs: JobResult[], runs: Map<string, RunLog>, binding?: Binding) {
   let firstPassPairs = trial.firstPassPairs;
   if (trial.invalid) return { separation: trial.invalid, firstPassPairs };
   const roots = new Map(jobs.map(job => [job.root, job]));
@@ -397,8 +426,8 @@ function separationFor(trial: Trial, jobs: JobResult[], runs: Map<string, RunLog
   let separation = signTest(lifts);
   for (const run of runs.values()) {
     const job = roots.get(run.run);
-    if (!job || job.category !== 'eligible' || category(run, job.level, trial) !== 'eligible') continue;
-    const first = run.attempts[0];
+    if (!job || job.category !== 'eligible' || category(run, job.level, trial, binding) !== 'eligible') continue;
+    const first = attemptFor(run, binding, trial)!;
     const slot = first.adaptive!;
     if (slot.kind !== 'trial' || slot.root || slot.pair !== job.pair || slot.slot !== job.slot) continue;
     const other = samples.get(job.pair);
@@ -422,25 +451,29 @@ function separationFor(trial: Trial, jobs: JobResult[], runs: Map<string, RunLog
   return { separation, firstPassPairs };
 }
 
-export function evaluateTrial(trial: Trial, runs: Map<string, RunLog>, records: Iterable<Evidence>): TrialResult {
+export function evaluateTrial(trial: Trial, runs: Map<string, RunLog>, records: Iterable<Evidence>, binding?: Binding): TrialResult {
   const evidence = activeEvidence(records);
-  const reruns = rerunIndex(runs.values());
+  const reruns = rerunIndex(runs.values(), binding, trial);
+  const select = (run: RunLog) => attemptFor(run, binding, trial);
   const jobs: JobResult[] = [];
   trial.pairs.forEach((pair, index) => {
     pair.runs.forEach((root, slot) => {
       if (root) jobs.push(jobResult(root, pair.order[slot], runs, reruns, evidence,
         { group: pair.group, pair: index, slot: slot as 0 | 1 }, (run, level) => {
-          const result = category(run, level, trial);
-          const attempt = run?.attempts[0];
+          const result = category(run, level, trial, binding);
+          const attempt = run && select(run);
           return result === 'eligible' && (attempt?.provider !== trial.provider || attempt.modelRan !== trial.model ||
-            attempt.adaptive?.trial !== trial.id) ? 'mismatch' : result;
-        }));
+            attempt.adaptive?.trial !== trial.id || attempt.adaptive.kind !== 'trial' ||
+            (attempt.routeIndex !== undefined && (attempt.adaptive.pair !== index || attempt.adaptive.slot !== slot ||
+              attempt.effort !== trial.saved || attempt.adaptive.saved !== trial.saved ||
+              (attempt.adaptive.root ?? run!.run) !== root))) ? 'mismatch' : result;
+        }, select));
     });
   });
   const candidate = arm(trial.candidate, jobs);
   const saved = arm(trial.saved, jobs);
   const complete = trial.pairs.filter(pair => pair.runs.every(Boolean)).length;
-  const check = trial.basis === 'requested' ? separationFor(trial, jobs, runs) : undefined;
+  const check = trial.basis === 'requested' ? separationFor(trial, jobs, runs, binding) : undefined;
   const decision = gates(candidate, saved, jobs);
   if (check && (check.separation.status !== 'passed' || jobs.some(job => job.category === 'pending'))) {
     decision.qualifies = false;
@@ -448,7 +481,7 @@ export function evaluateTrial(trial: Trial, runs: Map<string, RunLog>, records: 
   }
   const digest = createHash('sha256').update(JSON.stringify([trial.id, trial.provider, trial.model, trial.saved, trial.candidate, jobs.map(job =>
     [job.root, job.category, job.verdict, job.accepted, job.seconds, job.fixes.length]),
-    ...(check ? [trial.basis, check.separation, jobs.map(job => runs.get(job.root)?.attempts[0]?.signal)] : [])])).digest('hex').slice(0, 16);
+    ...(check ? [trial.basis, check.separation, jobs.map(job => { const run = runs.get(job.root); return run && select(run)?.signal; })] : [])])).digest('hex').slice(0, 16);
   return {
     jobs, candidate, saved,
     pairs: { total: trial.pairs.length, complete, incomplete: trial.pairs.length - complete },
@@ -482,16 +515,15 @@ export type HistoryResult = {
   suggested: Level | null;
 };
 
-function historyCategory(model: string) {
+function historyCategory(model: string, binding?: Binding) {
   return (run: RunLog | undefined, level: Level): Category => {
     if (!run) return 'pending';
     if (run.cancelled) return 'cancelled';
     if (run.outcome === 'review') return 'review';
-    const [first] = run.attempts as (RouteLog | undefined)[];
+    const first = attemptFor(run, binding);
     if (!first) return 'error';
     if (first.quotaSkipped || first.outcome === 'cap') return 'quota';
-    if (run.attempts.length > 1) return 'fallback';
-    if (first.outcome !== 'ok' || run.outcome !== 'ok') return 'error';
+    if (!completed(run, first)) return 'error';
     if (first.effortRan !== level || first.effortConfirmed !== true || first.modelConfirmed !== true ||
         first.modelRan !== model) return 'mismatch';
     return 'eligible';
@@ -499,7 +531,8 @@ function historyCategory(model: string) {
 }
 
 // Count each task once. Only confirmed observations from a single saved member can support a comparison.
-export function evaluateHistory({ className, model, alias, accounts, saved, neighbours, runs, records, since }: {
+export function evaluateHistory({ className, model, alias, accounts, saved, neighbours, runs, records, since, binding }: {
+  binding?: Binding;
   className: string; model: string; alias?: string; accounts: { id: string; provider: Provider }[]; saved: string; neighbours: Level[];
   runs: Iterable<RunLog>; records: Iterable<Evidence>; since: number;
 }): HistoryResult {
@@ -508,25 +541,40 @@ export function evaluateHistory({ className, model, alias, accounts, saved, neig
   const fixRuns = new Set([...evidence.fixes.values()].flat().map(record => record.run));
   const chains = new Map<string, RunLog[]>();
   const missing = new Map<Provider, HistoryResult['unconfirmed'][number]>();
+  const select = (run: RunLog) => attemptFor(run, binding);
+  const ambiguous = new Set<string>();
+  const legacyExcluded: string[] = [];
   for (const run of all.values()) {
-    const first = run.attempts[0];
-    if (run.class !== className || !(Date.parse(run.started) >= since) || run.trial || !first ||
-        first.adaptive?.kind === 'trial' || ((first.resolvedModel ?? first.model) !== model && first.model !== alias) || fixRuns.has(run.run) ||
-        !accounts.some(account => account.id === first.account && account.provider === first.provider)) continue;
+    if (run.class !== className || !(Date.parse(run.started) >= since)) continue;
     const key = run.origin?.taskId ? `${run.platform}:${run.origin.taskId}` : run.run;
+    const first = select(run);
+    if (run.trial || run.attempts.some(a => a.adaptive?.kind === 'trial') || !first || first.handoff || first.adaptiveExcluded) {
+      if (run.origin?.taskId) ambiguous.add(key);
+      // Keep the historical excluded count for ambiguous legacy fallback logs.
+      const legacy = run.attempts[0];
+      if (!binding?.routeIndex && run.attempts.length > 1 && legacy && legacy.routeIndex === undefined &&
+          !run.trial && !legacy.adaptive && legacy.model === model && accounts.some(a => a.id === legacy.account) && isLevel(legacy.effortRan)) {
+        legacyExcluded.push(legacy.effortRan);
+      }
+      continue;
+    }
+    if (((first.resolvedModel ?? first.model) !== model && first.model !== alias) || fixRuns.has(run.run) ||
+        !accounts.some(account => account.id === first.account && account.provider === first.provider)) continue;
     (chains.get(key) ?? chains.set(key, []).get(key)!).push(run);
   }
-  const classify = historyCategory(model);
+  const classify = historyCategory(model, binding);
   const byMember = accounts.map(() => [] as JobResult[]);
-  for (const chain of chains.values()) {
+  for (const [key, chain] of chains) {
+    if (ambiguous.has(key)) continue;
     chain.sort((a, b) => Date.parse(a.started) - Date.parse(b.started));
     const [root, ...later] = chain;
-    const first = root.attempts[0];
+    const attempts = chain.map(run => select(run)!);
+    const first = attempts[0];
     const member = accounts.findIndex(account => account.id === first.account);
-    if (later.some(run => run.attempts[0].account !== first.account)) continue;
-    const ok = chain.filter(run => run.outcome === 'ok' && !run.cancelled && run.attempts.length === 1 && run.attempts[0].outcome === 'ok');
-    const noModel = ok.some(run => !run.attempts[0].modelConfirmed || !run.attempts[0].modelRan);
-    const noLevel = ok.some(run => !run.attempts[0].effortConfirmed || !isLevel(run.attempts[0].effortRan));
+    if (attempts.some(attempt => attempt.account !== first.account)) continue;
+    const ok = attempts.filter((attempt, index) => completed(chain[index], attempt));
+    const noModel = ok.some(attempt => !attempt.modelConfirmed || !attempt.modelRan);
+    const noLevel = ok.some(attempt => !attempt.effortConfirmed || !isLevel(attempt.effortRan));
     if (noModel || noLevel) {
       const count = missing.get(first.provider) ?? { provider: first.provider, model: 0, level: 0, both: 0 };
       count[noModel && noLevel ? 'both' : noModel ? 'model' : 'level']++;
@@ -534,10 +582,9 @@ export function evaluateHistory({ className, model, alias, accounts, saved, neig
       continue;
     }
     const level = first.effortRan;
-    if (!isLevel(level) || later.some(run => run.attempts[0].effortRan !== level)) continue;
+    if (!isLevel(level) || attempts.some(attempt => attempt.effortRan !== level)) continue;
     const group = [root.platform, root.origin?.agentId ?? '', root.size ?? 'unknown', ...(accounts.length > 1 ? [member + 1] : [])].join('|');
-    const job = jobResult(root.run, level, all, new Map([[root.run, later]]), evidence, { group, pair: 0, slot: 0 }, classify);
-    if (chain.some(run => run.attempts.length > 1)) job.category = 'fallback';
+    const job = jobResult(root.run, level, all, new Map([[root.run, later]]), evidence, { group, pair: 0, slot: 0 }, classify, select);
     byMember[member].push(job);
   }
   const rows = byMember.flatMap((jobs, index) => {
@@ -551,10 +598,15 @@ export function evaluateHistory({ className, model, alias, accounts, saved, neig
   const result: HistoryResult = { rows, unconfirmed: [...missing.values()], suggested: null };
   if (!accounts.length || (accounts.length > 1 && accounts.some(account => account.provider !== 'claude'))) return result;
   const jobs = byMember.flat();
-  const baseline = arm(saved, jobs);
+  const historyArm = (level: Level) => {
+    const result = arm(level, jobs);
+    result.excluded.fallback += legacyExcluded.filter(item => item === level).length;
+    return result;
+  };
+  const baseline = historyArm(saved);
   // Neighbours arrive in rank order. Equal savings retain the lower rank.
   for (const level of neighbours) {
-    const candidate = arm(level, jobs);
+    const candidate = historyArm(level);
     const comparison = gates(candidate, baseline, jobs.filter(job => job.level === saved || job.level === level), a => a.eligible);
     if (!result.gates || (comparison.qualifies && (!result.gates.qualifies ||
         comparison.timing.saving! > result.gates.timing.saving!))) {

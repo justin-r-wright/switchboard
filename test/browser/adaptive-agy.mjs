@@ -89,7 +89,7 @@ test('Gemini requested trial, unconfirmed history and synthetic pair at both wid
     await panel.locator('#adaptive-mode-experiment').press('Space');
     await panel.locator('#adaptive-choice-high').press('Space');
     await panel.locator('#adaptive-start').click();
-    await panel.getByText(/Experiment started/).first().waitFor();
+    await panel.getByText(/2 trials started/).first().waitFor();
     await job();
     await job();
     const requests = readFileSync(join(home, 'agy-requests.jsonl'), 'utf8').trim().split('\n').map(JSON.parse).slice(-3);

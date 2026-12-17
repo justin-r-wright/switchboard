@@ -262,7 +262,7 @@ test('a capped manual primary pauses without reserving a job or adapting the sec
   assert.equal(f.sent()[0].effort, 'high');
   assert.equal(f.view().paused.code, 'cap');
   assert.equal(f.view().trial.pairs.jobs, 0);
-  assert.equal(f.view().history.rows.some(row => row.eligible), false);
+  assert.deepEqual(f.view().history.rows.filter(row => row.eligible).map(row => row.member), [2]);
 });
 
 test('unconfirmed or conflicting root fields pause once and never receive replacement jobs', async t => {

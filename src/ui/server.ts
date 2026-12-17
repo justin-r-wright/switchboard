@@ -9,7 +9,7 @@ import { isLevel, scopedCapacity, type Facts } from '../adaptive-policy.js';
 import { evidenceSources, verdicts, type Evidence } from '../adaptive.js';
 import {
   AdaptiveConflict, AdaptiveInvalid, AdaptiveStateError, adaptiveAction, adaptiveView, availability, evidenceFor, reconcileSavedRoutes, recordEvidence,
-  enrollWaiting, finishStop, modes, setWorkspace, type Action, type Mode, type WorkspaceAction,
+  enrollWaiting, finishStop, modes, setWorkspace, type Action, type Mode, type RoutePair, type WorkspaceAction,
 } from '../adaptive-state.js';
 import { detectCapabilities } from '../capabilities.js';
 import { classToolServer, classToolsView } from '../class-tools.js';
@@ -130,7 +130,7 @@ const adaptiveBody = 16 * 1024;
 
 // The settings page never needs a hand-off text or where an API key came from.
 function listedRun(run: RunLog) {
-  return { ...run, attempts: run.attempts.map(({ handoffText: _handoffText, apiKeySource: _apiKeySource, ...attempt }) => attempt) };
+  return { ...run, attempts: run.attempts.map(({ routeKey: _routeKey, adaptiveExcluded: _excluded, handoffText: _handoffText, apiKeySource: _apiKeySource, ...attempt }) => attempt) };
 }
 
 function only(input: Record<string, unknown>, keys: string[]) {
@@ -141,6 +141,24 @@ function only(input: Record<string, unknown>, keys: string[]) {
 function className(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 128) throw new HttpError(400, 'Expected a class name.');
   return value;
+}
+
+function routeNumber(value: unknown) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new HttpError(400, 'Invalid route index.');
+  return value;
+}
+
+function routePairs(value: unknown): RoutePair[] | undefined {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) throw new HttpError(400, 'Expected route choices.');
+  return value.map(pair => {
+    if (!pair || typeof pair !== 'object' || Array.isArray(pair)) throw new HttpError(400, 'Invalid route choice.');
+    only(pair, ['class', 'routeIndex', 'candidate', 'catalogRevision']);
+    if (!isLevel(pair.candidate) || typeof pair.catalogRevision !== 'string' || !/^[a-f0-9]{64}$/.test(pair.catalogRevision)) {
+      throw new HttpError(400, 'Invalid route choice.');
+    }
+    return { class: className(pair.class), routeIndex: routeNumber(pair.routeIndex), candidate: pair.candidate, catalogRevision: pair.catalogRevision };
+  });
 }
 
 function workspaceRequest(input: Record<string, unknown>): WorkspaceAction | { action: 'retry'; id: string } {
@@ -157,22 +175,25 @@ function workspaceRequest(input: Record<string, unknown>): WorkspaceAction | { a
     only(input, ['action', 'revision', 'confirm']);
     return { action, revision };
   }
-  only(input, ['revision', 'mode', 'confirm', 'keep', 'pairs', 'included']);
+  only(input, ['revision', 'mode', 'confirm', 'keep', 'pairs', 'included', 'routePairs']);
   if (included !== undefined && ((mode !== 'experiment' && mode !== 'automatic') ||
       !Array.isArray(included) || !included.every(name => typeof name === 'string'))) {
     throw new HttpError(400, 'Invalid class selection.');
   }
   if (!modes.includes(mode as Mode) || typeof keep !== 'boolean' || typeof pairs !== 'object' || !pairs ||
       Array.isArray(pairs) || !Object.values(pairs).every(isLevel)) throw new HttpError(400, 'Invalid settings.');
-  return { action: 'set', revision, mode: mode as Mode, keep, included, pairs: pairs as Record<string, string> };
+  return { action: 'set', revision, routePairs: routePairs(input.routePairs), mode: mode as Mode, keep, included, pairs: pairs as Record<string, string> };
 }
 
 function adaptiveRequest(input: Record<string, unknown>): { name: string; revision: number; configRevision: string; action: Action } {
   const { revision, configRevision, action, mode, levels, evidence, confirm } = input;
-  const fields = action === 'mode' ? mode === 'experiment' ? ['mode', 'levels', 'confirm', 'catalogRevision']
-    : mode === 'automatic' ? ['mode', 'evidence', 'confirm'] : ['mode']
+  const fields = action === 'restart' ? ['levels', 'confirm', 'catalogRevision']
+    : action === 'mode' ? mode === 'experiment' ? ['mode', 'levels', 'confirm', 'catalogRevision', 'routePairs']
+    : mode === 'automatic' ? ['mode', 'evidence', 'confirm', 'routePairs'] : ['mode']
     : action === 'apply' || action === 'dismiss' ? ['evidence'] : [];
+  if (action !== 'stop' && !(action === 'mode' && mode === 'recommend')) fields.push('routeIndex');
   only(input, ['class', 'revision', 'configRevision', 'action', ...fields]);
+  const routeIndex = input.routeIndex === undefined ? 0 : routeNumber(input.routeIndex);
   if (!Number.isSafeInteger(revision) || (revision as number) < 0 || typeof configRevision !== 'string') {
     throw new HttpError(400, 'Expected the class and config revisions.');
   }
@@ -186,25 +207,28 @@ function adaptiveRequest(input: Record<string, unknown>): { name: string; revisi
     return true as const;
   };
   switch (action) {
+    case 'restart':
     case 'mode':
-      if (mode === 'recommend') return { ...base, action: { action, mode } };
-      if (mode === 'experiment') {
+      if (action === 'mode' && mode === 'recommend') return { ...base, action: { action, mode } };
+      if (action === 'restart' || mode === 'experiment') {
         if (!Array.isArray(levels) || levels.length !== 2 || !levels.every(isLevel)) throw new HttpError(400, 'Choose both levels.');
         const { catalogRevision } = input;
         if (levels[0] === levels[1] || typeof catalogRevision !== 'string' || !/^[a-f0-9]{64}$/.test(catalogRevision)) {
           throw new HttpError(400, 'Choose one neighbour from the checked levels.');
         }
-        return { ...base, action: { action, mode, levels, catalogRevision, confirm: confirmed() } };
+        const pair = { routeIndex, levels, catalogRevision, confirm: confirmed() };
+        return { ...base, action: action === 'restart' ? { action, ...pair }
+          : { action, mode: 'experiment', ...pair, routePairs: routePairs(input.routePairs) } };
       }
-      if (mode === 'automatic') return { ...base, action: { action, mode, evidence: evidenceId(), confirm: confirmed() } };
+      if (mode === 'automatic') return { ...base, action: { action, mode, routeIndex, routePairs: routePairs(input.routePairs), evidence: evidenceId(), confirm: confirmed() } };
       throw new HttpError(400, 'Unknown mode. Use Stop & revert to turn Adaptive Thinking off.');
     case 'apply':
     case 'dismiss':
-      return { ...base, action: { action, evidence: evidenceId() } };
+      return { ...base, action: { action, routeIndex, evidence: evidenceId() } };
     case 'undo':
     case 'stop':
     case 'resume':
-      return { ...base, action: { action } };
+      return { ...base, action: { action, routeIndex } };
     default:
       throw new HttpError(400, 'Unknown action.');
   }
@@ -321,9 +345,9 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
   });
   const cli = cliVersions(latest, provider => catalogs.refresh(provider));
 
-  function primaryCapacity(snapshot: ReturnType<typeof configSnapshot>, cls: Class,
+  function primaryCapacity(snapshot: ReturnType<typeof configSnapshot>, cls: Class, routeIndex: number,
     caps = activeCaps({ readOnly: true })): Facts {
-    const route = cls.routes[0];
+    const route = cls.routes[routeIndex];
     if (!route) return {};
     const group = 'group' in route ? snapshot.config.groups?.find(item => item.name === route.group) : undefined;
     const ids = 'account' in route ? [route.account] : group?.accounts ?? [];
@@ -354,8 +378,8 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
 
   function viewFor(name: string) {
     const snapshot = configSnapshot({ readOnly: true });
-    const cls = snapshot.config.classes.find(item => item.name === name);
-    return adaptiveView(name, cls ? primaryCapacity(snapshot, cls) : {}, snapshot);
+    const caps = activeCaps({ readOnly: true });
+    return adaptiveView(name, (snapshot, cls, index) => primaryCapacity(snapshot, cls, index, caps), snapshot);
   }
 
   function savedAccount(snapshot: ReturnType<typeof configSnapshot>, id: unknown, revision: unknown) {
@@ -608,14 +632,14 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
         return json(response, 200, configSnapshot());
       case 'GET /api/adaptive/availability': {
         const caps = activeCaps({ readOnly: true });
-        return json(response, 200, availability(configSnapshot({ readOnly: true }), (snapshot, cls) => primaryCapacity(snapshot, cls, caps)));
+        return json(response, 200, availability(configSnapshot({ readOnly: true }), (snapshot, cls, index) => primaryCapacity(snapshot, cls, index, caps)));
       }
       case 'PUT /api/adaptive/all': {
         const action = workspaceRequest(await body(request, adaptiveBody));
         if (action.action === 'retry') await finishStop(action.id);
         else {
           const caps = activeCaps({ readOnly: true });
-          const pending = await setWorkspace(action, (snapshot, cls) => primaryCapacity(snapshot, cls, caps));
+          const pending = await setWorkspace(action, (snapshot, cls, index) => primaryCapacity(snapshot, cls, index, caps));
           if (action.action === 'set' && (action.mode === 'experiment' || action.mode === 'automatic')) catalogs.refresh();
           for (const id of pending) {
             // A failed write remains pending. A concurrent newer choice already retired its ID.
@@ -682,7 +706,7 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
             server.type === 'http' ? [[server.name, canonicalUrl(server.url)!]] : []));
           const nextHttp = new Map((validated.toolServers ?? []).flatMap(server =>
             server.type === 'http' ? [[server.name, canonicalUrl(server.url)!]] : []));
-          // A changed primary turns Adaptive Thinking off for good, before the new route can run.
+          // Retire edited route bindings before the new routes can run.
           await reconcileSavedRoutes(validated);
           saveConfig(validated);
           await indexSavedTools();

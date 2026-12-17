@@ -110,9 +110,8 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await ready(panel(page), 'Off');
   assert.deepEqual(await trio(panel(page)), ['XHigh', 'XHigh', 'None']);
   await ready(panel(page), 'No trial is running. Your saved level applies.');
-  for (const text of ['Saved thinking runs. Nothing changes.', 'Suggests a level from past runs. Never changes what runs.',
-    'Runs each eligible job once, at one of your two levels, picked at random.',
-    'Automatic needs a finished trial with a winner.']) await ready(panel(page), text);
+  await ready(panel(page), 'Saved thinking runs. Nothing changes. Route order and overrides stay as saved.');
+  assert.deepEqual(await panel(page).locator('.adp-modes label').allTextContents(), ['Off', 'Recommend', 'Experiment', 'Automatic']);
   assert.equal(await page.locator('#adaptive-mode-off').isChecked(), true);
   assert.equal(await page.locator('#adaptive-mode-automatic').isDisabled(), true, 'Automatic needs a qualifying trial');
   assert.equal(existsSync(adaptivePath()), false, 'loading the page enrolls nothing');
@@ -120,7 +119,7 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await ready(results(page), 'No trial yet');
   await page.locator('#adaptive-results-history').click();
   await ready(results(page), 'No comparable past runs yet');
-  await ready(results(page), 'History counts this class’s finished primary runs on gpt-6.2-sol from the last 30 days, at a confirmed level.');
+  await ready(results(page), 'History counts this route’s finished runs on gpt-6.2-sol from the last 30 days, at a confirmed level.');
   assert.equal(await results(page).getByText(/\d+\/\d+/).count(), 0, 'an empty profile shows no sample figures');
 
   // Off and Recommend send the same request and leave saved settings alone.
@@ -151,8 +150,8 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await ready(panel(page), 'XHigh · saved');
   await page.locator('#adaptive-start').click();
   await ready(panel(page), 'Experiment started. XHigh and High run in random order. Each eligible job runs once.');
-  assert.deepEqual(await trio(panel(page)), ['XHigh', 'High or XHigh at random', 'Trial in progress']);
-  await ready(panel(page), 'Up to 100 pairs');
+  assert.deepEqual(await trio(panel(page)), ['XHigh', 'XHigh or High', 'Trial in progress']);
+  await ready(panel(page), '0/100 pairs');
   assert.equal(await page.locator('#adaptive-mode-off').isDisabled(), true, 'a running trial changes mode only through Stop & revert');
   await shot(page, '#adaptive-panel', 'adaptive-experiment');
 
@@ -266,7 +265,7 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await page.locator('#adaptive-auto-summary').click();
   await page.locator('#adaptive-enable').click();
   await ready(panel(page), 'Automatic is on. High runs next.');
-  await ready(panel(page), 'Automatic · High');
+  await ready(panel(page), 'Winner applied');
   await ready(panel(page), 'Undo goes back to XHigh and keeps Adaptive Thinking on.');
   await job('automatic-1');
   const automaticRun = latest();
@@ -401,8 +400,8 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   assert.equal(viewNow.resume.allowed, false);
   // Even without a Resume action, a usage pause must not be attributed to quality.
   const endpoint = '**/api/adaptive?class=coding';
-  const paused = { ...viewNow, resume: undefined };
-  await page.route(endpoint, route => route.fulfill({ json: paused }));
+  const paused = { ...viewNow.routes[0], resume: undefined };
+  await page.route(endpoint, route => route.fulfill({ json: { ...viewNow, routes: [paused] } }));
   await page.reload();
   await classes(page);
   await ready(panel(page), 'Paused because Codex had 20% or less left. XHigh runs next.');
@@ -426,7 +425,7 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await job('capacity-recovered');
   await page.reload();
   await analytics(page);
-  await ready(results(page), 'Resumed automatically: Codex back to 95%');
+  await ready(results(page), 'Route 1 · Resumed automatically: Codex back to 95%');
   assert.equal(await page.locator('#adaptive-results-resume').count(), 0);
 
   // A route edit wins over any older decision.
@@ -434,7 +433,7 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   save(edited);
   await page.reload();
   await panel(page).locator('.adp-trio').waitFor();
-  await ready(panel(page), 'Turned off because the primary route changed.');
+  await ready(panel(page), 'Turned off because the saved route changed.');
   await ready(panel(page), 'Off');
 
   // A level Codex didn't confirm pauses the trial with a reason that doesn't claim what Codex ran.

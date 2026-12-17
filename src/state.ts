@@ -13,6 +13,10 @@ import { matchesUsageScope, usageCacheMs, usageConnection } from './usage.js';
 export type RouteLog = Pick<Attempt, 'setting' | 'reportedVersion' | 'reportedModel' | 'conflict' | 'modelRan' | 'effortRan' | 'reason' | 'apiKeySource' | 'hostTools'> &
   Pick<Failure, 'claudeRefusalKind' | 'claudeSettingsRefusal' | 'claudeUsageDiagnostic'> &
   Partial<Pick<Attempt, 'sideEffects' | 'uncertainActions'>> & {
+    /** Position before group expansion, and the fingerprint of the saved route. */
+    routeIndex?: number;
+    routeKey?: string;
+    adaptiveExcluded?: true;
     provider: Provider;
     account: string;
     model: string;
