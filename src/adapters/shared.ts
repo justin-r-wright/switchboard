@@ -73,3 +73,26 @@ export function optIn(account: Account): string | undefined {
   if (account.provider === 'opencode-go' && !account.overageOffConfirmed) return 'overage attestation missing';
   if (account.provider === 'agy' && !account.riskAccepted) return 'agy risk not accepted';
 }
+
+// Catalogs assess trials with --effort. Only a key name can enter the trial record.
+export function effortSetting(provider: 'claude' | 'agy', settings: unknown, explicitEffort: boolean): string | undefined {
+  const modelSettings = object(settings).modelSettings;
+  const pending = [{ item: settings, perModel: false }];
+  while (pending.length) {
+    const { item, perModel } = pending.pop()!;
+    if (!item || typeof item !== 'object') continue;
+    for (const [key, value] of Object.entries(item)) {
+      // Claude's launch flag takes precedence over root and per-model defaults.
+      if (provider === 'claude' && explicitEffort && (item === settings || perModel) &&
+          key === 'effortLevel' && typeof value === 'string') continue;
+      // agy includes this transcript display preference even when it is off.
+      if (provider === 'agy' && explicitEffort && item === settings && key === 'showThinking' && typeof value === 'boolean') continue;
+      if (/^(?:effort(?:Level|ByModel|Levels)?|modelEffort(?:Levels?)?|alwaysThinkingEnabled|thinking(?:Level|Budget|Enabled)?|reasoningEffort|CLAUDE_CODE_EFFORT_LEVEL|MAX_THINKING_TOKENS|CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING)$/i.test(key)) return key;
+      if (/effort|thinking/i.test(key)) return /effort/i.test(key) ? 'effort' : 'thinking';
+      if (typeof value === 'object' && value) pending.push({ item: value, perModel: item === modelSettings && !Array.isArray(item) });
+    }
+  }
+}
+
+export const effortRejected = (diagnostic: string) =>
+  /(?:invalid|unknown|unsupported|unrecognized|unexpected|not supported|rejected)[^\n]{0,100}effort|effort[^\n]{0,100}(?:invalid|unknown|unsupported|unrecognized|not supported|rejected)/i.test(diagnostic);
