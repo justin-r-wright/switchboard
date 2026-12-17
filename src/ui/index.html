@@ -13659,6 +13659,12 @@ const adaptive = (() => {
     }
     current.loading = false;
     refresh(focusId);
+    for (const card of panel.querySelectorAll('[data-trial-run]')) {
+      // A pending save draws its own records and announcement together.
+      const run = card.dataset.trialRun;
+      if (card.dataset.trialClass === cls && !feedbackStates.get(run)?.busy) feedbackDraws.get(run)?.();
+    }
+    if (!current.error) return current.view;
   }
 
   // Redraw only the Adaptive Thinking blocks, keeping focus where it was.
@@ -13715,13 +13721,6 @@ const adaptive = (() => {
   // New feedback can change what runs next, so confirmations from earlier actions no longer hold.
   function feedbackChanged() {
     invalidate();
-  }
-
-  // The decision a class shows now, after feedback changed it. Empty when the class is Off or unreachable.
-  async function currentDecision(cls, index) {
-    await load(cls);
-    const view = views.get(cls)?.view?.routes[index];
-    return view && !view.error && view.mode !== 'off' ? decision(view)[0] : '';
   }
 
   // Paused trials can resume once the provider reports enough capacity, so read them again after an account check.
@@ -14779,6 +14778,19 @@ const adaptive = (() => {
     const attempt = successes.length === 1 ? successes[0] : undefined;
     const route = attempt?.routeIndex ?? (attempt && run.attempts.length === 1 ? 0 : undefined);
     const box = el('section', { class: 'adp adp-run', id: `run-${run.run}-feedback`, 'aria-labelledby': `run-${run.run}-first-pass` });
+    const trial = run.trial ?? attempt?.adaptive?.trial;
+    // The same saved position can later hold another provider or a new trial on the same model.
+    function originalTrial(detail) {
+      const view = detail?.routes[route];
+      if (trial && view && view.class === run.class && view.routeIndex === route && view.trial?.id === trial &&
+          (!attempt?.adaptive?.trial || attempt.adaptive.trial === trial)) return view;
+    }
+    if (run.trial && route !== undefined) {
+      box.dataset.trialRun = run.run;
+      box.dataset.trialClass = run.class;
+      const current = views.get(run.class);
+      if (!current?.loading && !current?.busy) void load(run.class);
+    }
     // A refreshed run list rebuilds this card while an edit may still be saving. Both cards share one state, and every
     // draw goes to the card on screen, so a finished save shows its revision, notice and focus without a reload.
     // Reads are numbered in the order they start. `shown` is the newest read the card reflects; a finished save counts as
@@ -14839,8 +14851,9 @@ const adaptive = (() => {
         if (record.id === 'fix' && !record.rootRun) for (const redraw of feedbackBoxes.values()) redraw(record.run);
         // What earlier feedback said runs next no longer holds, on this card or any other of the class.
         setRunNotice(run.class, edit);
-        // Trial and adopted jobs can change what runs next. Say what runs now.
-        const next = attempt?.adaptive && route !== undefined ? await currentDecision(run.class, route).catch(() => '') : '';
+        // Feedback stays on this job even after its trial is gone.
+        const view = attempt?.adaptive && trial && route !== undefined ? originalTrial(await load(run.class)) : undefined;
+        const next = view && view.mode !== 'off' ? decision(view)[0] : '';
         const text = next ? `${message} ${next}` : message;
         if (latest()) {
           setRunNotice(run.class, edit, { run: run.run, text });
@@ -14878,7 +14891,27 @@ const adaptive = (() => {
       const restore = focusId ?? (box.contains(document.activeElement) ? document.activeElement.id : undefined);
       box.replaceChildren(...content(id).flat(Infinity).filter(child => child !== null && child !== undefined && child !== false));
       // After Unlink under Worked, Clear or a conflict, Link fix isn't shown. Keep focus on this run.
-      if (restore) (byId(restore) ?? (focusId ? byId(`${id}-first-pass`) : null))?.focus({ preventScroll: !focusId });
+      if (restore) (byId(restore) ?? (restore === `${id}-results` ? byId(`${id}-unavailable`) :
+        focusId ? byId(`${id}-first-pass`) : null))?.focus({ preventScroll: !focusId });
+    }
+
+    function trialResults(id) {
+      const current = views.get(run.class);
+      if (!current || current.loading && !current.view) {
+        // Clearing another run's notice can redraw this card just before the save loads its decision.
+        if (!current) queueMicrotask(() => { if (!views.has(run.class)) void load(run.class); });
+        return el('span', { class: 'adp-minor' }, 'Checking trial…');
+      }
+      if (current.error || !originalTrial(current.view)) {
+        return el('span', { class: 'adp-minor', id: `${id}-unavailable`, tabindex: -1, role: 'status' }, 'This trial is no longer available.');
+      }
+      return link('View results →', async () => {
+        // Recheck before navigating in case another window replaced the trial.
+        const view = originalTrial(await load(run.class));
+        if (view && box.isConnected && !box.closest('[hidden]') && savedClasses().some(cls => cls.name === run.class)) {
+          openResults(run.class, false, route);
+        }
+      }, { id: `${id}-results` });
     }
 
     function content(id) {
@@ -14933,7 +14966,7 @@ const adaptive = (() => {
         (fixes.length || (known && verdict !== 'worked')) && fixBlock(id, fixes, known && verdict !== 'worked', !known),
         el('div', { class: 'between adp-foot' },
           el('span', { class: 'adp-minor' }, `Local evidence · ${run.trial ? 'Randomized trial' : 'Run detail'}`),
-          run.trial && route !== undefined && link('View results →', () => openResults(run.class, false, route), { id: `${id}-results` })),
+          run.trial && route !== undefined && trialResults(id)),
         requested(attempt) ? el('p', { class: 'adp-minor' }, attemptLevel(attempt)) :
           attempt?.adaptive && el('p', { class: 'adp-minor' }, `Assigned ${name(attempt.adaptive.level)} · ` +
           (attempt.effortConfirmed ? `Confirmed ${name(attempt.effortRan)}` : 'Not confirmed')),

@@ -15,7 +15,7 @@ import { uiHeaders } from '../ui-access.mjs';
 
 const { chromium } = await import(process.env.SWITCHBOARD_PLAYWRIGHT_MODULE ?? 'playwright');
 
-test('operator keeps one mode, restarts Claude independently and attributes a fallback win to Codex', async t => {
+async function withOperator(t, check) {
   assert.ok(process.execArgv.some(arg => arg.endsWith('/go-usage-stub.mjs')));
   const root = mkdtempSync(join(tmpdir(), 'route-browser-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -37,13 +37,14 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
     t.after(() => { server.close(); server.closeAllConnections(); });
     const url = 'http://127.0.0.1:' + server.address().port;
     const headers = await uiHeaders(url, uiAccess(secret).connectKey);
-    const page = await browser.newPage({ viewport: { width, height: width === 375 ? 812 : 900 } });
+    const context = await browser.newContext({ viewport: { width, height: width === 375 ? 812 : 900 } });
     const errors = [];
-    page.on('pageerror', e => errors.push(e.message));
-    page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
-    page.setDefaultTimeout(6000);
+    context.on('page', tab => tab.on('pageerror', e => errors.push(e.message)));
+    context.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+    context.setDefaultTimeout(6000);
+    const page = await context.newPage();
     const [name, value] = headers.Cookie.split('=');
-    await page.context().addCookies([{ name, value, url }]);
+    await context.addCookies([{ name, value, url }]);
     await page.addInitScript(proof => localStorage.setItem('switchboard-browser-proof', proof), headers['Switchboard-Browser-Proof']);
     const get = async path => (await fetch(url + '/api/' + path, { headers })).json();
     const view = () => get('adaptive?class=operator');
@@ -60,6 +61,13 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
       const dir = process.env.SWITCHBOARD_BROWSER_SCREENSHOTS;
       if (dir) await page.screenshot({ animations: 'disabled', fullPage, path: join(dir, 'operator-' + kind + '-' + width + '.png') });
     };
+    await check({ page, url, root, home, state, config, before, width, get, view, open, press, capture, errors });
+    await context.close();
+  }
+}
+
+test('operator keeps one mode, restarts Claude independently and attributes a fallback win to Codex', async t => {
+  await withOperator(t, async ({ page, url, root, home, state, config, before, width, view, open, press, capture, errors }) => {
     await page.goto(url);
     await press('allAutomatic');
     assert.equal(await page.locator('dialog input[type=checkbox]').count(), 1);
@@ -290,6 +298,88 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
       if (mode === 'Automatic') await capture('swapped');
     }
     assert.deepEqual(errors.filter(text => !text.includes('409 (Conflict)')), []);
-    await page.context().close();
-  }
+  });
 });
+
+for (const change of ['remove', 'swap', 're-enroll']) {
+  test('Runs keeps feedback on the original Codex job after ' + change, async t => {
+    await withOperator(t, async ({ page, url, root, home, get, view, open, press, capture, errors }) => {
+      const enroll = async custom => {
+        await page.goto(url);
+        await press('allAutomatic');
+        if (custom) await page.getByRole('checkbox', { name: 'Include operator' }).press('Space');
+        await press('commitAll');
+        await page.locator('#commitAll').waitFor({ state: 'detached' });
+      };
+      await enroll(false);
+      setupOpus(home, { outage: true });
+      const { log } = await runClass('operator', { cwd: root, platform: 'cli', prompt: 'fixture' });
+      assert.ok(log.trial);
+      const id = 'run-' + log.run;
+      const card = page.locator('#' + id + '-feedback');
+      const link = card.locator('#' + id + '-results');
+      const showRun = async (tab = page) => {
+        await tab.goto(url);
+        await tab.locator('#tab-runs').press('Enter');
+        await tab.locator('#' + id + '-toggle').press('Enter');
+        await tab.getByText(/Attempt 3 · Route 2 · Codex/).waitFor();
+        await tab.waitForLoadState('networkidle');
+      };
+      await showRun();
+      await link.press('Enter');
+      await page.locator('#adaptive-results .adp-trio').waitFor();
+      assert.equal(await page.locator('#adaptive-route').inputValue(), '1');
+      const original = (await view()).routes[1].trial;
+      assert.equal(original.id, log.trial);
+      assert.equal(original.pairs.jobs, 1);
+
+      // Leave a working link open while the same saved position gets a fresh trial.
+      const other = change === 're-enroll' && await page.context().newPage();
+      if (other) {
+        await showRun(other);
+        await other.locator('#' + id + '-results').waitFor();
+      }
+      await open();
+      if (change !== 'remove') {
+        await press('adaptive-stop');
+        await page.locator('#adaptive-mode-off:checked').waitFor();
+      }
+      if (change !== 're-enroll') {
+        if (change === 'remove') await press('route-1-remove');
+        else {
+          await press('route-1-menu');
+          await page.getByRole('button', { name: 'Move up', exact: true }).press('Enter');
+        }
+        const save = page.waitForResponse(r => r.url() === url + '/api/config' && r.request().method() === 'PUT');
+        await press('save-config');
+        assert.equal((await save).status(), 200);
+      }
+      setupOpus(home);
+      await get('doctor');
+      if (change !== 'remove') await enroll(true);
+      const after = await view();
+      assert.ok(after.routes.every(r => r.trial?.id !== original.id));
+      if (change !== 'remove') assert.equal(after.routes[1].trial.pairs.jobs, 0);
+      const retired = 'This trial is no longer available.';
+      if (other) {
+        await other.locator('#' + id + '-results').press('Enter');
+        await other.getByText(retired, { exact: true }).and(other.locator(':focus')).waitFor();
+        assert.equal(await other.locator('#tab-runs').getAttribute('aria-selected'), 'true');
+        await other.close();
+      }
+
+      await showRun();
+      const unavailable = card.getByText(retired, { exact: true });
+      await unavailable.waitFor();
+      assert.equal(await link.count(), 0);
+      await press(id + '-verdict-worked');
+      await card.getByText('Feedback saved.', { exact: true }).waitFor();
+      await unavailable.waitFor();
+      assert.equal(await page.locator('#announcer').textContent(), 'Feedback saved.');
+      const evidence = await get('adaptive/evidence?run=' + log.run);
+      assert.deepEqual(evidence.records.map(r => [r.run, r.verdict]), [[log.run, 'worked']]);
+      await capture('retired-' + change);
+      assert.deepEqual(errors, []);
+    });
+  });
+}
