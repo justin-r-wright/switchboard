@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 
@@ -15,6 +15,8 @@ export function fakeOpenCodeV2(args, mode) {
   assert.equal(process.env.OPENCODE_SERVER_USERNAME, undefined);
   assert.match(process.env.OPENCODE_PASSWORD, /^[a-f0-9]{48}$/);
   const auth = 'Basic ' + Buffer.from('opencode:' + process.env.OPENCODE_PASSWORD).toString('base64');
+  const home = join(process.env.XDG_DATA_HOME, '..');
+  const fixture = mode === 'go-v2-adaptive' ? JSON.parse(readFileSync(join(home, 'go.json'))) : undefined;
   const model = { providerID: 'opencode-go', id: 'deepseek-v4.1-flash', variant: 'max' };
   const info = { id: 'ses_v2' };
   const location = join(process.env.XDG_DATA_HOME, 'opencode/fake-session');
@@ -70,7 +72,7 @@ export function fakeOpenCodeV2(args, mode) {
         catalogRead = true;
         return send([other]);
       }
-      return send([other, { ...model, enabled: true, name: 'DeepSeek v2', variants: [{ id: 'low' }, { id: 'max' }] },
+      return send([other, { ...model, enabled: true, name: 'DeepSeek v2', variants: (fixture?.levels ?? ['low', 'max']).map(id => ({ id })) },
         { ...model, id: 'disabled', enabled: false }]);
     }
     if (req.url === '/api/event') {
@@ -82,7 +84,9 @@ export function fakeOpenCodeV2(args, mode) {
       if (captureMcp) {
         assert.equal(mcpListed, 2);
       }
-      assert.deepEqual(await read(), { model });
+      const request = await read();
+      if (fixture) model.variant = request.model.variant;
+      assert.deepEqual(request, { model });
       selected = true;
       return send(info);
     }
@@ -91,7 +95,9 @@ export function fakeOpenCodeV2(args, mode) {
       return send(info);
     }
     if (req.url === '/api/session/ses_v2/model') {
-      assert.deepEqual(await read(), { model });
+      const request = await read();
+      if (fixture) model.variant = request.model.variant;
+      assert.deepEqual(request, { model });
       selected = true;
       return res.writeHead(204).end();
     }
@@ -101,12 +107,14 @@ export function fakeOpenCodeV2(args, mode) {
       const resumed = text === 'resume here';
       const multicaPrompt = captureMcp && text.startsWith('Your operating instructions are in ./CLAUDE.md ') &&
         text.endsWith('\n\nstart here');
-      assert.ok(resumed || text === 'start here' || multicaPrompt);
+      if (fixture) appendFileSync(join(home, 'requests'), JSON.stringify(model) + '\n');
+      assert.ok(fixture || resumed || text === 'start here' || multicaPrompt);
       current = resumed ? 'resumed answer' : 'fresh answer';
       writeFileSync(location, '');
       send({ id: 'msg_current' });
       const data = { sessionID: info.id, assistantMessageID: 'msg_assistant' };
-      event('session.step.started', { ...data, model });
+      for (const patch of fixture?.stream ?? [{}]) event('session.step.started', { ...data, model: { ...model, ...patch } });
+      if (fixture) event('session.step.started', { ...data, sessionID: 'other', model: { ...model, variant: 'low' } });
       if (mode === 'go-v2-cap' || mode === 'go-v2-mcp-class-cap') {
         event('session.retry.scheduled', { ...data, error: {
           type: 'APIError', status: 429, response: { body: '{"name":"GoUsageLimitError"}' }, retryAfterMs: 60_000,
@@ -124,6 +132,7 @@ export function fakeOpenCodeV2(args, mode) {
       event('session.text.delta', { ...data, sessionID: 'ses_unrelated', delta: 'private fixture' });
       event('session.reasoning.delta', { ...data, delta: 'private fixture' });
       event('session.created', { sessionID: 'ses_child', parentID: info.id });
+      if (fixture) event('session.step.started', { ...data, sessionID: 'ses_child', model: { ...model, variant: 'low' } });
       event('permission.asked', { sessionID: 'ses_child', id: 'per_v2' });
       return;
     }
@@ -147,7 +156,7 @@ export function fakeOpenCodeV2(args, mode) {
     }
     if (req.url === '/api/experimental/session/ses_v2/export') {
       return send({ info, messages: [...initial, { type: 'user', id: 'msg_current' },
-        { type: 'assistant', id: 'msg_assistant', model, tokens, content: [{ type: 'text', text: current }] },
+        { type: 'assistant', id: fixture?.stale ? 'msg_old' : 'msg_assistant', model: { ...model, ...fixture?.export }, tokens, content: [{ type: 'text', text: current }] },
         { type: 'user', id: 'msg_next' }, ...initial.slice(1)] });
     }
     res.writeHead(404).end();

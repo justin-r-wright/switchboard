@@ -109,7 +109,7 @@ test('Concurrent run corrections and retained trial scope', async (t) => {
       console.log(width, ok ? 'PASS' : 'FAIL', id, JSON.stringify(observed));
       if (!ok) failures.push(width + ' ' + id);
     }
-    async function capture(page, key, area = page.locator('.card.rt:has(#adaptive-panel)')) {
+    async function capture(page, key, area = page.locator('#adaptive-panel')) {
       if (!process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) return;
       await area.waitFor();
       await page.getByText('Loading run history…',{exact:true}).waitFor({ state:'hidden' });
@@ -214,11 +214,11 @@ test('Concurrent run corrections and retained trial scope', async (t) => {
       const response=await fetch(url+'/api/config',{method:'PUT',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({config,revision})});
       assert.equal(response.status,200);
       const p=await cleanPage();
-      await shot(p,effort+'1',p.locator('.card.rt:has(#adaptive-panel)'));
+      await shot(p,effort+'1',p.locator('#adaptive-panel'));
       await key(p,'adaptive-mode-recommend','Space');
       await key(p,'adaptive-recommend');
       await p.locator('#adaptive-stop').waitFor();
-      await shot(p,effort+'2',p.locator('.card.rt:has(#adaptive-panel)'));
+      await shot(p,effort+'2',p.locator('#adaptive-panel'));
       await key(p,'adaptive-history');
       await p.locator('#adaptive-results-history[aria-pressed=true]').waitFor();
       await p.waitForLoadState('networkidle');
