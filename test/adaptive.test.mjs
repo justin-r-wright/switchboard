@@ -1718,4 +1718,38 @@ test('route choices are atomic and a failed 13 of 20 proxy check restarts only o
   assert.equal(resumed.trial.invalid.wins, 13);
   assert.notEqual(resumed.routes[1].trial.id, backup.trial.id);
   assert.equal(resumed.routes[1].trial.candidate, 'xhigh');
+
+  const swap = async () => {
+    const { config, revision } = await get('config');
+    config.classes[0].routes.reverse();
+    const saved = await call('config', { method: 'PUT', data: { config, revision } });
+    assert.equal(saved.status, 200, await saved.text());
+  };
+  const retained = readAdaptive();
+  for (const mode of ['automatic', 'experiment']) {
+    assert.equal((await put({ class: 'coding', action: 'stop', revision: resumed.revision,
+      configRevision: resumed.configRevision })).status, 200);
+    const off = await get('adaptive?class=coding');
+    const stale = { ...restart, revision: off.revision, configRevision: off.configRevision };
+    await swap();
+    if (mode === 'experiment') await swap(); // Even an edit-back retires the binding.
+    await get('doctor');
+    const preview = await list();
+    assert.ok(preview.classes[0].routes.every(r => !r.carry && !r.invalidReason));
+    assert.equal((await put(stale)).status, 409);
+    assert.equal((await send({ ...request, mode, keep: false, included: ['coding'], revision: preview.revision })).status, 200);
+    const fresh = await get('adaptive?class=coding');
+    assert.deepEqual(fresh.routes.map(r => r.trial.provider), mode === 'automatic' ? ['codex', 'claude'] : ['claude', 'codex']);
+    assert.ok(fresh.routes.every(r => r.trial.pairs.jobs === 0 && !r.trial.invalid));
+    assert.equal(fresh.prior.provider, 'claude');
+    assert.equal(fresh.prior.invalid.wins, 13);
+    const bytes = readFileSync(adaptivePath());
+    assert.equal((await put({ ...restart, revision: fresh.revision, configRevision: fresh.configRevision,
+      catalogRevision: fresh.eligibility.catalogRevision })).status, 409);
+    assert.deepEqual(readFileSync(adaptivePath()), bytes);
+    if (mode === 'automatic') {
+      await swap();
+      writeState(f.stateHome, runs, retained);
+    }
+  }
 });

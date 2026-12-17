@@ -247,6 +247,48 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
     assert.equal(writes, 1);
     assert.equal(await page.locator('#adaptive-restart-start').count(), 0);
     assert.equal((await view()).trial.invalidReason, 'no_separation');
+    const swap = async () => {
+      await press('route-1-menu');
+      await page.getByRole('button', { name: 'Move up', exact: true }).press('Enter');
+      await page.waitForLoadState('networkidle');
+      const save = page.waitForResponse(r => r.url() === url + '/api/config' && r.request().method() === 'PUT');
+      await press('save-config');
+      assert.equal((await save).status(), 200);
+      await open();
+    };
+    for (const mode of ['Automatic', 'Custom', 'Edit-back']) {
+      saveConfig(config);
+      writeState(state, [...runs, ...built.runs, log], stale);
+      await open();
+      await press('adaptive-stop');
+      await page.locator('#adaptive-mode-off:checked').waitFor();
+      await swap();
+      if (mode === 'Edit-back') await swap();
+      if (mode === 'Custom') {
+        await press('adaptive-mode-experiment', 'Space');
+        assert.ok(await page.locator('#adaptive-choice-medium').isChecked());
+        assert.ok(await page.locator('#adaptive-route-1-choice-medium').isChecked());
+        await capture('custom-pairs');
+        await press('adaptive-start');
+        await page.locator('#adaptive-start').waitFor({ state: 'detached' });
+      } else {
+        await page.goto(url);
+        await press('allAutomatic');
+        await page.getByRole('checkbox', { name: 'Include operator' }).press('Space');
+        assert.match(await page.locator('#summaryAll').innerText(), /2 trials start now/);
+        await press('commitAll');
+        await page.locator('#commitAll').waitFor({ state: 'detached' });
+      }
+      await open();
+      const fresh = await view();
+      assert.deepEqual(fresh.routes.map(r => r.trial.provider), mode === 'Edit-back' ? ['claude', 'codex'] : ['codex', 'claude']);
+      assert.ok(fresh.routes.every(r => r.trial.pairs.jobs === 0));
+      assert.equal(await page.getByRole('button', { name: /Restart trial/ }).count(), 0);
+      assert.match(await reports.first().innerText(), /Earlier trial · Claude.*13 of 20 pairs/);
+      const rules = reports.first().locator('.adp-rules summary');
+      assert.ok((await rules.boundingBox()).height >= (width === 375 ? 44 : 40));
+      if (mode === 'Automatic') await capture('swapped');
+    }
     assert.deepEqual(errors.filter(text => !text.includes('409 (Conflict)')), []);
     await page.context().close();
   }

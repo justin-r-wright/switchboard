@@ -347,9 +347,25 @@ function transition(state: ClassState, source: Source, mode = state.mode) {
   state.revision++;
 }
 
+function archiveClosedTrial(state: RouteState) {
+  if (state.trial?.closed) {
+    const { provider, model, saved, candidate, started, closed } = state.trial;
+    state.prior = { invalid: state.trial.invalid, invalidReason: state.trial.invalidReason, firstPassPairs: state.trial.firstPassPairs,
+      signalKind: state.trial.signalKind, basis: state.trial.basis ?? 'confirmed', provider, model, saved, candidate, started, closed };
+  }
+}
+
 function reconcileRoute(file: AdaptiveFile, name: string, state: RouteState, config: Config, cls: Class | undefined, now: number, routeIndex: number) {
   const key = cls && primaryKey(config, cls, routeIndex);
-  if (state.mode === 'off' || (key && key === state.route)) return false;
+  if (key && key === state.route) return false;
+  // Stop preserves Restart for an unchanged binding. Archive before Off or
+  // Recommend can carry that permission across a save, including an edit-back.
+  const invalid = !!state.trial?.invalid;
+  if (invalid) {
+    archiveClosedTrial(state);
+    delete state.trial;
+  }
+  if (state.mode === 'off') return invalid;
   if (key && file.mode && file.classes[name]?.source?.kind === 'custom' && state.mode === 'recommend') {
     state.route = key;
     return true;
@@ -367,11 +383,7 @@ function trialMode(mode?: Mode) {
 
 function enroll(state: RouteState, cls: Class, eligibility: Eligibility, candidate: string, now: number, routeIndex: number) {
   const primary = cls.routes[routeIndex];
-  if (state.trial?.closed) {
-    const { provider, model, saved, candidate, started, closed } = state.trial;
-    state.prior = { invalid: state.trial.invalid, invalidReason: state.trial.invalidReason, firstPassPairs: state.trial.firstPassPairs,
-      signalKind: state.trial.signalKind, basis: state.trial.basis ?? 'confirmed', provider, model, saved, candidate, started, closed };
-  }
+  archiveClosedTrial(state);
   state.mode = 'experiment';
   state.trial = {
     id: 't_' + randomUUID(), started: new Date(now).toISOString(), ends: new Date(now + trialDays * dayMs).toISOString(),
