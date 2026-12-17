@@ -1,3 +1,4 @@
+import './go-usage-stub.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -17,7 +18,7 @@ import { readRuns } from '../dist/state.js';
 import { uiAccess } from '../dist/ui/access.js';
 import { createUiServer } from '../dist/ui/server.js';
 import {
-  adaptiveConfig, allClassesConfig, facts, buildHistory, buildTrial, group, makeCodexHomes, requestedEfforts, seedTrial, seededRun, trialId, writeState,
+  adaptiveConfig, allClassesConfig, facts, buildHistory, buildTrial, group, makeCodexHomes, operatorConfig, setupOpus, requestedEfforts, requestedTrial, seedTrial, seededRun, trialId, writeState,
 } from './adaptive-fixtures.mjs';
 import { uiHeaders } from './ui-access.mjs';
 
@@ -297,7 +298,9 @@ test('host overrides, unsupported levels, capacity, caps and mismatches leave th
     await f.job();
     const run = lastRun();
     assert.deepEqual(run.attempts.map(attempt => [attempt.account, attempt.outcome]), [['codex', 'cap'], ['backup', 'ok']]);
-    assert.equal(run.attempts[1].adaptive, undefined, 'fallbacks keep their saved level');
+    assert.equal(run.attempts[1].adaptive.kind, 'trial');
+    assert.equal(run.trial, f.view().routes[1].trial.id);
+    assert.equal(f.view().routes[1].result.jobs[0].category, 'eligible');
     assert.equal(readAdaptive().classes.coding.paused.code, 'cap');
     assert.equal(f.view().result.jobs.find(job => job.root === run.run).category, 'quota');
   });
@@ -484,7 +487,7 @@ test('sparse, biased and lower-quality history gives Insufficient evidence', asy
   }
 });
 
-test('history leaves out trial runs, other models, fallbacks and fixes, and counts reruns once', async t => {
+test('history leaves out trial runs, other models, ambiguous legacy fallbacks and fixes, and counts reruns once', async t => {
   const f = isolate(t);
   // A trial-only profile has no observational history.
   const trial = seedTrial(f.stateHome, { mode: 'recommend', closed: true });
@@ -876,7 +879,7 @@ test('history compares both neighbours separately, breaks ties by rank and repor
   }
 });
 
-test('confirmed Medium compares with either neighbour, once per job and never on a fallback', async t => {
+test('confirmed Medium compares with either neighbour, once per job without touching an unused fallback', async t => {
   const f = isolate(t, adaptiveConfig({ effort: 'medium', backup: true }));
   const before = f.configText();
   for (const levels of [['medium', 'low'], ['high', 'medium']]) {
@@ -898,7 +901,7 @@ test('confirmed Medium compares with either neighbour, once per job and never on
 });
 
 test('a successful but unconfirmed last slot pauses, stays excluded and is not replaced', async t => {
-  for (const suffix of ['mismatch', 'no-model', 'no-level', 'wrong-model', 'conflict-model', 'conflict-level', 'rerouted']) {
+  for (const suffix of ['mismatch', 'no-model', 'no-level', 'wrong-model', 'conflict-model', 'conflict-level', 'rerouted', 'version-change']) {
     await t.test(suffix, async t => {
       const home = 'adaptive-' + suffix;
       const f = isolate(t, adaptiveConfig({ home }));
@@ -935,7 +938,7 @@ test('availability is read-only and the API validates current catalog and ordere
   const path = 'adaptive/availability';
   assert.equal((await call(path, { headers: {} })).status, 401);
   const rows = async () => (await (await call(path)).json()).classes;
-  assert.equal((await rows())[0].eligibility.reason, 'unchecked');
+  assert.ok(['checking', 'checked'].includes((await rows())[0].eligibility.checks[0].status));
   assert.ok(!existsSync(adaptivePath()));
   await (await call('models?account=codex')).json();
   assert.equal((await rows())[0].eligibility.reason, 'unknown_capacity');
@@ -990,7 +993,10 @@ test('a stale or failed check revokes capacity and a changed catalogue invalidat
   await get('doctor');
   assert.equal((await view()).resume.allowed, true);
   t.mock.method(adapters.codex, 'listModels', async () => facts(undefined, ['medium', 'xhigh']).catalog);
+  const expired = Date.now() + 6 * 3600_000;
+  const expiry = t.mock.method(Date, 'now', () => expired);
   await get('models?account=codex');
+  expiry.mock.restore();
   assert.deepEqual((await row()).neighbours, ['medium']);
   assert.equal((await view()).resume.allowed, false);
   assert.equal(await change('resume'), 409);
@@ -998,22 +1004,31 @@ test('a stale or failed check revokes capacity and a changed catalogue invalidat
   assert.equal(readAdaptive().classes.coding.mode, 'off');
 });
 
-test('the production Codex adapter never infers confirmation from available levels', async t => {
+test('Codex catalog and preflight require a verified app-server version for trials', async t => {
   const { codex } = await import('../dist/adapters/codex.js');
   const { absoluteAccount } = await import('../dist/config.js');
   const { primaryEligibility } = await import('../dist/adaptive-policy.js');
-  const config = adaptiveConfig({ home: 'adaptive-full' });
-  isolate(t, config);
-  const account = absoluteAccount(config.accounts[0]);
-  const cls = config.classes[0];
-  const catalog = await codex.listModels(account);
-  const entry = catalog.find(item => item.id === cls.routes[0].model);
-  const preflight = await codex.preflight(account, cls.routes[0]);
-  assert.equal(preflight.ok, true);
-  assert.deepEqual(entry.comparison, preflight.comparison);
-  assert.deepEqual(entry.comparison.ordered, ['low', 'medium', 'high', 'xhigh', 'max']);
-  assert.ok(entry.efforts.includes('ultra') && entry.efforts.includes('persistent'));
-  assert.equal(primaryEligibility(config, cls, { catalog, capacity: { remaining: 95 } }).reason, 'unconfirmed');
+  for (const home of ['adaptive-full', 'adaptive-unconfirmed', 'adaptive-no-version', 'adaptive-unknown-version']) {
+    await t.test(home, async t => {
+      const config = adaptiveConfig({ home });
+      isolate(t, config);
+      const account = absoluteAccount(config.accounts[0]);
+      const cls = config.classes[0];
+      const catalog = await codex.listModels(account);
+      const entry = catalog.find(item => item.id === cls.routes[0].model);
+      const preflight = await codex.preflight(account, cls.routes[0]);
+      assert.equal(preflight.ok, true);
+      assert.deepEqual(entry.comparison, preflight.comparison);
+      const verified = home === 'adaptive-full';
+      assert.equal(entry.comparison.confirmable, verified);
+      const eligibility = primaryEligibility(config, cls, { catalog, capacity: { remaining: 95 } });
+      assert.equal(eligibility.ok, verified);
+      if (verified) {
+        assert.deepEqual(entry.comparison.ordered, ['low', 'medium', 'high', 'xhigh', 'max']);
+        assert.ok(entry.efforts.includes('ultra') && entry.efforts.includes('persistent'));
+      } else assert.equal(eligibility.reason, 'unconfirmed');
+    });
+  }
 });
 
 async function workspace(t) {
@@ -1032,7 +1047,7 @@ async function workspace(t) {
   return { list, send, change, call, get, origin };
 }
 
-test('All classes starts seven trials, keeps Custom choices and reverts every route', async t => {
+test('All classes starts seven Codex and three Claude trials, keeps Custom choices and reverts every route', async t => {
   const f = isolate(t, allClassesConfig());
   const before = f.configText();
   const { list, change, send, origin } = await workspace(t);
@@ -1047,8 +1062,13 @@ test('All classes starts seven trials, keeps Custom choices and reverts every ro
   }
   assert.ok(!existsSync(adaptivePath()));
   const { classes } = await change('experiment');
-  assert.equal(classes.filter(r => r.mode === 'experiment').length, 7);
-  assert.equal(classes.filter(r => r.mode === 'recommend' && r.eligibility.reason).length, 8);
+  const checkTrials = rows => {
+    assert.deepEqual(rows.filter(r => r.mode === 'experiment').map(r => r.class),
+      [0, 1, 2, 3, 4, 5, 6, 8, 9, 10].map(i => 'sample-' + i));
+    assert.deepEqual(rows.filter(r => r.mode === 'recommend' && r.eligibility.reason).map(r => r.class),
+      [7, 11, 12, 13, 14].map(i => 'sample-' + i));
+  };
+  checkTrials(classes);
   assert.equal(classes[0].candidate, 'low');
   assert.equal(classes[1].candidate, 'xhigh');
   assert.equal((await send(request)).status, 409);
@@ -1056,11 +1076,136 @@ test('All classes starts seven trials, keeps Custom choices and reverts every ro
   const kept = await change('automatic');
   assert.equal(kept.classes[0].source.kind, 'custom');
   assert.equal(kept.classes[0].mode, 'off');
-  assert.equal((await change('automatic', false)).classes[0].mode, 'experiment');
+  const automatic = await change('automatic', false);
+  assert.equal(automatic.classes[0].mode, 'experiment');
+  checkTrials(automatic.classes);
   const stop = await send({ action: 'stop', confirm: true, revision: (await list()).revision });
   assert.equal(stop.status, 200);
   assert.equal((await list()).classes.filter(r => r.mode === 'off' && r.source.kind === 'follows').length, 15);
   assert.equal(f.configText(), before);
+});
+
+test('All classes validates explicit membership and pairs against one revision before writing', async t => {
+  const f = isolate(t, allClassesConfig());
+  const before = f.configText();
+  const { list, send, origin } = await workspace(t);
+  const { revision } = await list();
+  const included = ['sample-0', 'sample-7'];
+  const request = { revision, confirm: true, mode: 'automatic', keep: true, included, pairs: {} };
+  assert.equal((await send(request, {})).status, 403);
+  assert.equal((await send(request, { Origin: origin })).status, 401);
+  for (const patch of [
+    ...[null, false, 'sample-0', [], [1], ['sample-0', 'sample-0'], ['missing'], ['constructor']].map(included => ({ included })),
+    { mode: 'off' }, { mode: 'recommend' }, { pairs: { 'sample-0': 'max' } },
+    { pairs: { 'sample-2': 'medium' } }, { pairs: { 'sample-7': 'medium' } },
+  ]) assert.equal((await send({ ...request, ...patch })).status, 400, JSON.stringify(patch));
+  assert.equal((await send({ action: 'stop', revision, confirm: true, included })).status, 400);
+  assert.equal((await send({ action: 'retry', id: randomUUID(), included })).status, 400);
+  assert.ok(!existsSync(adaptivePath()));
+  assert.equal((await send(request)).status, 200);
+  const saved = readFileSync(adaptivePath());
+  assert.equal(readAdaptive().classes['sample-0'].trial.candidate, 'low');
+  assert.equal((await send({ ...request, included: ['removed'] })).status, 409);
+  const current = { ...request, revision: (await list()).revision };
+  assert.equal((await send({ ...current, included: ['sample-1'] })).status, 400);
+  assert.equal((await send({ ...current, pairs: { 'sample-0': 'low' } })).status, 400);
+  assert.deepEqual(readFileSync(adaptivePath()), saved);
+  assert.equal(f.configText(), before);
+});
+
+for (const prior of ['off', 'recommend']) test('explicit exclusions keep ' + prior + ' across defaults and eligible jobs', async t => {
+  const config = allClassesConfig();
+  const f = isolate(t, config);
+  const { list, send, change, get } = await workspace(t);
+  const excluded = ['sample-1', 'sample-2', 'sample-7'];
+  const included = config.classes.map(c => c.name).filter(name => !excluded.includes(name));
+  const select = async (mode, keep, pairs = {}) => {
+    const before = f.configText();
+    const response = await send({ mode, keep, revision: (await list()).revision, confirm: true, pairs, included });
+    assert.equal(response.status, 200, await response.text());
+    assert.equal(f.configText(), before);
+    return (await list()).classes;
+  };
+  if (prior === 'recommend') await change(prior);
+  const rows = await select('automatic', true, { 'sample-0': 'high' });
+  assert.equal(rows.filter(r => r.carry).length, 8);
+  assert.deepEqual(rows.filter(r => r.carry && r.basis === 'requested').map(r => r.class),
+    ['sample-8', 'sample-9', 'sample-10']);
+  assert.equal(rows[0].candidate, 'high');
+  assert.equal(rows.filter(r => r.mode === 'recommend' && r.source.kind === 'follows').length, 4);
+  const customs = rows => rows.filter(r => r.source.kind === 'custom').map(r => [r.class, r.mode]);
+  assert.deepEqual(customs(rows), excluded.map(name => [name, prior]));
+  assert.deepEqual(customs(await select('experiment', true)), customs(rows));
+  config.classes[7].routes[0].effort = 'medium';
+  config.classes.push({ name: 'added', routes: config.classes[0].routes });
+  f.save(config);
+  await get('models?account=codex');
+  await get('doctor');
+  await f.job({ className: 'sample-7' });
+  assert.equal(lastRun().attempts[0].adaptive?.trial, undefined);
+  await f.job({ className: 'added' });
+  assert.equal(lastRun().attempts[0].adaptive.kind, 'trial');
+  assert.deepEqual(customs((await change('recommend')).classes), customs(rows));
+  assert.deepEqual(customs((await change('off')).classes), customs(rows));
+  included.push('sample-1', 'added');
+  assert.deepEqual(customs(await select('automatic', false)), customs(rows).slice(1));
+  included.push('sample-2', 'sample-7');
+  assert.deepEqual(customs(await select('automatic', false)), []);
+  assert.equal((await send({ action: 'stop', confirm: true, revision: (await list()).revision })).status, 200);
+  assert.ok((await list()).classes.every(r => r.mode === 'off' && r.source.kind === 'follows'));
+});
+
+test('omitted Custom trials and winners survive an explicit overwrite of other classes', async t => {
+  const f = isolate(t);
+  const { list, send } = await workspace(t);
+  for (const closed of [false, true]) {
+    seedTrial(f.stateHome, { closed, pairs: closed ? 100 : 1, classState: { source: { kind: 'custom' } } });
+    if (closed) await f.act({ action: 'mode', mode: 'automatic', evidence: f.view().result.evidence, confirm: true });
+    const before = readAdaptive().classes.coding;
+    const revision = (await list()).revision;
+    const response = await send({ revision, mode: 'experiment', keep: false, confirm: true, included: ['review'], pairs: {} });
+    assert.equal(response.status, 200, await response.text());
+    assert.deepEqual(readAdaptive().classes.coding, before);
+  }
+});
+
+test('selection discards projected trials, closes inherited trials and retires pending stops', async t => {
+  const config = allClassesConfig();
+  const f = isolate(t, config);
+  const { list, send, change, get } = await workspace(t);
+  await change('automatic');
+  const waiting = readAdaptive();
+  config.classes[7].routes[0].effort = 'medium';
+  config.classes.push({ name: 'fresh', routes: config.classes[0].routes });
+  f.save(config);
+  await get('models?account=codex');
+  await get('doctor');
+  // Fresh capacity now enrolls both classes automatically. Recreate the
+  // pre-enrollment snapshot to exercise a selection made from a preview.
+  assert.ok(readAdaptive().classes['sample-7'].trial);
+  writeState(f.stateHome, [], waiting);
+  const view = await list();
+  assert.equal(view.classes[7].excludeMode, 'recommend');
+  assert.equal(view.classes[7].projected, true);
+  const select = async revision => {
+    const before = f.configText();
+    const result = await send({ revision, mode: 'experiment', keep: true, included: ['sample-1', 'fresh'], confirm: true, pairs: {} });
+    assert.equal(result.status, 200, await result.text());
+    assert.equal(f.configText(), before);
+  };
+  await select(view.revision);
+  const saved = readAdaptive().classes;
+  assert.equal(saved.fresh.mode, 'experiment');
+  assert.equal(saved.fresh.prior, undefined);
+  assert.equal(saved['sample-7'].mode, 'recommend');
+  assert.equal(saved['sample-7'].trial, undefined);
+  assert.equal(saved['sample-0'].mode, 'off');
+  assert.equal(saved['sample-0'].trial.closed.reason, 'stopped');
+  const revision = availability(settingsSnapshot(), () => facts()).revision;
+  const ids = await setWorkspace({ action: 'stop', revision }, () => facts());
+  await select((await list()).revision);
+  for (const id of ids) assert.equal((await send({ action: 'retry', id })).status, 409);
+  assert.equal(readAdaptive().classes['sample-7'].source.kind, 'custom');
 });
 
 test('All classes Automatic adopts only a qualified trial, then rolls back on correction', async t => {
@@ -1180,4 +1325,380 @@ test('automatic on a pending winner permits Undo and rejects late retries after 
   assert.equal(f.view().next, 'xhigh');
   assert.deepEqual(f.view().changes.map(e => e.reason), ['undo', 'winner']);
   assert.ok(!f.view().changes.some(e => e.live));
+});
+
+test('requested separation uses catalog rank, exact one-sided signs and an inclusive lift floor', () => {
+  function result(options) {
+    const { trial, runs } = requestedTrial(options);
+    return evaluateTrial(trial, new Map(runs.map(run => [run.run, run])), []);
+  }
+  const wins = (count, pairs = 10) => result({ pairs, high: i => i < count ? 120 : 90 }).separation;
+  assert.equal(wins(8).p, 56 / 1024);
+  assert.equal(wins(8).status, 'pending');
+  assert.equal(wins(9).p, 11 / 1024);
+  assert.equal(wins(9).status, 'passed');
+  assert.equal(wins(9, 12).status, 'invalid');
+  assert.equal(result({ pairs: 10, high: () => 109 }).separation.status, 'pending');
+  assert.equal(result({ pairs: 10, high: () => 110 }).separation.status, 'passed');
+  assert.equal(result({ pairs: 10, high: i => i < 5 ? 120 : 100 }).separation.medianLift, 0.1);
+  assert.equal(result({ pairs: 19, high: () => 100 }).separation.p, 1);
+  assert.equal(result({ pairs: 100, high: i => i < 20 ? 100 : 200 }).separation.status, 'invalid');
+  assert.equal(result({ pairs: 100 }).gates.qualifies, false);
+});
+
+async function catalogFixture(t, signedIn) {
+  const { fakeAgySignIn } = await import('./fixtures/agy.mjs');
+  const accounts = ['first', 'second', 'google'].map(id => {
+    const provider = id === 'google' ? 'agy' : 'claude';
+    return { id, provider, home: provider === 'agy' ? id : 'policy-' + id,
+      bin: fileURLToPath(new URL('./fake-cli/' + provider, import.meta.url)), ...(provider === 'agy' && { riskAccepted: true }) };
+  });
+  const opus = { model: 'opus', effort: 'high' };
+  const config = { version: 1, accounts, groups: [{ name: 'team', mode: 'manual', accounts: ['first', 'second'] }],
+    classes: [
+      { name: 'coding', routes: [{ group: 'team', ...opus }] },
+      { name: 'review', routes: [{ account: 'first', ...opus }] },
+      ...['fast', 'research'].map(name => ({ name, routes: [{ account: 'google', model: 'gemini-test', effort: 'high' }] })),
+    ] };
+  const f = isolate(t, config);
+  const previousPath = process.env.PATH;
+  const opener = join(f.root, 'opened');
+  for (const name of ['open', 'xdg-open', 'sensible-browser']) {
+    writeFileSync(join(f.root, name), '#!/bin/sh\n: > "' + opener + '"\nexit 1\n', { mode: 0o700 });
+  }
+  process.env.PATH = f.root + ':' + previousPath;
+  t.after(() => { process.env.PATH = previousPath; });
+  const path = (id, file) => join(f.configHome, 'switchboard', accounts.find(a => a.id === id).home, file);
+  for (const { id, provider } of accounts) {
+    const model = 'claude-opus-example';
+    if (provider === 'claude') {
+      writeFileSync(path(id, 'settings.json'), JSON.stringify({ effortLevel: 'medium', modelSettings: { [model]: { effortLevel: 'high' } } }));
+    }
+    writeFileSync(path(id, 'adaptive.json'), JSON.stringify(provider === 'agy'
+      ? { config: { config: { useG1Credits: false, showThinking: false } } } : { model, efforts: ['high', 'medium'] }));
+    if (!signedIn) writeFileSync(path(id, 'usage-recovery'), 'signed-out');
+  }
+  const signIn = () => {
+    fakeAgySignIn(path('google', '.'));
+    for (const id of ['first', 'second']) writeFileSync(path(id, 'usage-recovery'), '');
+  };
+  if (signedIn) signIn();
+  writeState(f.stateHome, [], { version: 2, classes: {}, mode: 'automatic', evidence: {} });
+  const { call } = await startApi(t);
+  const get = async url => (await call(url)).json();
+  const settled = async () => {
+    const start = performance.now();
+    for (;;) {
+      const view = await get('adaptive/availability');
+      if (!view.classes.some(row => row.eligibility.checks?.some(check => check.status === 'checking'))) {
+        assert.equal(existsSync(opener), false, 'no browser opener');
+        return view;
+      }
+      assert.ok(performance.now() - start < 10000, 'automatic model checks should finish');
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  };
+  const calls = id => readFileSync(path(id, id === 'google' ? 'agy-calls' : 'route-trace'), 'utf8').trim().split('\n');
+  return { settled, path, calls, signIn, get, call, config };
+}
+
+test('automatic catalogs share Claude group and agy reads and start waiting trials with fresh capacity', async t => {
+  const { settled, calls, get, call, config } = await catalogFixture(t, true);
+  const view = await settled();
+  assert.deepEqual(view.classes[0].eligibility.checks?.map(c => [c.account, c.status]), [['first', 'checked'], ['second', 'checked']]);
+  assert.ok(view.classes.every(row => row.eligibility.reason === 'unknown_capacity'));
+  assert.equal((await call('adaptive/all', { method: 'PUT', data: { mode: 'experiment', revision: view.revision,
+    keep: true, pairs: {}, confirm: true } })).status, 200);
+  assert.equal((await call('config', { method: 'PUT', data: { revision: view.configRevision, config } })).status, 200);
+  await settled();
+  assert.equal((await get('adaptive?class=coding')).eligibility.checks.length, 2);
+  await get('models?account=google'); // Opening the editor reuses the same completed list.
+  for (const id of ['first', 'second']) assert.deepEqual(calls(id), ['auth', 'probe:initialize', 'probe:get_settings']);
+  assert.deepEqual(calls('google'), ['models', '/effort', '/effort', '/config']);
+  // Only this separate, explicit fake account check supplies fresh capacity.
+  await get('doctor');
+  for (const row of (await settled()).classes) {
+    assert.equal(row.mode, 'experiment', row.class);
+    assert.equal(readAdaptive().classes[row.class].trial.basis, 'requested');
+  }
+  assert.equal(calls('google').filter(x => x === '/usage').length, 1);
+});
+
+test('automatic catalogs back off across saves and retry without launching signed-out agy or prompting Claude', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { settled, path, calls, signIn, call, config } = await catalogFixture(t, false);
+  const first = await settled();
+  const save = async () => {
+    assert.equal((await call('config', { method: 'PUT', data: { revision: first.configRevision, config } })).status, 200);
+    return settled();
+  };
+  const failure = first.classes[2].eligibility.checks?.[0];
+  assert.equal(failure?.code, 'signed_out');
+  assert.equal(Date.parse(failure.retryAt), now + 60000);
+  now += 59000;
+  await save();
+  assert.deepEqual(calls('first'), ['auth']);
+  now += 1000;
+  const next = await save();
+  assert.deepEqual(calls('first'), ['auth', 'auth']);
+  assert.equal(Date.parse(next.classes[0].eligibility.checks[1].retryAt), now + 120000);
+  assert.ok(!existsSync(path('google', 'agy-calls')));
+  signIn();
+  now += 120000;
+  const recovered = await save();
+  assert.ok(recovered.classes.every(row => row.eligibility.checks.every(c => c.status === 'checked')));
+  assert.deepEqual(calls('google'), ['models', '/effort', '/effort', '/config']);
+});
+
+test('catalog timer retries without a save, refreshes at six hours and stops with the server', async t => {
+  const { modelCatalogs } = await import('../dist/ui/catalogs.js');
+  const { fakeAgySignIn } = await import('./fixtures/agy.mjs');
+  const account = { id: 'google', home: 'google', provider: 'agy', riskAccepted: true,
+    bin: fileURLToPath(new URL('./fake-cli/agy', import.meta.url)) };
+  const f = isolate(t, { version: 1, accounts: [account], classes: [
+    { name: 'fast', routes: [{ account: account.id, model: 'gemini-test', effort: 'high' }] },
+  ] });
+  const home = join(f.configHome, 'switchboard', account.home);
+  writeFileSync(join(home, 'adaptive.json'), '{}');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const catalogs = modelCatalogs(() => {});
+  t.after(() => catalogs.close());
+  catalogs.refresh();
+  await assert.rejects(catalogs.read(account));
+  assert.equal(catalogs.facts(account).check.code, 'signed_out');
+  fakeAgySignIn(home);
+  t.mock.timers.tick(60_000);
+  assert.equal(catalogs.facts(account).check.status, 'checking');
+  await catalogs.read(account);
+  assert.equal(catalogs.facts(account).check.status, 'checked');
+  t.mock.timers.tick(6 * 3600_000);
+  assert.equal(catalogs.facts(account).check.status, 'checking');
+  await catalogs.read(account);
+  catalogs.refresh('agy');
+  assert.equal(catalogs.facts(account).check.status, 'checking');
+  await catalogs.read(account);
+  catalogs.close();
+  t.mock.timers.tick(6 * 3600_000);
+  assert.equal(catalogs.facts(account).check.status, 'checked');
+  assert.deepEqual(readFileSync(join(home, 'agy-calls'), 'utf8').trim().split('\n'),
+    Array(3).fill(['models', '/effort', '/effort', '/config']).flat());
+});
+
+test('a fresh primary preflight resumes an existing v2 usage pause past day 30, once', async t => {
+  const f = isolate(t);
+  const start = Date.now() - 34 * dayMs;
+  const at = new Date(start + 27 * dayMs).toISOString();
+  seedTrial(f.stateHome, { start, pairs: 1, closed: false, classState: { paused: { code: 'low_capacity', at, remaining: 7 } } });
+  const trial = f.view().trial;
+  assert.equal(trial.closed, undefined);
+  assert.ok(Date.parse(trial.ends) >= start + 37 * dayMs);
+  await f.job();
+  assert.equal(lastRun().attempts[0].adaptive.kind, 'trial');
+  await f.job();
+  const view = f.view();
+  assert.equal(view.paused, undefined);
+  assert.equal(view.source.kind, 'custom');
+  assert.equal(view.changes.length, 1);
+  const [event] = view.changes;
+  assert.equal(event.reason, 'resumed');
+  assert.equal(event.remaining, 95);
+  assert.deepEqual(view.trial.capacityPauses, [{ start: at, end: event.at }]);
+  assert.equal(Date.parse(view.trial.ends), start + 30 * dayMs + (Date.parse(event.at) - Date.parse(at)));
+});
+
+test('manual Resume credits multiple pauses exactly and a continuing pause expires at day 60', async t => {
+  const f = isolate(t);
+  const start = Date.now() - 12 * dayMs;
+  const iso = day => new Date(start + day * dayMs).toISOString();
+  const { file, runs, trial } = seedTrial(f.stateHome, { start, pairs: 2, closed: false,
+    classState: { paused: { code: 'unknown_capacity', at: iso(9) } } });
+  trial.capacityPauses = [{ start: iso(1), end: iso(3) }];
+  writeState(f.stateHome, runs, file);
+  const view = now => adaptiveView('coding', { ...facts(), now: Date.parse(iso(now)) });
+  const current = view(12);
+  assert.equal(current.trial.ends, iso(35));
+  assert.equal(view(59).trial.ends, iso(60));
+  assert.equal(view(60).trial.closed.reason, 'time');
+  assert.equal(view(60).resume, undefined);
+  await adaptiveAction('coding', current.revision, current.configRevision, { action: 'resume' }, { ...facts(), now: start + 12 * dayMs });
+  assert.equal(view(20).trial.ends, iso(35));
+  assert.equal(view(20).changes, undefined);
+});
+
+test('a good primary reading cannot clear a mismatch or extend its deadline', async t => {
+  const f = isolate(t);
+  const { trial } = seedTrial(f.stateHome, { pairs: 1, closed: false,
+    classState: { paused: { code: 'mismatch', at: new Date(Date.now() - dayMs).toISOString() } } });
+  await f.job();
+  assert.equal(lastRun().attempts[0].adaptive, undefined);
+  assert.equal(f.view().paused.code, 'mismatch');
+  assert.equal(f.view().trial.ends, trial.ends);
+});
+
+test('reset checks share the account, retry slowly, and reject stale, unknown and exactly 20%', async t => {
+  const { capacityScheduler } = await import('../dist/ui/capacity.js');
+  const { primaryKey } = await import('../dist/adaptive-policy.js');
+  const { usageCacheMs } = await import('../dist/usage.js');
+  const config = adaptiveConfig();
+  config.classes[1].routes = config.classes[0].routes;
+  const f = isolate(t, config);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const resetAt = new Date(now + 5000).toISOString();
+  const { runs, file } = seedTrial(f.stateHome, { pairs: 0, closed: false,
+    classState: { paused: { code: 'cap', at: new Date(now - 120000).toISOString(), resetAt } } });
+  file.mode = 'automatic';
+  file.classes.review = structuredClone(file.classes.coding);
+  file.classes.review.source = { kind: 'follows' };
+  file.classes.review.route = primaryKey(settingsSnapshot().config, config.classes[1]);
+  file.classes.review.trial.id = 't_review';
+  writeState(f.stateHome, runs, file);
+  let calls = 0;
+  let reading;
+  const scheduler = capacityScheduler(async account => {
+    assert.equal(account.id, 'codex');
+    calls++;
+  }, () => reading);
+  t.after(() => scheduler.close());
+  await scheduler.run();
+  assert.equal(calls, 0);
+  now += 5000;
+  for (const [remaining, age] of [[95, usageCacheMs], [undefined, 0], [20, 0], [21, 0]]) {
+    reading = { ...facts({ remaining }), checkedAt: now - age };
+    const before = calls;
+    await scheduler.run();
+    await scheduler.run();
+    assert.equal(calls, before + 1);
+    const states = Object.values(readAdaptive().classes);
+    assert.ok(states.every(state => !!state.paused === (remaining !== 21)));
+    now += 15 * 60000;
+  }
+  await scheduler.run();
+  assert.equal(calls, 4);
+  assert.equal(f.view().changes.length, 2);
+  assert.equal(f.view('review').source.kind, 'follows');
+  assert.equal(f.view('review').trial.pairs.jobs, 0);
+});
+
+test('Settings catches a missed cap reset with a fake Codex check and no job', async t => {
+  const f = isolate(t);
+  const now = Date.now();
+  seedTrial(f.stateHome, { pairs: 1, closed: false, classState: {
+    paused: { code: 'cap', at: new Date(now - 60000).toISOString(), resetAt: new Date(now - 1).toISOString() },
+  } });
+  const { call } = await startApi(t);
+  const start = performance.now();
+  for (;;) {
+    const view = await (await call('adaptive?class=coding')).json();
+    if (!view.paused) {
+      assert.equal(view.trial.pairs.jobs, 2);
+      assert.equal(view.changes[0].remaining, 95);
+      assert.equal(view.changes[0].reason, 'resumed');
+      break;
+    }
+    assert.ok(performance.now() - start < 10000, 'scheduled check should complete');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+});
+
+test('a cap reset alone is insufficient when the primary catalog or route changed', async t => {
+  const { recheckCapacity } = await import('../dist/adaptive-state.js');
+  const f = isolate(t);
+  seedTrial(f.stateHome, { pairs: 1, closed: false, classState: {
+    paused: { code: 'cap', at: new Date(Date.now() - 1000).toISOString() },
+  } });
+  const read = () => ({ ...facts(), checkedAt: Date.now() });
+  const { revision } = settingsSnapshot();
+  await recheckCapacity(revision, ['coding'], () => ({ ...read(), catalog: facts(undefined, ['medium', 'xhigh']).catalog }));
+  assert.equal(f.view().paused.code, 'cap');
+  f.save(adaptiveConfig({ home: 'adaptive-other' }));
+  await recheckCapacity(revision, ['coding'], read);
+  assert.equal(readAdaptive().classes.coding.paused.code, 'cap');
+  assert.equal(f.view().changes, undefined);
+});
+
+test('a malformed capacity pause cannot schedule usage reads', async t => {
+  const { capacityScheduler } = await import('../dist/ui/capacity.js');
+  const f = isolate(t);
+  seedTrial(f.stateHome, { pairs: 0, closed: false, classState: { paused: { code: 'cap', at: 'unknown' } } });
+  let calls = 0;
+  const scheduler = capacityScheduler(async () => { calls++; }, () => facts());
+  t.after(() => scheduler.close());
+  await scheduler.run();
+  assert.equal(calls, 0);
+});
+
+test('route choices are atomic and a failed 13 of 20 proxy check restarts only on confirmation', async t => {
+  const f = isolate(t, operatorConfig());
+  setupOpus(f.configHome);
+  const { list, send, get, call } = await workspace(t);
+  await get('models?account=first');
+  await get('models?account=second');
+  const initial = await list();
+  const [a, b] = initial.classes[0].routes;
+  assert.deepEqual([a.routeIndex, b.routeIndex], [0, 1]);
+  assert.deepEqual(a.neighbours, ['medium', 'xhigh']);
+  const choice = { class: 'coding', routeIndex: 1, candidate: 'xhigh', catalogRevision: b.eligibility.catalogRevision };
+  const request = { revision: initial.revision, mode: 'automatic', keep: true, confirm: true, pairs: {} };
+  for (const routePairs of [[choice, choice], [{ ...choice, class: 'other' }], [{ ...choice, routeIndex: 2 }],
+      [{ ...choice, candidate: 'low' }], [null], [{ ...choice, routeIndex: -1 }], [{ ...choice, extra: true }]]) {
+    assert.equal((await send({ ...request, routePairs })).status, 400);
+  }
+  assert.equal((await send({ ...request, routePairs: [{ ...choice, catalogRevision: '0'.repeat(64) }] })).status, 409);
+  assert.ok(!existsSync(adaptivePath()));
+  assert.equal((await send({ ...request, routePairs: [choice] })).status, 200);
+  const file = readAdaptive();
+  const owner = file.classes.coding;
+  const backup = owner.fallbacks[1];
+  assert.equal(backup.trial.candidate, 'xhigh');
+  const { runs, trial } = requestedTrial({ pairs: 20, closed: false, saved: 'high', candidate: 'medium',
+    groupOf: i => 'multica|agent-1|small|' + (1 + i % 2) });
+  Object.assign(trial, { higher: 'high', model: owner.trial.model, versions: owner.trial.versions,
+    catalogRevision: owner.trial.catalogRevision });
+  for (const run of runs) {
+    const attempt = run.attempts[0];
+    const member = attempt.adaptive.member = 1 + attempt.adaptive.pair % 2;
+    Object.assign(attempt, { model: trial.model, modelRan: trial.model, account: member === 1 ? 'first' : 'second',
+      cliVersion: trial.versions[member - 1], signal: { kind: 'output',
+        tokens: attempt.effortRequested === 'medium' ? 100 : attempt.adaptive.pair < 7 ? 90 : 127 } });
+  }
+  // Existing v2 primary and an independently collecting fallback.
+  owner.trial = trial;
+  backup.trial.pairs.push({ group, order: ['high', 'xhigh'], runs: ['r_waiting', null] });
+  writeState(f.stateHome, runs, file);
+  const before = readFileSync(adaptivePath());
+  const view = await get('adaptive?class=coding');
+  const row = (await list()).classes[0];
+  assert.deepEqual([view.configuredMode, row.configuredMode], ['automatic', 'automatic']);
+  assert.equal(view.routes[1].trial.pairs.jobs, 1);
+  assert.equal(view.trial.invalidReason, 'no_separation');
+  assert.equal(view.trial.signalKind, 'output');
+  assert.equal(view.result.separation.wins, 13);
+  assert.equal(view.result.separation.medianLift, 0.27);
+  assert.equal(view.result.separation.p, 34495 / 262144);
+  assert.equal(view.suggested, null);
+  assert.equal(view.next, 'high');
+  assert.equal(row.routes[0].winner, undefined);
+  const restart = { action: 'restart', class: 'coding', routeIndex: 0, levels: ['high', 'xhigh'], confirm: true,
+    revision: view.revision, configRevision: view.configRevision, catalogRevision: a.eligibility.catalogRevision };
+  const put = data => call('adaptive', { method: 'PUT', data });
+  for (const patch of [{ confirm: false }, { routeIndex: 3 }, { routeIndex: null }, { levels: ['high', 'max'] }]) {
+    assert.equal((await put({ ...restart, ...patch })).status, 400);
+  }
+  for (const patch of [{ revision: view.revision + 1 }, { routeIndex: 1 }, { catalogRevision: '0'.repeat(64) }]) {
+    assert.equal((await put({ ...restart, ...patch })).status, 409);
+  }
+  assert.deepEqual(readFileSync(adaptivePath()), before);
+  const response = await put(restart);
+  assert.equal(response.status, 200);
+  const after = await response.json();
+  assert.equal(after.configuredMode, 'automatic');
+  assert.equal(after.source.kind, 'follows');
+  assert.equal(after.prior.invalid.wins, 13);
+  assert.equal(after.trial.pairs.jobs, 0);
+  assert.equal(after.trial.candidate, 'xhigh');
+  assert.notEqual(after.trial.id, trial.id);
+  assert.deepEqual(readAdaptive().classes.coding.fallbacks[1], backup);
+  assert.equal((await put(restart)).status, 409);
 });

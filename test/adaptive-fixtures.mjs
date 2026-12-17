@@ -1,25 +1,11 @@
 // Synthetic Adaptive Thinking fixtures. Every run, verdict and timing here is made up for tests.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { adapters } from '../dist/adapters/index.js';
 import { primaryEligibility, primaryKey } from '../dist/adaptive-policy.js';
+import { fakeAgySignIn } from './fixtures/agy.mjs';
 import { settingsSnapshot } from '../dist/config.js';
-
-// Only a synthetic adapter can attest the positive path. Keep production's proof gate intact.
-const real = adapters.codex;
-const attest = (account, entry) => {
-  if (entry.comparison && account.bin === codexBin && basename(account.home) !== 'adaptive-unconfirmed') {
-    entry.comparison.confirmable = true;
-  }
-  return entry;
-};
-adapters.codex = {
-  ...real,
-  async listModels(account) { return (await real.listModels(account)).map(entry => attest(account, entry)); },
-  async preflight(account, route, job) { return attest(account, await real.preflight(account, route, job)); },
-};
 
 export const model = 'gpt-6.2-sol';
 export const codexBin = fileURLToPath(new URL('./fake-cli/codex', import.meta.url));
@@ -149,7 +135,7 @@ export function buildHistory({
 export function allClassesConfig() {
   const config = adaptiveConfig({ home: 'adaptive-full' });
   const fake = (id, provider, home) => ({ id, provider, home, bin: fileURLToPath(
-    new URL('../fake-cli/' + (provider === 'opencode-go' ? 'opencode' : provider), import.meta.url)) });
+    new URL('./fake-cli/' + (provider === 'opencode-go' ? 'opencode' : provider), import.meta.url)) });
   config.accounts.push(fake('one', 'claude', 'usage-demo'), fake('two', 'claude', 'usage-soon'),
     fake('go', 'opencode-go', 'go'), fake('google', 'agy', 'google'));
   config.groups = [{ name: 'pair', accounts: ['one', 'two'], mode: 'auto' }];
@@ -164,4 +150,118 @@ export function allClassesConfig() {
   config.classes = primaries.map((primary, index) => ({ name: 'sample-' + index,
     routes: index === 12 ? [primary] : [primary, index < 8 ? claude('high') : codex('high')] }));
   return config;
+}
+
+// Only the synthetic CLI can opt into the unproven Claude stream contract in tests.
+export function confirmingClaude(adapters) {
+  const original = adapters.claude;
+  const fake = fileURLToPath(new URL('./fake-cli/claude', import.meta.url));
+  const confirm = (account, entry) => {
+    if (account.bin === fake && entry.comparison) entry.comparison.confirmable = true;
+    return entry;
+  };
+  adapters.claude = {
+    ...original,
+    async listModels(account) { return (await original.listModels(account)).map(entry => confirm(account, entry)); },
+    async preflight(account, route, job) { return confirm(account, await original.preflight(account, route, job)); },
+  };
+  return () => { adapters.claude = original; };
+}
+
+// Only the fake CLI supplies synthetic root reports. Never infer confirmation from the request or lookup.
+export function confirmingAgy(adapters) {
+  const original = adapters.agy;
+  const fake = fileURLToPath(new URL('./fake-cli/agy', import.meta.url));
+  const confirm = (account, entry) => {
+    if (account.bin === fake && entry.comparison) entry.comparison.confirmable = true;
+    return entry;
+  };
+  adapters.agy = {
+    ...original,
+    async listModels(account) { return (await original.listModels(account)).map(entry => confirm(account, entry)); },
+    async preflight(account, route, job) { return confirm(account, await original.preflight(account, route, job)); },
+    async run(account, ...args) {
+      assertFake(account);
+      const result = await original.run(account, ...args);
+      if (result.outcome !== 'ok') return result;
+      const reports = JSON.parse(readFileSync(join(account.home, 'agy-reports.json'), 'utf8')).filter(r => !r.child);
+      const agreed = key => reports.length && reports.every(r => r[key] === reports[0][key]) ? reports[0][key] : undefined;
+      const modelRan = agreed('model');
+      const effortRan = agreed('effort');
+      return { ...result, modelRan, effortRan, modelConfirmed: !!modelRan, effortConfirmed: !!effortRan };
+    },
+  };
+  function assertFake(account) {
+    if (account.bin !== fake) throw new Error('Expected the fake agy CLI');
+  }
+  return () => { adapters.agy = original; };
+}
+
+export function requestedTrial({ high = () => 120, low = 100, ...options } = {}) {
+  const built = buildTrial(options);
+  const { trial, runs } = built;
+  Object.assign(trial, { basis: 'requested', provider: 'claude', model: 'claude-example', versions: ['2.1.348'],
+    higher: 'xhigh' });
+  for (const run of runs) {
+    const first = run.attempts[0];
+    const { level, pair } = first.adaptive;
+    first.adaptive.basis = 'requested';
+    Object.assign(first, { provider: trial.provider, model: trial.model, modelRan: trial.model, account: 'example',
+      effortConfirmed: false, effortRan: undefined, effortRequested: level, cliVersion: trial.versions[0],
+      signal: { kind: 'output', tokens: level === trial.higher ? high(pair) : low } });
+  }
+  return built;
+}
+
+// Healthy variant of the 7/8 profile. Keep class names generic, including the persistent control.
+export function requestedProfile(configHome) {
+  const config = allClassesConfig();
+  makeCodexHomes(configHome, config);
+  const home = account => join(configHome, 'switchboard', account.home);
+  for (const account of config.accounts.filter(a => a.provider === 'claude')) {
+    writeFileSync(join(home(account), 'adaptive.json'), JSON.stringify({
+      model: 'claude-opus-example', efforts: ['medium', 'high', 'xhigh'], init: null,
+    }));
+  }
+  for (const cls of config.classes) for (const route of cls.routes) if (route.group) route.model = 'opus';
+  const google = config.accounts.find(a => a.provider === 'agy');
+  google.riskAccepted = true;
+  fakeAgySignIn(home(google));
+  config.classes[14].routes[0].model = 'gemini-test';
+  writeFileSync(join(home(google), 'adaptive.json'), JSON.stringify({
+    effort: { adjustable: true, available: ['high', 'xhigh'] }, turnUsage: { thinking_tokens: 7 },
+  }));
+  return config;
+}
+
+// The group expands into two attempts but occupies one position in the saved class.
+export function operatorConfig({ reverse = false } = {}) {
+  const config = adaptiveConfig({ home: reverse ? 'adaptive-preflight-cap' : 'adaptive', effort: 'high' });
+  const bin = fileURLToPath(new URL('./fake-cli/claude', import.meta.url));
+  const members = ['first', 'second'];
+  config.accounts.push(...members.map(id => ({ id, provider: 'claude', home: id, bin })));
+  config.groups = [{ name: 'team', mode: 'auto', accounts: members }];
+  config.classes.length = 1;
+  const routes = config.classes[0].routes;
+  routes.unshift({ group: 'team', model: 'opus', effort: 'high' });
+  if (reverse) routes.reverse();
+  return config;
+}
+
+export function operatorFacts(snapshot, cls, index) {
+  if (!cls.routes[index].group) return facts();
+  const ordered = ['medium', 'high', 'xhigh'];
+  return { members: [1, 2].map(() => ({ capacity: { remaining: 90 }, catalog: [
+    { id: 'opus', efforts: ordered, cliVersion: '2.1.348',
+      comparison: { ordered, exactModel: 'claude-opus-example', confirmable: false } },
+  ] })) };
+}
+
+export function setupOpus(configHome, patch = {}) {
+  for (const id of ['first', 'second']) {
+    writeFileSync(join(configHome, 'switchboard', id, 'cli-version'), '2.1.348');
+    writeFileSync(join(configHome, 'switchboard', id, 'adaptive.json'), JSON.stringify({
+      model: 'claude-opus-example', efforts: ['medium', 'high', 'xhigh'], init: null, ...patch,
+    }));
+  }
 }
