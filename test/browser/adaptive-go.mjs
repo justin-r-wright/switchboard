@@ -74,8 +74,11 @@ async function checkGo(t, major) {
     const panel = page.locator('#adaptive-panel');
     await rows.nth(13).click();
     await panel.getByText(/can’t yet confirm which level OpenCode Go ran/).first().waitFor();
-    assert.equal(await panel.locator('#adaptive-mode-experiment').count(), 0);
-    assert.equal(await rows.getByText('No experiments on OpenCode Go yet').count(), 1);
+    assert.ok(await panel.locator('#adaptive-mode-experiment').isEnabled(), 'Codex fallback can experiment');
+    await panel.locator('#adaptive-mode-experiment').press('Space');
+    assert.equal(await panel.locator('#adaptive-choice-high').count(), 0);
+    await panel.locator('#adaptive-route-1-choice-medium').waitFor();
+    await panel.locator('#adaptive-cancel').click();
     assert.ok(await panel.locator('#adaptive-mode-recommend').isEnabled());
     const endpoint = url + '/api/adaptive';
     const read = async cls => (await fetch(endpoint + '?class=' + cls, { headers })).json();

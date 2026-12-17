@@ -84,7 +84,7 @@ test('Claude group eligibility, exact model, observed history and assigned pair 
     await panel.locator('#adaptive-mode-experiment').press('Space');
     await panel.locator('#adaptive-choice-xhigh').press('Space');
     await panel.locator('#adaptive-start').click();
-    await panel.getByText(/Experiment started/).first().waitFor();
+    await panel.getByText(/2 trials started/).first().waitFor();
     const logs = [(await job()).log, (await job()).log];
     const requests = readFileSync(join(root, 'claude-requests.jsonl'), 'utf8').trim().split('\n').map(JSON.parse).slice(-3);
     assert.equal(requests[0].effort, 'high');
@@ -168,6 +168,7 @@ test('Claude group eligibility, exact model, observed history and assigned pair 
     assert.doesNotMatch(await results.innerText(), /Longer answers raise them too/);
     assert.match(await show(20, 0), /Trial invalid[\s\S]*20 tied[\s\S]*No winner. High runs next/);
     assert.equal(await results.locator('#adaptive-results-apply,#adaptive-results-resume').count(), 0);
+    assert.ok(await results.getByText(/too small and too inconsistent/).count());
     const decided = await show(100, 100, { automatic: true });
     assert.match(decided, /Median \+20% · p < 0.001/);
     assert.match(decided, /High → Medium · Trial winner/);
