@@ -63,9 +63,12 @@ test('OpenCode v2 discovers Go variants and streams a fresh and resumed turn thr
   writeGoAuth(account.home, { 'opencode-go': { type: 'api', key: 'oc_sk_v2_fixture_only' } });
   stubFetch(t, () => Response.json({ usage: { rolling: { status: 'ok', percent: 20 } } }));
   const route = { account: account.id, model: 'opencode-go/deepseek-v4.1-flash', effort: 'max' };
-  assert.deepEqual(await opencodeGo.listModels(account), [{ id: route.model, label: 'DeepSeek v2', efforts: ['low', 'max'],
+  assert.deepEqual(await opencodeGo.listModels(account), [{ id: route.model, label: 'DeepSeek v2', cliVersion: '2.4.3', efforts: ['low', 'max'],
     comparison: { exactModel: route.model, ordered: ['low', 'max'], confirmable: false } }]);
-  assert.equal((await opencodeGo.preflight(account, route)).ok, true);
+  const checked = await opencodeGo.preflight(account, route);
+  assert.equal(checked.ok, true);
+  assert.equal(checked.cliVersion, '2.4.3');
+  assert.equal(checked.comparison.confirmable, false);
   assert.match((await opencodeGo.preflight(account, { ...route, effort: 'medium' })).reason, /unsupported effort medium/);
   assert.equal((await probeOpenCodeGo({ ...account, home: join(root, 'go-v2-signed-out') })).subscription, false);
 
