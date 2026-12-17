@@ -233,3 +233,35 @@ export function requestedProfile(configHome) {
   }));
   return config;
 }
+
+// The group expands into two attempts but occupies one position in the saved class.
+export function operatorConfig({ reverse = false } = {}) {
+  const config = adaptiveConfig({ home: reverse ? 'adaptive-preflight-cap' : 'adaptive', effort: 'high' });
+  const bin = fileURLToPath(new URL('./fake-cli/claude', import.meta.url));
+  const members = ['first', 'second'];
+  config.accounts.push(...members.map(id => ({ id, provider: 'claude', home: id, bin })));
+  config.groups = [{ name: 'team', mode: 'auto', accounts: members }];
+  config.classes.length = 1;
+  const routes = config.classes[0].routes;
+  routes.unshift({ group: 'team', model: 'opus', effort: 'high' });
+  if (reverse) routes.reverse();
+  return config;
+}
+
+export function operatorFacts(snapshot, cls, index) {
+  if (!cls.routes[index].group) return facts();
+  const ordered = ['medium', 'high', 'xhigh'];
+  return { members: [1, 2].map(() => ({ capacity: { remaining: 90 }, catalog: [
+    { id: 'opus', efforts: ordered, cliVersion: '2.1.348',
+      comparison: { ordered, exactModel: 'claude-opus-example', confirmable: false } },
+  ] })) };
+}
+
+export function setupOpus(configHome, patch = {}) {
+  for (const id of ['first', 'second']) {
+    writeFileSync(join(configHome, 'switchboard', id, 'cli-version'), '2.1.348');
+    writeFileSync(join(configHome, 'switchboard', id, 'adaptive.json'), JSON.stringify({
+      model: 'claude-opus-example', efforts: ['medium', 'high', 'xhigh'], init: null, ...patch,
+    }));
+  }
+}

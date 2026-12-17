@@ -1,5 +1,5 @@
 import { primaryKey, type Facts } from '../adaptive-policy.js';
-import { capacityPause, readAdaptive, recheckCapacity } from '../adaptive-state.js';
+import { capacityPause, readAdaptive, recheckCapacity, routeAt } from '../adaptive-state.js';
 import { settingsSnapshot } from '../config.js';
 import { usageConnection } from '../usage.js';
 import type { Account, Class } from '../types.js';
@@ -12,7 +12,7 @@ const periodic = 15 * minute;
 // the earliest reset or periodic check. Only one pass can be in flight at a time.
 export function capacityScheduler(
   check: (account: Account, snapshot: Snapshot, members: Set<string>) => Promise<void>,
-  facts: (snapshot: Snapshot, cls: Class) => Facts,
+  facts: (snapshot: Snapshot, cls: Class, routeIndex: number) => Facts,
 ) {
   let timer: NodeJS.Timeout | undefined;
   let closed = false;
@@ -24,16 +24,16 @@ export function capacityScheduler(
     const file = readAdaptive();
     const snapshot = settingsSnapshot({ readOnly: true });
     const { config } = snapshot;
-    const targets = new Map<string, { account: Account; names: string[]; members: Set<string>; at: number }>();
-    for (const cls of config.classes) {
-      const state = file.classes[cls.name];
-      const route = cls.routes[0];
+    const targets = new Map<string, { account: Account; names: { name: string; routeIndex: number }[]; members: Set<string>; at: number }>();
+    for (const cls of config.classes) for (const [routeIndex, route] of cls.routes.entries()) {
+      const owner = file.classes[cls.name];
+      const state = routeAt(owner, routeIndex);
       const pause = state?.paused;
       const trial = state?.trial;
       if (!pause || !capacityPause(pause.code) || !Number.isFinite(Date.parse(pause.at)) ||
           !trial || trial.invalid || !route ||
-          (trial.closed && !state.applied) || state.source?.kind === 'pending' ||
-          state.route !== primaryKey(config, cls)) continue;
+          (trial.closed && !state.applied) || owner.source?.kind === 'pending' ||
+          state.route !== primaryKey(config, cls, routeIndex)) continue;
       const ids = 'account' in route ? [route.account] :
         config.groups?.find(group => group.name === route.group)?.accounts ?? [];
       const account = config.accounts.find(item => item.id === ids[(pause.member ?? 1) - 1]);
@@ -41,7 +41,7 @@ export function capacityScheduler(
       // One account read returns all pools. Scope the windows separately for each class.
       const key = usageConnection(account);
       const target = targets.get(key) ?? { account, names: [], members: new Set<string>(), at: Infinity };
-      target.names.push(cls.name);
+      target.names.push({ name: cls.name, routeIndex });
       for (const id of ids) target.members.add(id);
       const last = checked.get(key) ?? 0;
       const reset = pause.resetAt ? Date.parse(pause.resetAt) : 0;

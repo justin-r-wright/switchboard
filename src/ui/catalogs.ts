@@ -36,7 +36,7 @@ export function modelCatalogs(onReady: () => void) {
   const cache = new Map<string, Entry>();
   const pending = new Map<string, Promise<Model[]>>();
   const queue = new Map<string, Account>();
-  const primaries = new Set<string>();
+  const connections = new Set<string>();
   let closed = false;
   let timer: NodeJS.Timeout | undefined;
 
@@ -116,7 +116,7 @@ export function modelCatalogs(onReady: () => void) {
     clearTimeout(timer);
     let next = Date.now() + minute;
     for (const [key, entry] of cache) {
-      if (primaries.has(key) && !queue.has(key)) next = Math.min(next, entry.due);
+      if (connections.has(key) && !queue.has(key)) next = Math.min(next, entry.due);
     }
     timer = setTimeout(() => refresh(), Math.max(1, next - Date.now())).unref();
   }
@@ -130,20 +130,18 @@ export function modelCatalogs(onReady: () => void) {
       timer = setTimeout(() => refresh(), minute).unref();
       return;
     }
-    const ids = new Set(config.classes.flatMap(cls => {
-      const route = cls.routes[0];
-      if (!route) return [];
+    const ids = new Set(config.classes.flatMap(cls => cls.routes.flatMap(route => {
       return 'account' in route ? [route.account] : config.groups?.find(g => g.name === route.group)?.accounts ?? [];
-    }));
+    })));
     queue.clear();
-    primaries.clear();
+    connections.clear();
     const keys = new Set(config.accounts.map(connection));
     for (const key of cache.keys()) if (!keys.has(key)) cache.delete(key);
     for (const account of config.accounts) {
       const key = connection(account);
       if (account.provider === upgraded) cache.delete(key);
       if (!ids.has(account.id)) continue;
-      primaries.add(key);
+      connections.add(key);
       const entry = cache.get(key);
       if (!entry || entry.due <= Date.now()) queue.set(key, account);
       else if (saved && entry.models !== undefined) store(config, account, entry.models);

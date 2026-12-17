@@ -520,6 +520,10 @@ if (provider === 'claude') {
           send({ type: 'assistant', session_id, parent_tool_use_id: 'child', message: { model } });
           send({ type: 'result', session_id: 'child', effort, is_error: false });
         }
+        if (adaptive.outage) {
+          send({ type: 'result', session_id, is_error: true, subtype: 'success', error: 'overloaded' });
+          continue;
+        }
         for (const id of adaptive.models ?? [model]) send({ type: 'assistant', session_id, message: { model: id } });
         send({ type: 'result', session_id, effort: reported('result'), is_error: false, subtype: 'success', result: 'ok',
           usage: adaptive.turnUsage ?? { output_tokens: effort === 'xhigh' ? 120 : 100 },

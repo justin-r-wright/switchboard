@@ -2082,6 +2082,11 @@ test('Analytics records provider switch when preflight outage skips primary and 
 
   const api = await startUiApi(t);
   const frame = await (await api('analytics?period=today')).json();
+  const listed = await (await api('runs')).json();
+  for (const row of [frame.runs[0], listed[0]]) {
+    assert.deepEqual(row.attempts.map(a => a.routeIndex), [0, 1]);
+    assert.ok(row.attempts.every(a => !('routeKey' in a)));
+  }
   const { selectedAnalytics, analytics } = loadAnalyticsUi();
 
   analytics.provider = '';

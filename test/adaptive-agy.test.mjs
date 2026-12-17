@@ -221,7 +221,8 @@ test('only the selected pool and shared meters count, and 21% resumes automatica
     const jobs = f.view().trial.pairs.jobs;
     f.setup({ usage: { groups: pools(fraction, 1) } });
     const { attempts } = await f.job();
-    assert.ok(attempts.every(a => !a.adaptive));
+    assert.equal(attempts[0].adaptive, undefined);
+    if (attempts[1]) assert.equal(attempts[1].adaptive.kind, 'trial');
     assert.equal(f.view().paused.code, code);
     assert.equal(f.view().trial.pairs.jobs, jobs);
     if (code === 'low_capacity') assert.equal(f.sent().at(-1).effort, 'xhigh');
@@ -391,7 +392,7 @@ test('requested agy zero ties stay pending at 19 and concurrent completions perm
   const current = view();
   await assert.rejects(adaptiveAction('coding', current.revision, current.configRevision, { action: 'resume' }, facts), AdaptiveConflict);
   await adaptiveAction('coding', current.revision, current.configRevision,
-    { action: 'mode', mode: 'experiment', levels, confirm: true, catalogRevision: current.eligibility.catalogRevision }, facts);
+    { action: 'restart', levels: ['xhigh', 'high'], confirm: true, catalogRevision: current.eligibility.catalogRevision }, facts);
   assert.notEqual(view().trial.id, trial.id);
   assert.equal(view().prior.basis, 'requested');
 });

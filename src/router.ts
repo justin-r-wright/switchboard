@@ -6,9 +6,9 @@ import { absoluteAccount, autoOrder, configPath, expandRoutes, loadConfig, membe
 import { adapters, capScope } from './adapters/index.js';
 import { defaultBins, missingExecutableReason } from './adapters/process.js';
 import { optIn, resumeId } from './adapters/shared.js';
-import { isModel } from './adaptive-policy.js';
+import { isModel, primaryKey } from './adaptive-policy.js';
 import { sizeBand } from './adaptive.js';
-import { adaptiveAppended, adaptiveCandidate, adaptiveDispatch, adaptiveFinished, adaptivePrimaryRefused, changeSha, unchangedRun } from './adaptive-state.js';
+import { adaptiveAppended, adaptiveCandidate, adaptiveDispatch, adaptiveFinished, adaptiveRefused, changeSha, unchangedRun } from './adaptive-state.js';
 import { detectCapabilities, effectiveCapabilities, type CapabilityDetection } from './capabilities.js';
 import { defaultToolCwd, mergeRunTools, resolveClassTools } from './class-tools.js';
 import { platformInstructions, prependContextPointer } from './context.js';
@@ -205,8 +205,8 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
         handoffText: job.omitContent || attempt.handoffText === undefined ? undefined : hashSessionEchoes(attempt.handoffText),
         uncertainActions: job.omitContent ? undefined : attempt.uncertainActions?.map(hashSessionEchoes),
       })) });
-      if (log.attempts[0]?.adaptive?.basis === 'requested') {
-        await adaptiveAppended(log.class, log.attempts[0]).catch(() => {});
+      for (const attempt of log.attempts) {
+        if (attempt.adaptive?.basis === 'requested') await adaptiveAppended(log.class, attempt).catch(() => {});
       }
       retireCheckpoint(checkpoint);
     } finally {
@@ -334,7 +334,8 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     if (requiredSignIn) return unfinished(signInAgain(requiredSignIn.name, requiredSignIn.auth));
     const resume = resumeId(job, account);
     if (resume) observeSession(resume);
-    const attempt: RouteLog = { provider: account.provider, account: account.id, model: route.model, effort: route.effort, outcome: 'skipped', reason: '' };
+    const attempt: RouteLog = { routeIndex: slot, routeKey: primaryKey(config, selected, slot),
+      provider: account.provider, account: account.id, model: route.model, effort: route.effort, outcome: 'skipped', reason: '' };
     if (account.provider !== 'claude') {
       const skipped = [...job.hostMcpSkipped ?? []];
       const multicaAgy = account.provider === 'agy' && job.platform === 'multica';
@@ -354,8 +355,10 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       }
     }
     const index = log.attempts.length;
-    const primaryJob = index === 0 && slot === 0 && !continuation && !readContext.length && adaptiveCandidate(job);
+    const adaptiveJob = !pendingHandoff && !continuation && !readContext.length && adaptiveCandidate(job) &&
+      !log.attempts.some(a => a.routeIndex === slot && a.adaptive);
     const member = group ? config.groups!.find(item => item.name === group)!.accounts.indexOf(account.id) + 1 : undefined;
+    if (!adaptiveJob) attempt.adaptiveExcluded = true;
     const prior = log.attempts.at(-1);
     if (prior) timeline.record({ type: 'failover', attempt: index, from: prior.account, to: account.id,
       outcome: prior.outcome, reason: prior.reason, resetAt: prior.resetAt });
@@ -404,7 +407,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       if (restriction.state === 'capped') {
         attempt.quotaSkipped = true;
         attempt.resetAt = restriction.cap.resetAt;
-        if (primaryJob) await adaptivePrimaryRefused(selected.name, 'cap', member, attempt.resetAt).catch(() => {});
+        if (adaptiveJob) await adaptiveRefused(selected.name, attempt, 'cap', member, attempt.resetAt).catch(() => {});
       }
       finish();
       continue;
@@ -440,13 +443,13 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       });
       if (preflight.kind === 'cap') {
         await recordCap(account.id, preflight.capScope ?? capScope(account, route), attempt.reason, preflight.resetAt);
-        if (primaryJob) await adaptivePrimaryRefused(selected.name, 'cap', member, attempt.resetAt).catch(() => {});
+        if (adaptiveJob) await adaptiveRefused(selected.name, attempt, 'cap', member, attempt.resetAt).catch(() => {});
       }
-      if (primaryJob && preflight.kind !== 'cap') {
+      if (adaptiveJob && preflight.kind !== 'cap') {
         const unknown = preflight.capacityUnknown || preflight.claudeRefusalKind === 'unreadable';
         const reason = /version|executable/.test(preflight.reason) ? 'version_unknown'
           : /unsupported effort/.test(preflight.reason) ? 'rejected' : unknown ? 'unknown_capacity' : 'unsupported';
-        await adaptivePrimaryRefused(selected.name, reason, member).catch(() => {});
+        await adaptiveRefused(selected.name, attempt, reason, member).catch(() => {});
       }
       await recordProviderBlock(config, account, { ...preflight, reason: attempt.reason });
       finish();
@@ -465,7 +468,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       attempt.reason = blockedModel.reason;
       attempt.quotaSkipped = true;
       attempt.resetAt = blockedModel.resetAt;
-      if (primaryJob) await adaptivePrimaryRefused(selected.name, 'cap', member, attempt.resetAt).catch(() => {});
+      if (adaptiveJob) await adaptiveRefused(selected.name, attempt, 'cap', member, attempt.resetAt).catch(() => {});
       finish();
       continue;
     }
@@ -474,21 +477,20 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       finish();
       return unfinished(attempt.reason);
     }
-    // Adaptive Thinking may change only the thinking level of the first primary attempt. A state that can't be read
+    // Adaptive Thinking may change only the thinking level after normal routing and preflight. A state that can't be read
     // or written leaves the saved route unchanged.
     let runRoute = resolved;
     if (account.provider === 'claude' && resolved.model !== route.model) attempt.resolvedModel = resolved.model;
-    if (primaryJob) {
-      const slot = await adaptiveDispatch(selected.name, {
-        account: configuredAccounts.get(account.id)!, route, resolved, preflight, checkedAt, groupChecks, job, run: log.run,
+    if (adaptiveJob) {
+      const assignment = await adaptiveDispatch(selected.name, {
+        routeIndex: slot, routeKey: attempt.routeKey, account: configuredAccounts.get(account.id)!, route, resolved, preflight, checkedAt, groupChecks, job, run: log.run,
       }).catch(() => undefined);
-      if (slot) {
-        attempt.adaptive = slot;
-        runRoute = { ...resolved, effort: slot.level };
-        if (slot.kind === 'trial') log.trial = slot.trial;
-        if (slot.basis === 'requested') {
+      if (assignment) {
+        attempt.adaptive = assignment;
+        runRoute = { ...resolved, effort: assignment.level };
+        if (assignment.basis === 'requested') {
           attempt.cliVersion = preflight.cliVersion;
-          attempt.effortRequested = slot.level;
+          attempt.effortRequested = assignment.level;
         }
       }
     }
@@ -619,6 +621,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       }
     }
     if (!failure) {
+      if (attempt.adaptive?.kind === 'trial') log.trial = attempt.adaptive.trial;
       log.outcome = 'ok';
       return {
         message: result.finalText ?? lastMessage,

@@ -292,7 +292,8 @@ for (const field of windows) {
     const log = await f.job();
     assert.equal(log.attempts[0].resetAt, reset);
     assert.equal(log.attempts[1].account, 'backup');
-    assert.ok(log.attempts.every(a => !a.adaptive));
+    assert.equal(log.attempts[0].adaptive, undefined);
+    assert.equal(log.attempts[1].adaptive.kind, 'trial');
     assert.equal(f.view().paused.code, 'cap');
     assert.equal(f.view().trial.pairs.jobs, 2);
     assert.equal(f.checks(), 7);
