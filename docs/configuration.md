@@ -246,6 +246,36 @@ Switchboard asks for confirmation when a Switchboard run is using that provider.
 Running tasks continue, and new attempts on the provider wait for the update.
 CLIs started outside Switchboard are outside this check.
 
+## Settings server environment
+
+`switchboard ui` keeps running after the shell or agent session that started it,
+so it doesn't keep that session's environment. Before it starts listening, it
+restarts itself in place (same process ID and terminal) with only these
+variables:
+
+- Account and locale: `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `TMPDIR`,
+  `TZ`, `LANG` and every `LC_*` variable.
+- Where Switchboard and the provider CLIs keep config, state and sign-ins:
+  `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`,
+  `XDG_RUNTIME_DIR`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.
+- Network and certificates: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
+  `NO_PROXY` (and their lowercase forms), `NODE_EXTRA_CA_CERTS`,
+  `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_USE_ENV_PROXY`, `NODE_OPTIONS`,
+  `SSL_CERT_FILE`, `SSL_CERT_DIR`, `OPENSSL_CONF`, `HOSTALIASES`, `LOCALDOMAIN`
+  and `RES_OPTIONS`. They stay so update checks work behind a proxy, and so
+  the settings page can still name one that blocks MCP sign-ins.
+- Platform: `__CF_USER_TEXT_ENCODING` (macOS), `WSL_DISTRO_NAME` and
+  `WSL_INTEROP` (WSL), and `SystemRoot`, `windir`, `ComSpec`, `PATHEXT`,
+  `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` (Windows, matched
+  in any case).
+
+An empty value counts as unset. Everything else is dropped, including tokens
+and keys such as `MULTICA_TOKEN`, `CLAUDE_CODE_OAUTH_*` and `*_API_KEY`. Where
+the platform can't restart a process in place (Windows), Switchboard removes
+the other variables from its own environment instead, so the CLIs it starts
+never receive them. The provider CLIs that the settings server starts get a smaller set
+again, chosen per provider. The list lives in `src/server-env.ts`.
+
 ## Settings screen integration
 
 The package exports `loadConfig()`, `validateConfig(config)`, `saveConfig(config)`, `listModels(accountId)`, `doctor()`, `discoverAccounts(existing)`, `readRuns(limit)` and `listTemplates()`. Discovery only probes folders that already hold the CLI's own config or sign-in file. Missing config returns `null` from `loadConfig()`. Validation throws an error with a `path` property. `listTemplates()` returns one version-1 config per template and `readRuns()` returns newest first.
