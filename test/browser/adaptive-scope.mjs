@@ -186,7 +186,10 @@ test('Concurrent run corrections and retained trial scope', async (t) => {
       await shot(second,mode+'5',panel(second));
       const shown=await trio(panel(second));
       const reason=await second.locator('#adaptive-reason').innerText();
-      check(mode+' class reflects correction',shown[1].toLowerCase()===ref.next&&shown[2]==='Insufficient evidence',{shown,reason,next:ref.next,suggested:ref.suggested});
+      const corrected = mode === 'Automatic'
+        ? ref.automatic.state === 'paused' && !ref.automatic.pair && shown[2] === 'None' && reason.includes('quality limit')
+        : shown[2] === 'Insufficient evidence';
+      check(mode+' class reflects correction',shown[1].toLowerCase()===ref.next && corrected,{shown,reason,next:ref.next,suggested:ref.suggested});
       await analytics(second);
       await second.waitForLoadState('networkidle');
       await shot(second,mode+'6',results(second));

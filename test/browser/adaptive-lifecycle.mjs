@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readAdaptive } from '../../dist/adaptive-state.js';
+import { writeState } from '../adaptive-fixtures.mjs';
+import { withOperator } from './operator.mjs';
+
+test('Automatic waits for work, persists policies and rejects stale pins', async t => {
+  await withOperator(t, async ({ page, open, view, press, state, capture, errors }) => {
+    const cards = page.locator('.adp-route');
+    const primary = cards.first();
+    const fallback = cards.last();
+    const writes = [];
+    page.on('request', req => { if (req.method() === 'PUT') writes.push(req.postDataJSON()); });
+    await open();
+    const release = Promise.withResolvers();
+    await page.route('**/api/adaptive?class=operator', async route => {
+      await release.promise;
+      await route.fulfill({ status: 200, json: {} });
+    });
+    await page.reload();
+    await page.locator('#class-select-0').click();
+    await page.locator('#adaptive-policy').getByText('Loading results…').waitFor();
+    release.resolve();
+    await page.locator('#adaptive-policy').getByText('Couldn’t load results.').waitFor();
+    await page.unroute('**/api/adaptive?class=operator');
+    await press('adaptive-retry');
+    await press('adaptive-mode-automatic', 'Space');
+    await press('adaptive-confirm-automatic');
+    await page.locator('#adaptive-policy').getByText('Automatic is on.', { exact: true }).waitFor();
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].evidence, undefined);
+    await open();
+    const initial = await view();
+    assert.equal(initial.configuredMode, 'automatic');
+    assert.ok(await page.locator('#adaptive-mode-automatic').isChecked());
+    assert.deepEqual(initial.routes.map(r => r.automatic.state), ['waiting', 'waiting']);
+    assert.equal(await cards.locator('progress').count(), 0);
+    assert.equal(await primary.locator('.adp-requested').count(), 1);
+    assert.equal(await fallback.locator('.adp-requested').count(), 0);
+    await capture('waiting');
+    await press('adaptive-pin');
+    assert.ok(await page.locator('#adaptive-policy-save').isDisabled());
+    await page.keyboard.press('Escape');
+    assert.ok(await page.locator('#adaptive-pin:focus').count());
+    await press('adaptive-pin');
+    await page.keyboard.press('ArrowRight');
+    await capture('pin');
+    await press('adaptive-policy-save');
+    await page.locator('#adaptive-report:focus').waitFor();
+    assert.deepEqual(writes.at(-1).levels, ['high', 'xhigh']);
+    assert.ok(writes.at(-1).catalogRevision);
+    await open();
+    await primary.getByText('Pinned to High vs XHigh').waitFor();
+    await press('adaptive-unpin');
+    await page.locator('#adaptive-unpin').waitFor({ state: 'detached' });
+    await press('adaptive-exclude');
+    await press('adaptive-policy-save');
+    await page.locator('#adaptive-include').waitFor();
+    await open();
+    assert.ok((await view()).automatic.excluded);
+    assert.deepEqual((await view()).routes[1].automatic, initial.routes[1].automatic);
+    await capture('excluded');
+    await press('adaptive-include');
+    await page.locator('#adaptive-pin').waitFor();
+    await press('adaptive-pin');
+    await page.keyboard.press('Space');
+    const stale = readAdaptive();
+    stale.classes.operator.revision++;
+    writeState(state, [], stale);
+    const count = writes.length;
+    await press('adaptive-policy-save');
+    await primary.getByText('Settings changed. Review the latest values and try again.').waitFor();
+    assert.equal(writes.length, count + 1);
+    assert.equal(await page.locator('#adaptive-policy-save').count(), 0);
+    assert.equal((await view()).automatic.pinned, null);
+    await press('adaptive-stop');
+    await page.locator('#adaptive-mode-off:checked').waitFor();
+    assert.ok((await view()).routes.every(r => !r.automatic));
+    await page.goto(page.url().split('#')[0]);
+    await press('allAutomatic');
+    await page.getByRole('checkbox', { name: 'Include operator' }).check();
+    await page.locator('#summaryAll').getByText('2 routes waiting · 0 trials running').waitFor();
+    await capture('bulk', false);
+    await press('commitAll');
+    await page.locator('#commitAll').waitFor({ state: 'detached' });
+    assert.deepEqual(writes.at(-1).pairs, {});
+    assert.deepEqual(writes.at(-1).routePairs, []);
+    await open();
+    assert.ok((await view()).routes.every(r => r.automatic.state === 'waiting' && !r.automatic.pinned && !r.trial));
+    await page.goto(page.url().split('#')[0]);
+    await press('stopAll');
+    await press('commitAll');
+    await page.locator('#commitAll').waitFor({ state: 'detached' });
+    assert.equal((await view()).configuredMode, 'off');
+    assert.deepEqual(errors.filter(e => !e.includes('409')), []);
+  });
+});
+
+// Replay the public route projections with a fixed clock and no provider traffic.
+test('Automatic separates past evidence, live progress, next dispatch and scheduled checks', async t => {
+  await withOperator(t, async ({ page, open, view, press, capture, errors }) => {
+    await open();
+    await press('adaptive-mode-automatic', 'Space');
+    await press('adaptive-confirm-automatic');
+    await page.locator('#adaptive-pin').waitFor();
+    const snapshot = await view();
+    const primary = page.locator('.adp-route').first();
+    const at = '2026-12-18T19:00:00Z';
+    const reviewAt = '2027-03-18T19:00:00Z';
+    const up = ['high', 'xhigh'], down = ['high', 'medium'];
+    const previous = { pair: down, outcome: 'invalid' };
+    const prior = { saved: 'high', candidate: 'medium', model: 'opus', provider: 'claude', basis: 'requested',
+      signalKind: 'output', invalid: { wins: 13, complete: 20 }, started: '2026-12-01T19:00:00Z', closed: { at } };
+    const events = ['trial_stop', 'trial_start'].map((reason, i) => ({ class: 'operator', routeIndex: 0, ...prior,
+      pair: down, reason, at: i ? prior.started : at, cause: i ? 'lower' : 'invalid', outcome: i ? undefined : 'invalid' }));
+    let projection;
+    await page.route('**/api/adaptive?class=operator', route => route.fulfill({ json: projection }));
+    const show = async (state, text, auto, next = 'high', extra = {}, key = state) => {
+      const card = { ...snapshot.routes[0], automatic: { pinned: null, excluded: false, state, ...auto },
+        changes: events, next, candidate: auto.pair?.[1], ...extra };
+      projection = { ...snapshot, ...card, routes: [card, snapshot.routes[1]] };
+      await open();
+      assert.match(await primary.innerText(), text);
+      assert.equal(await page.locator('#adaptive-restart,#adaptive-apply,#adaptive-start').count(), 0);
+      assert.ok(await primary.evaluate(n => n.scrollWidth <= n.clientWidth));
+      await capture(key);
+    };
+    await show('queued', /Waiting for another trial/, { pair: up, reason: 'history' });
+    await show('cooldown', /No winner for Medium vs High.*High vs XHigh.*Next eligible job after/s,
+      { previous, pair: up, reason: 'invalid', eligibleAt: at }, 'high', { prior });
+    const trial = { ...prior, closed: undefined, invalid: undefined, candidate: 'xhigh', ends: reviewAt,
+      pairs: { complete: 8, jobs: 16, incomplete: 0 } };
+    await show('testing', /High vs XHigh.*Medium vs High · Invalid · 13 of 20.*8\/100 pairs/s,
+      { previous, pair: up, reason: 'invalid' }, 'random', { prior, trial, mode: 'experiment' });
+    await press('adaptive-invalid-summary');
+    await primary.getByText(/High produced more output in 13 of 20 pairs. No winner/).waitFor();
+    await capture('testing-open');
+    await press('adaptive-history');
+    const log = page.locator('.events');
+    for (const heading of ['Route history', 'Automatic changes']) {
+      await log.getByText(heading).waitFor();
+      for (const title of ['Trial started', 'Trial stopped']) assert.equal(await log.getByText(title).count(), 1);
+      assert.match(await log.innerText(), /Trial stopped.*Medium vs High.*No winner.*Trial started/s);
+      for (const label of ['operator', 'Medium vs High']) {
+        const items = log.getByText(label, { exact: true });
+        assert.equal(await items.count(), 2);
+        assert.ok(await items.evaluateAll(nodes => nodes.every(node => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return range.getClientRects().length === 1;
+        })), label + ' fits on one line');
+      }
+      await capture(heading === 'Route history' ? 'history' : 'analytics');
+      if (heading === 'Route history') await press('adaptive-results-trial');
+    }
+    await show('testing', /Medium vs High.*High held against XHigh/s,
+      { pair: down, previous: { pair: up, outcome: 'held' }, reason: 'held' }, 'random',
+      { trial: { ...trial, candidate: 'medium' } }, 'downward');
+    await show('finishing', /Waiting for the last jobs/, { pair: up }, 'high',
+      { trial: { ...trial, pairs: { complete: 99, jobs: 200, incomplete: 1 } } });
+    await show('paused', /High runs until checks pass/, { pair: up, reason: 'signal' }, 'high',
+      { trial, paused: { code: 'signal' }, mode: 'experiment' });
+    await show('unavailable', /No shared level next to High/, { reason: 'singleton' });
+    await show('unavailable', /Pinned pair unavailable.*Change or unpin it/s,
+      { reason: 'unsupported', pinned: up }, 'high', {}, 'unsupported-pin');
+    assert.ok(await page.locator('#adaptive-unpin').isEnabled());
+    await show('waiting', /CLI version changed/, { reason: 'cli', pair: up }, 'random', {}, 'retest');
+    await show('inconclusive', /No clear winner.*Keeping High/s, { previous, reviewAt }, 'high', { prior });
+    await show('settled', /Keeping High/, { previous: { pair: up, outcome: 'held' }, reviewAt }, 'high', {}, 'hold');
+    await show('settled', /XHigh won/, { previous: { pair: up, outcome: 'winner' }, reviewAt }, 'xhigh',
+      { applied: { level: 'xhigh' }, trial: { ...trial, closed: { at }, pairs: { complete: 100, jobs: 200 } } });
+    assert.equal(await page.locator('#adaptive-undo').getAttribute('aria-describedby'), 'adaptive-undo-help');
+    assert.deepEqual(errors, []);
+  });
+});

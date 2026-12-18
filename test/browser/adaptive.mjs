@@ -113,7 +113,7 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await ready(panel(page), 'Saved thinking runs. Nothing changes. Route order and overrides stay as saved.');
   assert.deepEqual(await panel(page).locator('.adp-modes label').allTextContents(), ['Off', 'Recommend', 'Experiment', 'Automatic']);
   assert.equal(await page.locator('#adaptive-mode-off').isChecked(), true);
-  assert.equal(await page.locator('#adaptive-mode-automatic').isDisabled(), true, 'Automatic needs a qualifying trial');
+  assert.equal(await page.locator('#adaptive-mode-automatic').isDisabled(), false, 'Automatic can wait for eligible jobs');
   assert.equal(existsSync(adaptivePath()), false, 'loading the page enrolls nothing');
   await analytics(page);
   await ready(results(page), 'No trial yet');
@@ -265,8 +265,8 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   await page.locator('#adaptive-auto-summary').click();
   await page.locator('#adaptive-enable').click();
   await ready(panel(page), 'Automatic is on. High runs next.');
-  await ready(panel(page), 'Winner applied');
-  await ready(panel(page), 'Undo goes back to XHigh and keeps Adaptive Thinking on.');
+  await ready(panel(page), 'High won');
+  await ready(panel(page), 'Undo restores XHigh and excludes route 1 until you include it again.');
   await job('automatic-1');
   const automaticRun = latest();
   assert.equal(efforts().at(-1), 'high');
@@ -279,11 +279,12 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
   assert.equal(await announced(), `Feedback saved. ${pausedText}`);
   await shot(page, `#run-${recentHigh.run}-feedback`, 'adaptive-automatic-correction');
   const showsOnlyXHigh = async where => {
-    await ready(where, 'Automatic · Paused');
+    await ready(where, 'Paused');
     await ready(where, pausedText);
     assert.equal(await where.locator('.adp-notice').count(), 0, 'the earlier confirmation is gone');
     assert.doesNotMatch(await where.innerText(), /(^|[^X])High runs next/);
-    assert.deepEqual(await trio(where), ['XHigh', 'XHigh', 'Insufficient evidence']);
+    const label = await where.locator('.adp-trio dt').last().innerText();
+    assert.deepEqual(await trio(where), ['XHigh', 'XHigh', label === 'Next test' ? 'None' : 'Insufficient evidence']);
   };
   await classes(page);
   await showsOnlyXHigh(panel(page));

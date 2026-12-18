@@ -1,75 +1,16 @@
-// Run with the isolated browser harness. No installed providers or user state.
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { buildTrial, makeCodexHomes, operatorConfig, requestedTrial, setupOpus, writeState } from '../adaptive-fixtures.mjs';
+import { buildTrial, requestedTrial, setupOpus, writeState } from '../adaptive-fixtures.mjs';
 import { configPath, saveConfig } from '../../dist/config.js';
 import { readAdaptive } from '../../dist/adaptive-state.js';
 import { runClass } from '../../dist/router.js';
-import { createUiServer } from '../../dist/ui/server.js';
-import { uiAccess } from '../../dist/ui/access.js';
-import { uiHeaders } from '../ui-access.mjs';
-
-const { chromium } = await import(process.env.SWITCHBOARD_PLAYWRIGHT_MODULE ?? 'playwright');
-
-async function withOperator(t, check) {
-  assert.ok(process.execArgv.some(arg => arg.endsWith('/go-usage-stub.mjs')));
-  const root = mkdtempSync(join(tmpdir(), 'route-browser-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  for (const width of [1280, 375]) {
-    const home = process.env.XDG_CONFIG_HOME = join(root, 'config-' + width);
-    const state = process.env.XDG_STATE_HOME = join(root, 'state-' + width);
-    const config = operatorConfig();
-    config.classes[0].name = 'operator';
-    saveConfig(config);
-    const before = readFileSync(configPath());
-    makeCodexHomes(home, config);
-    setupOpus(home);
-    const secret = 'e'.repeat(64);
-    const { server } = createUiServer({ secret, latest: async () => ({ method: 'unknown' }) });
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    t.after(() => { server.close(); server.closeAllConnections(); });
-    const url = 'http://127.0.0.1:' + server.address().port;
-    const headers = await uiHeaders(url, uiAccess(secret).connectKey);
-    const context = await browser.newContext({ viewport: { width, height: width === 375 ? 812 : 900 } });
-    const errors = [];
-    context.on('page', tab => tab.on('pageerror', e => errors.push(e.message)));
-    context.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
-    context.setDefaultTimeout(6000);
-    const page = await context.newPage();
-    const [name, value] = headers.Cookie.split('=');
-    await context.addCookies([{ name, value, url }]);
-    await page.addInitScript(proof => localStorage.setItem('switchboard-browser-proof', proof), headers['Switchboard-Browser-Proof']);
-    const get = async path => (await fetch(url + '/api/' + path, { headers })).json();
-    const view = () => get('adaptive?class=operator');
-    for (const id of ['first', 'second', 'codex']) await get('models?account=' + id);
-    await get('doctor');
-    const open = async () => {
-      await page.goto(url);
-      await page.locator('#class-select-0').click();
-      await page.waitForLoadState('networkidle');
-    };
-    const press = (id, key = 'Enter') => page.locator('#' + id).press(key);
-    const capture = async (kind, fullPage = true) => {
-      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-      const dir = process.env.SWITCHBOARD_BROWSER_SCREENSHOTS;
-      if (dir) await page.screenshot({ animations: 'disabled', fullPage, path: join(dir, 'operator-' + kind + '-' + width + '.png') });
-    };
-    await check({ page, url, root, home, state, config, before, width, get, view, open, press, capture, errors });
-    await context.close();
-  }
-}
+import { withOperator } from './operator.mjs';
 
 test('operator keeps one mode, restarts Claude independently and attributes a fallback win to Codex', async t => {
   await withOperator(t, async ({ page, url, root, home, state, config, before, width, view, open, press, capture, errors }) => {
     await page.goto(url);
-    await press('allAutomatic');
+    await press('allExperiment');
     assert.equal(await page.locator('dialog input[type=checkbox]').count(), 1);
     await page.getByRole('heading', { name: 'Trials · 1 class', exact: true }).waitFor();
     assert.match(await page.locator('#summaryAll').innerText(), /2 trials start now/);
@@ -83,7 +24,7 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
     await press('commitAll');
     await page.locator('#commitAll').waitFor({ state: 'detached' });
     await page.goto(url);
-    await press('allAutomatic');
+    await press('allExperiment');
     await page.getByRole('heading', { name: 'Existing trials · 1 class', exact: true }).waitFor();
     assert.match(await page.locator('#summaryAll').innerText(), /No trial starts now.*2 existing trials/s);
     assert.equal(await controls.getByRole('radio').count(), 0);
@@ -110,7 +51,7 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
     assert.equal(await reports.count(), 2);
     assert.match(await reports.first().innerText(), /Trial invalid[\s\S]*Unconfirmed[\s\S]*13 of 20 pairs. The check required 15/);
     assert.match(await reports.last().innerText(), /Waiting for runs[\s\S]*0\/100 pairs/);
-    assert.deepEqual(await page.locator('.adp-modes :checked').evaluateAll(nodes => nodes.map(n => n.value)), ['automatic']);
+    assert.deepEqual(await page.locator('.adp-modes :checked').evaluateAll(nodes => nodes.map(n => n.value)), ['experiment']);
     assert.equal(await page.locator('#adaptive-apply,#adaptive-resume').count(), 0);
     await capture('after');
     assert.ok(await page.evaluate(() => {
@@ -134,7 +75,7 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
 
     // Stop keeps the invalid result. Only the fallback can start without an explicit restart.
     await open();
-    for (const mode of ['Automatic', 'Experiment', 'Custom']) {
+    for (const mode of ['Experiment', 'Custom']) {
       await press('adaptive-stop');
       await page.locator('#adaptive-mode-off:checked').waitFor();
       assert.equal(await page.locator('#adaptive-restart').count(), 0);
@@ -153,7 +94,7 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
         assert.equal(await controls.first().getByRole('radio').count(), 0);
         assert.match(await controls.last().innerText(), /Start/);
         assert.match(await page.locator('#summaryAll').innerText(), /1 trial starts now/);
-        if (mode === 'Automatic') await capture('reinclude', false);
+        await capture('reinclude', false);
         const save = page.waitForResponse(r => r.url() === url + '/api/adaptive/all' && r.request().method() === 'PUT');
         await press('commitAll');
         const response = await save;
@@ -165,7 +106,7 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
       }
       await open();
       const saved = await view();
-      assert.equal(saved.configuredMode, mode === 'Automatic' ? 'automatic' : 'experiment');
+      assert.equal(saved.configuredMode, 'experiment');
       assert.ok(await page.locator('#adaptive-mode-' + saved.configuredMode).isChecked());
       assert.equal(saved.trial.id, trial.id);
       assert.equal(saved.trial.pairs.complete, 20);
@@ -190,7 +131,7 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
     await press('adaptive-restart-start');
     await page.locator('#adaptive-report:focus').waitFor();
     const updated = await view();
-    assert.equal(updated.configuredMode, 'automatic');
+    assert.equal(updated.configuredMode, 'experiment');
     assert.equal(updated.trial.pairs.jobs, 0);
     assert.equal(updated.trial.candidate, 'xhigh');
     assert.equal(updated.prior.invalid.wins, 13);
@@ -203,6 +144,7 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
     await open();
     assert.ok(await page.locator('#adaptive-mode-experiment').isChecked());
 
+    file.mode = 'automatic';
     // A simulated outage reaches the third attempt on saved route two.
     owner.source = { kind: 'follows' };
     delete owner.configuredMode;
@@ -222,7 +164,7 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
     assert.deepEqual(log.attempts.map(a => a.routeIndex), [0, 0, 1]);
     await open();
     assert.match(await reports.first().innerText(), /Trial invalid/);
-    assert.match(await reports.last().innerText(), /Winner applied/);
+    assert.match(await reports.last().innerText(), /Medium won/);
     await press('tab-runs');
     await press('run-' + log.run + '-toggle');
     const feedback = page.locator('#run-' + log.run + '-feedback');
@@ -230,31 +172,27 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
     await press('run-' + log.run + '-verdict-worked');
     await feedback.getByText(/Feedback saved/).waitFor();
     await open();
+    const winner = readAdaptive();
+    const sibling = (await view()).routes[0].automatic;
+    await press('adaptive-route-1-undo', 'Space');
+    await page.locator('#adaptive-route-1-report:focus').waitFor();
+    await open();
+    const restored = await view();
+    assert.deepEqual(restored.routes[0].automatic, sibling);
+    assert.ok(restored.routes[1].automatic.excluded);
+    assert.equal(restored.routes[1].next, 'high');
+    writeState(state, [...runs, ...built.runs, log], winner);
+    await open();
     await press('adaptive-route-1-results');
     assert.equal(await page.locator('#adaptive-route').inputValue(), '1');
-    await page.locator('.events .event').filter({ hasText: 'Route 2' }).getByRole('button', { name: /Undo/ }).click();
+    await page.locator('.events .event').filter({ hasText: 'Route 2' }).getByRole('button', { name: /Undo/ }).press('Enter');
     await page.locator('.events').getByText(/You chose Undo/).waitFor();
     const undone = await view();
     assert.equal(undone.routes[1].next, 'high');
     assert.equal(undone.trial.invalidReason, 'no_separation');
     assert.deepEqual(readFileSync(configPath()), before);
     assert.deepEqual(errors, []);
-    // An edited revision rejects an old form. No second request can reapply it to the refreshed route.
-    await open();
-    await press('adaptive-restart');
-    await page.keyboard.press('Space');
     const stale = readAdaptive();
-    stale.classes.operator.revision++;
-    writeState(state, [...runs, ...built.runs, log], stale);
-    let writes = 0;
-    page.on('request', request => { if (request.method() === 'PUT') writes++; });
-    const response = page.waitForResponse(r => r.url() === url + '/api/adaptive' && r.request().method() === 'PUT');
-    await press('adaptive-restart-start');
-    assert.equal((await response).status(), 409);
-    await reports.first().getByText(/Review the latest settings/).waitFor();
-    assert.equal(writes, 1);
-    assert.equal(await page.locator('#adaptive-restart-start').count(), 0);
-    assert.equal((await view()).trial.invalidReason, 'no_separation');
     const swap = async () => {
       await press('route-1-menu');
       await page.getByRole('button', { name: 'Move up', exact: true }).press('Enter');
@@ -283,19 +221,25 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
         await page.goto(url);
         await press('allAutomatic');
         await page.getByRole('checkbox', { name: 'Include operator' }).press('Space');
-        assert.match(await page.locator('#summaryAll').innerText(), /2 trials start now/);
+        assert.match(await page.locator('#summaryAll').innerText(), /routes? waiting/);
         await press('commitAll');
         await page.locator('#commitAll').waitFor({ state: 'detached' });
       }
       await open();
       const fresh = await view();
-      assert.deepEqual(fresh.routes.map(r => r.trial.provider), mode === 'Edit-back' ? ['claude', 'codex'] : ['codex', 'claude']);
+      if (mode !== 'Custom') {
+        assert.ok(fresh.routes.every(r => !r.trial && r.automatic));
+        assert.equal(await page.locator('.adp-prog').count(), 0);
+        await capture('swapped-' + mode);
+        continue;
+      }
+      assert.deepEqual(fresh.routes.map(r => r.trial.provider), ['codex', 'claude']);
       assert.ok(fresh.routes.every(r => r.trial.pairs.jobs === 0));
       assert.equal(await page.getByRole('button', { name: /Restart trial/ }).count(), 0);
       assert.match(await reports.first().innerText(), /Earlier trial · Claude.*13 of 20 pairs/);
       const rules = reports.first().locator('.adp-rules summary');
       assert.ok((await rules.boundingBox()).height >= (width === 375 ? 44 : 40));
-      if (mode === 'Automatic') await capture('swapped');
+
     }
     assert.deepEqual(errors.filter(text => !text.includes('409 (Conflict)')), []);
   });
@@ -333,7 +277,7 @@ for (const change of ['remove', 'swap', 're-enroll']) {
       assert.equal(original.id, log.trial);
       assert.equal(original.pairs.jobs, 1);
 
-      // Leave a working link open while the same saved position gets a fresh trial.
+      // Leave a working link open while the same saved position keeps the stopped trial during cooldown.
       const other = change === 're-enroll' && await page.context().newPage();
       if (other) {
         await showRun(other);
@@ -358,23 +302,25 @@ for (const change of ['remove', 'swap', 're-enroll']) {
       await get('doctor');
       if (change !== 'remove') await enroll(true);
       const after = await view();
-      assert.ok(after.routes.every(r => r.trial?.id !== original.id));
-      if (change !== 'remove') assert.equal(after.routes[1].trial.pairs.jobs, 0);
-      const retired = 'This trial is no longer available.';
-      if (other) {
+      if (change === 're-enroll') {
+        assert.equal(after.routes[1].trial.id, original.id);
+        assert.equal(after.routes[1].trial.closed.reason, 'stopped');
         await other.locator('#' + id + '-results').press('Enter');
-        await other.getByText(retired, { exact: true }).and(other.locator(':focus')).waitFor();
-        assert.equal(await other.locator('#tab-runs').getAttribute('aria-selected'), 'true');
+        await other.locator('#adaptive-results .adp-trio').waitFor();
+        assert.equal(await other.locator('#adaptive-route').inputValue(), '1');
         await other.close();
+        await showRun();
+        await link.waitFor();
+      } else {
+        assert.ok(after.routes.every(r => r.trial?.id !== original.id));
+        if (change === 'swap') assert.equal(after.routes[1].trial, undefined);
+        await showRun();
+        await card.getByText('This trial is no longer available.', { exact: true }).waitFor();
+        assert.equal(await link.count(), 0);
       }
-
-      await showRun();
-      const unavailable = card.getByText(retired, { exact: true });
-      await unavailable.waitFor();
-      assert.equal(await link.count(), 0);
       await press(id + '-verdict-worked');
       await card.getByText('Feedback saved.', { exact: true }).waitFor();
-      await unavailable.waitFor();
+      if (!other) await card.getByText('This trial is no longer available.', { exact: true }).waitFor();
       assert.equal(await page.locator('#announcer').textContent(), 'Feedback saved.');
       const evidence = await get('adaptive/evidence?run=' + log.run);
       assert.deepEqual(evidence.records.map(r => [r.run, r.verdict]), [[log.run, 'worked']]);

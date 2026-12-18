@@ -1,4 +1,4 @@
-// JRWP-980. A saved route change must not restore Automatic or an experiment without consent, and Classes,
+// JRWP-980. Saved edits keep Automatic permission but retire old evidence. Classes,
 // Analytics and announcements must name the level the current primary saves.
 // Every profile, run and verdict is synthetic and lives in a temporary folder. Only local HTTP and the fake Codex CLI run.
 // Install Playwright separately, then run: node test/browser/adaptive-route-change.mjs (PROBE_WIDTH=375 runs one width).
@@ -161,23 +161,39 @@ test('Adaptive Thinking respects changed primaries after a return to the origina
       }
       await capture(page,key+'1');
       await setEffort(page, level);
-      await ready(panel(page), 'Turned off because the saved route changed.');
-      assert.equal((await view()).mode,'off');
+      if (automatic) {
+        const updated = await view();
+        assert.equal(updated.configuredMode, 'automatic');
+        assert.ok(updated.automatic && !updated.trial && !updated.applied);
+        assert.ok(await page.locator('#adaptive-mode-automatic').isChecked());
+      } else {
+        await ready(panel(page), 'Turned off because the saved route changed.');
+        assert.equal((await view()).mode, 'off');
+      }
       await capture(page,key+'2');
       if (automatic) check(key+' The previous Automatic confirmation is gone',
         !(await panel(page).innerText()).includes('Automatic is on.'), await panel(page).locator('.adp-notice').allInnerTexts());
       await page.context().close();
       page = await cleanPage();
-      await ready(panel(page), 'Off');
+      await ready(panel(page), automatic ? 'Custom · Automatic' : 'Off');
       await capture(page,key+'3');
+      const matches = async fields => {
+        const live = await view();
+        const next = live.next === 'random' ? level + ' or ' + live.automatic.pair[1] : level;
+        return fields[0].toLowerCase() === level && fields[1].toLowerCase() === next;
+      };
       const changed = await trio(panel(page));
-      check(key+' Class reflects the new primary', changed.slice(0,2).every(v=>v.toLowerCase()===level),changed);
+      check(key+' Class reflects the new primary', await matches(changed),changed);
       await analytics(page);
       await page.waitForLoadState('networkidle');
       await capture(page,key+'4',results(page));
       const displayed = await trio(results(page));
-      check(key+' Analytics reflects the current saved and next level', displayed.slice(0,2).every(v=>v.toLowerCase()===level),displayed);
+      check(key+' Analytics reflects the current saved and next level', await matches(displayed),displayed);
       await classes(page);
+      if (automatic) {
+        await page.locator('#adaptive-stop').press('Enter');
+        await page.locator('#adaptive-mode-off:checked').waitFor();
+      }
       await setEffort(page,'xhigh');
       await capture(page,key+'5');
       const back = await view();
