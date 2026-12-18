@@ -284,7 +284,7 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
     assert.equal(await where.locator('.adp-notice').count(), 0, 'the earlier confirmation is gone');
     assert.doesNotMatch(await where.innerText(), /(^|[^X])High runs next/);
     const label = await where.locator('.adp-trio dt').last().innerText();
-    assert.deepEqual(await trio(where), ['XHigh', 'XHigh', label === 'Next test' ? 'None' : 'Insufficient evidence']);
+    assert.deepEqual(await trio(where), ['XHigh', 'XHigh', label === 'Next test' ? 'None' : 'XHigh held against High']);
   };
   await classes(page);
   await showsOnlyXHigh(panel(page));

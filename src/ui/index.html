@@ -12759,7 +12759,7 @@ const adaptive = (() => {
         const routes = p.targets.flatMap(r => r.routes);
         const waiting = routes.filter(r => ['waiting', 'queued'].includes(previewState(r))).length;
         const running = routes.filter(r => previewState(r) === 'testing').length;
-        return after ? ['Automatic is on.', ...effects(p, true)] :
+        return after ? ['Automatic is on.'] :
           [waiting + (waiting === 1 ? ' route' : ' routes') + ' waiting · ' + nTrials(running) + ' running'];
       }
       const n = p.start.length, m = p.rec.length, e = p.carry.length;
@@ -13768,7 +13768,8 @@ const adaptive = (() => {
   // ----- Shared summary -----
 
   function running(view) {
-    return view.mode === 'experiment' && view.trial && !view.trial.closed && !view.paused;
+    const testing = view.automatic ? view.automatic.state === 'testing' : view.mode === 'experiment';
+    return testing && view.trial && !view.trial.closed && !view.paused;
   }
 
   function trialOpen(view) {
@@ -13792,6 +13793,11 @@ const adaptive = (() => {
     // or the class has since moved to Recommend. Only Classes and Apply act on it.
     if (source === 'trial') {
       if (!view.trial) return 'None';
+      const previous = view.automatic?.previous;
+      if (view.trial.closed && previous?.outcome === 'held' &&
+          previous.pair[0] === view.trial.saved && previous.pair[1] === view.trial.candidate) {
+        return automaticReason('held', view.trial.candidate, previous, view.eligibility);
+      }
       return view.trial.closed && view.result?.gates.qualifies ? name(view.trial.candidate) : 'Insufficient evidence';
     }
     if (view.suggested) return name(view.suggested);
@@ -13822,7 +13828,8 @@ const adaptive = (() => {
     const last = pairText(previous?.pair, eligibility);
     return ({
       history: 'Recent runs favour ' + name(candidate), lower: 'Checking the lower level', only: 'Only shared neighbour',
-      pin: 'You pinned this pair', winner: 'Rechecking the last winner', model: 'Model changed', cli: 'CLI version changed',
+      pin: 'You pinned this pair', winner: 'Rechecking the last winner', remaining: 'Checking the remaining neighbour',
+      model: 'Model changed', cli: 'CLI version changed',
       catalog: 'Available levels changed', quality: 'First-pass rate fell', mix: 'Workload mix changed', age: '90 days since the last test',
       held: last ? name(previous.pair[0]) + ' held against ' + name(previous.pair[1]) : 'Saved level held',
       invalid: last ? last + ' showed no clear difference' : 'Levels showed no clear difference',
@@ -13883,12 +13890,20 @@ const adaptive = (() => {
     ].filter(Boolean).join(' ') };
   }
 
+  function medianText(lift) {
+    return lift == null ? '—' : (lift > 0 ? '+' : '') + Math.floor(lift * 100) + '%';
+  }
+
   function invalidDetails(view, prefix, inline) {
     const { previous } = view.automatic;
     const record = [view.trial, view.prior].find(t => t?.invalid && previous?.outcome === 'invalid' &&
       t.saved === previous.pair[0] && t.candidate === previous.pair[1]);
     if (!record) return null;
-    const { wins, complete } = record.invalid;
+    const { wins, complete, medianLift, p } = record.invalid;
+    // Never round a failed check down to the cutoff.
+    const probability = p == null ? null : p < .01 ? '< 0.01' : p > .05 && p < .055 ? '> 0.05' : '= ' + p.toFixed(2);
+    const stats = [medianLift != null && 'Median lift ' + medianText(medianLift),
+      probability && 'p ' + probability + ' · Required p ≤ 0.05'].filter(Boolean).join(' · ');
     const pair = pairText(previous.pair, view.eligibility);
     const order = view.eligibility.ordered ?? view.eligibility.orders?.[0];
     const higher = record.higher ? name(record.higher) : previous.pair.every(level => order?.includes(level))
@@ -13897,6 +13912,7 @@ const adaptive = (() => {
       el('summary', {}, (inline ? pair + ' · Invalid' : 'Trial invalid') + ' · ' + wins + ' of ' + complete),
       el('p', { class: 'adp-minor' }, 'Trial invalid · ' + higher + ' produced more ' +
         (record.signalKind === 'output' ? 'output' : tokenLabel(record)) + ' in ' + wins + ' of ' + complete + ' pairs. No winner.'),
+      stats && el('p', { class: 'adp-minor num' }, stats),
       record.signalKind === 'output' && el('p', { class: 'adp-minor' }, 'Output tokens can also rise with longer answers.'));
   }
 
@@ -14729,7 +14745,7 @@ const adaptive = (() => {
     const early = complete < 10 && status === 'pending';
     const verdict = early ? 'Checked from 10 pairs' : { passed: 'Yes', pending: 'Not yet', invalid: 'No' }[status];
     // Round conservatively so a failed threshold never looks like a pass.
-    const median = medianLift == null ? '—' : (medianLift > 0 ? '+' : '') + Math.floor(medianLift * 100) + '%';
+    const median = medianText(medianLift);
     const probability = p == null ? '—' : p < 0.001 ? '< 0.001' : (Math.ceil(p * 1000) / 1000).toFixed(3);
     const ties = complete - nonTies;
     const helper = early ? `No winner until ${high} consistently uses more ${tokenLabel(trial)} than ${low}.`
@@ -14928,7 +14944,8 @@ const adaptive = (() => {
     if (historyOnly) body = historyCard(view);
     else if (view.trial?.closed && view.result) body = evidenceCards(view);
     else if (view.trial && !view.trial.closed) {
-      body = el('section', { class: 'card adp adp-card' }, el('h2', {}, 'Insufficient evidence'), !requested(view.trial) && progress(view),
+      body = el('section', { class: 'card adp adp-card' },
+        el('h2', {}, view.automatic && running(view) ? 'Trial in progress' : 'Insufficient evidence'), !requested(view.trial) && progress(view),
         el('p', { class: 'adp-minor' }, 'The trial is incomplete. No early winner.'), rulesBlock('adaptive-progress-rules'));
     } else {
       body = el('section', { class: 'card adp adp-card' }, el('h2', {}, 'No trial yet'),

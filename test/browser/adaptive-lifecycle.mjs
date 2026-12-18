@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readAdaptive } from '../../dist/adaptive-state.js';
-import { writeState } from '../adaptive-fixtures.mjs';
+import { runClass } from '../../dist/router.js';
+import { fillComparison, writeState } from '../adaptive-fixtures.mjs';
 import { withOperator } from './operator.mjs';
 
 test('Automatic waits for work, persists policies and rejects stale pins', async t => {
@@ -96,6 +97,66 @@ test('Automatic waits for work, persists policies and rejects stale pins', async
   });
 });
 
+test('Automatic keeps the winner separate from the remaining comparison and its result', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  await withOperator(t, async ({ page, url, root, state, get, view, open, press, capture, errors }) => {
+    const runs = [];
+    const complete = async savings => {
+      const file = readAdaptive();
+      const owner = file.classes.operator;
+      const batch = fillComparison(owner, { savings });
+      for (const run of batch.runs) {
+        run.class = 'operator';
+        run.attempts[0].account = 'first';
+        run.attempts[0].adaptive.member = 1;
+      }
+      runs.push(...batch.runs);
+      Object.assign(file.evidence, batch.evidence);
+      writeState(state, runs, file);
+      now += 4 * 3600000;
+      await get('doctor');
+    };
+    const dispatch = () => runClass('operator', { cwd: root, platform: 'cli', prompt: 'fixture' });
+    const primary = page.locator('.adp-route').first();
+    const results = page.locator('#adaptive-results');
+    const result = results.locator('.adp-trio div:last-child dd');
+    await open();
+    await press('adaptive-mode-automatic', 'Space');
+    await press('adaptive-confirm-automatic');
+    await page.locator('#adaptive-pin').waitFor();
+    await dispatch();
+    await complete(20);
+    assert.equal((await view()).next, 'medium');
+    await page.goto(url);
+    await press('allAutomatic');
+    await page.getByRole('checkbox', { name: 'Include operator' }).check();
+    await press('commitAll');
+    await page.locator('#allAutomatic:focus').waitFor();
+    assert.equal(await page.locator('#announcer').textContent(), 'Automatic is on.');
+    assert.equal((await view()).next, 'medium');
+    await open();
+    assert.match(await primary.innerText(), /Medium won.*High vs XHigh.*Checking the remaining neighbour/s);
+    await capture('winner-cooldown');
+    now += 86400000;
+    await dispatch();
+    await open();
+    assert.match(await primary.innerText(), /High vs XHigh.*Checking the remaining neighbour/s);
+    await press('adaptive-results');
+    assert.equal(await result.innerText(), 'Trial in progress');
+    assert.match(await results.locator('.events').innerText(), /Trial started.*High vs XHigh.*Checking the remaining neighbour/s);
+    assert.doesNotMatch(await results.innerText(), /Insufficient evidence|Rechecking the last winner/);
+    await capture('follow-up');
+    await complete(10);
+    await open();
+    await press('adaptive-results');
+    assert.equal(await result.innerText(), 'High held against XHigh');
+    assert.equal(await results.locator('.adp-next').innerText(), 'Medium');
+    await capture('held');
+    assert.deepEqual(errors, []);
+  });
+});
+
 // Replay the public route projections with a fixed clock and no provider traffic.
 test('Automatic separates past evidence, live progress, next dispatch and scheduled checks', async t => {
   await withOperator(t, async ({ page, open, view, press, capture, errors }) => {
@@ -110,7 +171,8 @@ test('Automatic separates past evidence, live progress, next dispatch and schedu
     const up = ['high', 'xhigh'], down = ['high', 'medium'];
     const previous = { pair: down, outcome: 'invalid' };
     const prior = { saved: 'high', candidate: 'medium', model: 'opus', provider: 'claude', basis: 'requested',
-      signalKind: 'output', invalid: { wins: 13, complete: 20 }, started: '2026-12-01T19:00:00Z', closed: { at } };
+      signalKind: 'output', invalid: { wins: 13, complete: 20, medianLift: .3, p: .13158798217773438 },
+      started: '2026-12-01T19:00:00Z', closed: { at } };
     const events = ['trial_stop', 'trial_start'].map((reason, i) => ({ class: 'operator', routeIndex: 0, ...prior,
       pair: down, reason, at: i ? prior.started : at, cause: i ? 'lower' : 'invalid', outcome: i ? undefined : 'invalid' }));
     let projection;
@@ -134,6 +196,7 @@ test('Automatic separates past evidence, live progress, next dispatch and schedu
       { previous, pair: up, reason: 'invalid' }, 'random', { prior, trial, mode: 'experiment' });
     await press('adaptive-invalid-summary');
     await primary.getByText(/High produced more output in 13 of 20 pairs. No winner/).waitFor();
+    assert.match(await primary.locator('.adp-invalid').innerText(), /Median lift \+30% · p = 0\.13 · Required p ≤ 0\.05/);
     await capture('testing-open');
     await press('adaptive-history');
     const log = page.locator('.events');
