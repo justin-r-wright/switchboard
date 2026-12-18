@@ -34,7 +34,11 @@ export type Config = {
   toolServers?: ToolServer[]; toolSets?: ToolSet[];
 };
 export type Comparison = { exactModel: string; ordered: string[]; confirmable: boolean };
-export type Model = { id: string; label: string; efforts: string[]; comparison?: Comparison };
+export type Basis = 'requested' | 'confirmed';
+export type Signal = { kind: 'thinking' | 'output'; tokens: number };
+export type TrialIssue = 'version_changed' | 'version_unknown' | 'override' | 'signal' | 'signal_changed' | 'rejected' | 'contradiction' | 'model';
+export type CatalogFacts = { cliVersion?: string; effortOverride?: boolean; setting?: string };
+export type Model = CatalogFacts & { id: string; label: string; efforts: string[]; comparison?: Comparison };
 export type UsageFailure = 'extra_usage_unverified' | 'paid_usage_enabled';
 export type ClaudeRefusalKind = 'overage_on' | 'spend_on' | 'unreadable' | 'signed_out' | 'identity_mismatch'
   | 'usage_cap' | 'route_policy';
@@ -115,10 +119,11 @@ export type Job = {
   resume?: Session;
   /** The host asked for a specific thinking level. Adaptive Thinking leaves such jobs alone. */
   effortOverride?: true;
+  requestedVersion?: string;
 };
 
 export type Preflight = (
-  | {
+  | (CatalogFacts & {
     ok: true;
     model?: string;
     windows?: Window[];
@@ -128,8 +133,8 @@ export type Preflight = (
     /** Thinking levels the provider's catalog lists for the route's model. */
     efforts?: string[];
     comparison?: Comparison;
-  }
-  | ({ ok: false; kind: Failure['outcome']; subscription?: boolean; windows?: Window[] } & Omit<Failure, 'outcome'>)
+  })
+  | ({ ok: false; kind: Failure['outcome']; subscription?: boolean; windows?: Window[]; capacityUnknown?: boolean } & Omit<Failure, 'outcome'>)
 ) & { claudeAccountEmail?: string };
 
 export type Window = {
@@ -157,6 +162,12 @@ export type AttemptUsage = TokenCounts & {
 };
 
 export type Attempt = (Failure | { outcome: 'ok'; reason: string }) & {
+  signal?: Signal;
+  trialIssue?: TrialIssue;
+  setting?: string;
+  reportedVersion?: string;
+  reportedModel?: string;
+  conflict?: 'models' | 'tokens' | 'levels';
   modelRan?: string;
   effortRan?: string;
   /** The provider reported these values for the turn, rather than Switchboard inferring them. */

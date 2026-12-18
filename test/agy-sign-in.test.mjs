@@ -78,7 +78,7 @@ test('a signed-in account still probes and lists models with a signed-out parent
   assert.equal((await agy.preflight(account, route, job)).ok, true);
   assert.deepEqual((await listModels(account.id)).map(model => model.id), ['gemini-test', 'claude-test']);
   assert.deepEqual(calls('agy').map(args => args.replace(/^-p /, '').split(' ')[0]),
-    ['/usage', '/config', '/credits', '/effort', 'models', '/effort', '/effort']);
+    ['/usage', '/config', '/credits', '/effort', '--version', 'models', '/effort', '/effort', '--version', '/config']);
   assert.deepEqual(calls('open'), []);
 });
 

@@ -251,7 +251,7 @@ function toolKey({ tool, account }: Tool) {
   return JSON.stringify([tool, account.id, account.bin, account.home]);
 }
 
-export function cliVersions(lookup: LatestLookup = lookupLatest) {
+export function cliVersions(lookup: LatestLookup = lookupLatest, onUpgrade?: (provider: Provider) => void) {
   let cache: { key: string; snapshot: Snapshot } | undefined;
   let pending: { key: string; check: Promise<Snapshot> } | undefined;
   let generation = 0;
@@ -378,6 +378,7 @@ export function cliVersions(lookup: LatestLookup = lookupLatest) {
       });
       generation++;
       cache = undefined;
+      if (to && to !== from) onUpgrade?.(tool.provider);
     }
   }
 
