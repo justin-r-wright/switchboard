@@ -104,6 +104,7 @@ for (const source of ['class', 'bulk', 'v2']) test(source + ' Automatic moves pa
   await enrollWaiting(() => check);
   assert.equal(view().next, 'high');
   assert.equal(view().automatic.reason, 'cli');
+  assert.equal(view().changes[0].reason, 'cli');
   assert.deepEqual(view().automatic.pair, ['high', 'xhigh']);
   check.now += day;
   await dispatch();
@@ -126,6 +127,25 @@ for (const source of ['class', 'bulk', 'v2']) test(source + ' Automatic moves pa
   await dispatch();
   assert.equal(view().automatic.state, 'testing');
   assert.equal(view().changes.filter(e => e.reason === 'trial_start').length, starts.length + 1);
+  assert.equal(view().changes[1].reason, 'age');
+});
+
+test('a pin records the new pair separately from the retired winner, even after unpinning', async t => {
+  const f = fixture(t);
+  await f.act(opt);
+  await f.dispatch();
+  await complete(f);
+  assert.equal(f.view().next, 'medium');
+  await f.act({ ...route, policy: 'pin', levels: ['high', 'xhigh'], catalogRevision: f.view().eligibility.catalogRevision });
+  await f.act({ ...route, policy: 'auto' });
+  const pins = f.view().changes.filter(e => e.reason === 'pin');
+  assert.equal(pins.length, 1);
+  assert.equal(pins[0].level, 'medium');
+  assert.deepEqual(pins[0].pair, ['high', 'xhigh']);
+  const file = readAdaptive();
+  file.changes.find(e => e.reason === 'pin').pair = ['high', 'invalid level'];
+  writeState(f.dir, f.runs, file);
+  assert.equal(f.view().error, 'state');
 });
 
 test('pin, stale writes, exclusion, bulk saves and stop never repeat a consumed pair', async t => {

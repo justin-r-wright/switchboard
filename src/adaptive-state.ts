@@ -22,7 +22,7 @@ export type PauseCode = TrialIssue | 'cap' | 'low_capacity' | 'unknown_capacity'
 type Source = { kind: 'follows' } | { kind: 'custom' } | { kind: 'pending'; id: string };
 type Outcome = typeof outcomes[number];
 type Change = { trial?: string; model?: string; pair?: string[]; cause?: string; outcome?: Outcome; routeIndex?: number; signalKind?: Trial['signalKind']; basis?: Basis; provider?: Provider; class: string; saved: Level; level: Level; at: string;
-  remaining?: number; reason: 'trial_start' | 'trial_stop' | 'resumed' | 'winner' | 'invalid' | 'quality' | 'undo' | 'stop' | 'stop_all' | 'route_changed' | Mode };
+  remaining?: number; reason: 'trial_start' | 'trial_stop' | 'resumed' | 'winner' | 'invalid' | 'pin' | 'exclude' | 'undo' | 'stop' | 'stop_all' | 'route_changed' | typeof triggers[number] | Mode };
 type RouteState = {
   cycle?: Cycle;
   mode: Mode;
@@ -262,12 +262,14 @@ export function readAdaptive({ readOnly = true } = {}): AdaptiveFile {
         record(event) && (event.routeIndex === undefined || (Number.isSafeInteger(event.routeIndex) && Number(event.routeIndex) >= 0)) && validBasis(event) && (event.provider === undefined || trialProvider(event.provider)) && typeof event.class === 'string' && isLevel(event.saved) && isLevel(event.level) &&
         typeof event.at === 'string' && Number.isFinite(Date.parse(event.at)) && typeof event.reason === 'string' &&
         (event.reason !== 'resumed' || (typeof event.remaining === 'number' && event.remaining > 20 && event.remaining <= 100 && trialProvider(event.provider))) &&
+        (event.reason !== 'pin' || (Array.isArray(event.pair) && event.pair.length === 2 && event.pair[0] === event.saved &&
+          isLevel(event.pair[1]) && event.pair[1] !== event.saved && event.pair[1] !== event.level)) &&
         (!['trial_start', 'trial_stop'].includes(event.reason) || (trialId(event.trial) && isModel(event.model) &&
           Array.isArray(event.pair) && event.pair.length === 2 && event.pair[0] === event.saved && event.pair[1] === event.level &&
           (event.reason === 'trial_start' ? reasons.some(r => r === event.cause) && event.outcome === undefined :
             [...triggers, ...modes, 'undo', 'exclude', 'pin', 'route_changed', 'pairs', 'invalid', 'time', 'stop', 'stop_all'].some(r => r === event.cause)
               && outcomes.some(o => o === event.outcome)))) &&
-        ['trial_start', 'trial_stop', 'resumed', 'winner', 'invalid', 'quality', 'undo', 'stop', 'stop_all', 'route_changed', ...modes].includes(event.reason)))) ||
+        ['trial_start', 'trial_stop', 'resumed', 'winner', 'invalid', 'pin', 'exclude', 'undo', 'stop', 'stop_all', 'route_changed', ...triggers, ...modes].includes(event.reason)))) ||
       parsed.version !== 2 || !record(parsed.classes) || !record(parsed.evidence) ||
       !Object.values(parsed.classes).every(validClass) || !Object.values(parsed.evidence).every(validEvidence)) {
     throw new AdaptiveStateError('Adaptive Thinking state has an unexpected shape');
@@ -362,7 +364,10 @@ function closeIfDone(state: RouteState, now: number) {
 
 function remember(file: AdaptiveFile, name: string, state: RouteState, reason: Change['reason'], at: string, routeIndex: number) {
   if (!state.applied || (state.applied.source !== 'automatic' && reason !== 'invalid') || !state.trial) return;
-  (file.changes ??= []).unshift({ class: name, routeIndex, signalKind: state.trial.signalKind, basis: state.trial.basis ?? 'confirmed', provider: state.trial.provider, saved: state.trial.saved, level: state.applied.level, reason, at });
+  const { saved, signalKind, basis = 'confirmed', provider } = state.trial;
+  // The pair describes the new pin. The level identifies the winner it displaced.
+  const pair = reason === 'pin' && state.cycle?.pin ? [saved, state.cycle.pin] : undefined;
+  (file.changes ??= []).unshift({ class: name, routeIndex, signalKind, basis, provider, saved, level: state.applied.level, reason, at, pair });
   file.changes.splice(500);
 }
 
@@ -634,7 +639,7 @@ function scope(file: AdaptiveFile, name: string, index: number, state: RouteStat
     const safety = state.paused;
     retire(file, name, index, state, at, change);
     if (safety && !capacityPause(safety.code)) state.paused = safety;
-    remember(file, name, state, 'route_changed', at, index);
+    remember(file, name, state, change, at, index);
     cycle.preferred = state.applied?.level ?? cycle.preferred;
     delete state.applied;
     resetCycle(state, runs);
@@ -766,7 +771,7 @@ function policy(file: AdaptiveFile, name: string, index: number, state: RouteSta
   cycle.pin = pin;
   if (cycle.excluded || (pin && pin !== state.trial?.candidate)) retire(file, name, index, state, at, choice);
   if (cycle.excluded || (pin && pin !== state.applied?.level)) {
-    remember(file, name, state, 'undo', at, index);
+    remember(file, name, state, cycle.excluded ? 'exclude' : 'pin', at, index);
     delete state.applied;
     if (cycle.excluded) clearPause(state, Date.parse(at));
   }
@@ -1004,7 +1009,7 @@ export async function adaptiveDispatch(className: string, input: DispatchInput):
             attemptFor(r)?.adaptive?.kind === 'trial')) return;
         const cycle = state.cycle!;
         if (cycle.queued) {
-          remember(file, className, state, 'automatic', new Date(now).toISOString(), routeIndex);
+          remember(file, className, state, cycle.queued, new Date(now).toISOString(), routeIndex);
           delete state.applied;
           resetCycle(state, runs);
           delete cycle.queued;
