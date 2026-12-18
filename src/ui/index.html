@@ -2005,6 +2005,12 @@ code.arg{display:inline-block;max-width:100%;overflow-wrap:anywhere;padding:0 5p
 .adp-minor,.adp-mini{font-size:var(--fs-2)}
 .adp-minor{color:var(--muted)}
 .adp-stack{display:grid;gap:var(--s2)}
+.adp-invalid summary{color:var(--warn);font-weight:600;cursor:pointer}
+.adp-invalid p{font-weight:400;line-height:1.45}
+.adp-undo{border-top:1px solid var(--line);padding-top:var(--s3)}
+.adp-undo p{flex:1;text-wrap:pretty}
+.adp-route :is(.btn,.adp-link,.adp-check,summary){min-height:40px}
+@media(max-width:700px),(pointer:coarse){.adp-route :is(.btn,.adp-link,.adp-check,summary){min-height:44px}}
 .adp-trio{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.12fr) minmax(0,1.48fr);border-block:1px solid var(--line);margin-block:var(--s1)}
 .adp-trio div{padding:var(--s3) var(--s2) var(--s3) 0}
 .adp-trio div+div{border-left:1px solid var(--line);padding-left:var(--s4)}
@@ -12621,7 +12627,7 @@ const adaptive = (() => {
     ['off', 'Off', 'Saved thinking runs. Nothing changes.'],
     ['recommend', 'Recommend', 'Suggests a level for each route from confirmed history. Saved levels still run.'],
     ['experiment', 'Experiment', 'Tests two levels per eligible route. Each job runs once.'],
-    ['automatic', 'Automatic', 'Applies each route’s winner if it qualifies.'],
+    ['automatic', 'Automatic', 'Switchboard tests nearby levels on eligible jobs and uses a winner only after checks pass.'],
   ];
   const verdictNames = { worked: 'Worked', fixes: 'Needed fixes', failed: 'Failed' };
   const verdictTone = { worked: 'ok', fixes: 'warn', failed: 'risk' };
@@ -12684,7 +12690,7 @@ const adaptive = (() => {
     Off: 'Saved levels run. No suggestions or trials.',
     Recommend: 'Saved levels run. Suggests a level for each route from past runs.',
     Experiment: 'Starts trials on the classes you include. You decide what to apply.',
-    Automatic: 'Starts trials and switches each qualifying route to its winner. No Apply needed.',
+    Automatic: modeList[3][2],
   };
   const nClasses = (n) => n + ' ' + (n === 1 ? 'class' : 'classes'),
     nTrials = (n) => n + ' ' + (n === 1 ? 'trial' : 'trials');
@@ -12694,8 +12700,9 @@ const adaptive = (() => {
   const customText = 'You set this class yourself. A change to All classes asks before it changes this one.';
   function primaryText(p, t) {
     if (t === 'Stop') return 'Stop & revert all';
+    if (t === 'Automatic') return 'Turn on Automatic';
     if (p.allKept || (p.trial && !p.start.length)) return 'Set All classes to ' + t;
-    if (p.trial) return (t === 'Experiment' ? 'Experiment · Start ' : 'Turn on Automatic · ') + nTrials(p.start.length);
+    if (p.trial) return 'Experiment · Start ' + nTrials(p.start.length);
     return (t === 'Off' ? 'Turn off' : 'Use Recommend') + ' · ' + nClasses(p.total);
   }
   const isTrialMode = (t) => t === 'Experiment' || t === 'Automatic';
@@ -12739,10 +12746,22 @@ const adaptive = (() => {
       lines.push(p.switches.length + ' routes' + (after ? ' switched' : ' switch') + ' to their winners.');
     return lines;
   }
+  function previewState(r) {
+    return r.automatic?.state ?? (r.pause ? 'paused' : r.carry && !r.closed ? 'testing'
+      : !r.eligibility.ok ? 'unavailable' : r.closed ? 'closed' : 'waiting');
+  }
+
   function summaryLines(p, t, rows, after = false) {
     const name = 'All classes set to ' + t + '.';
     if (p.trial) {
       if (p.allKept) return [rows.length ? 'Include at least one class.' : 'No classes to include.'];
+      if (t === 'Automatic') {
+        const routes = p.targets.flatMap(r => r.routes);
+        const waiting = routes.filter(r => ['waiting', 'queued'].includes(previewState(r))).length;
+        const running = routes.filter(r => previewState(r) === 'testing').length;
+        return after ? ['Automatic is on.'] :
+          [waiting + (waiting === 1 ? ' route' : ' routes') + ' waiting · ' + nTrials(running) + ' running'];
+      }
       const n = p.start.length, m = p.rec.length, e = p.carry.length;
       const lines = [];
       if (after) lines.push(name);
@@ -12790,7 +12809,7 @@ const adaptive = (() => {
     return list.map(row => {
       const routes = row.routes.map(r => ({
         ...r, name: row.class, workspace: row.workspace, excludeMode: row.excludeMode,
-        saved: name(r.saved), candidate: r.candidate && name(r.candidate),
+        saved: name(r.saved), candidate: r.applied ? name(r.applied) : r.candidate && name(r.candidate),
         custom: row.source.kind === 'custom', pause: r.paused, reason: rowReason({ ...r, workspace: row.workspace }),
         label: row.class + ' · Route ' + (r.routeIndex + 1),
       }));
@@ -12800,9 +12819,9 @@ const adaptive = (() => {
 
   function topBar() {
     const trialHelp = !list.length || list.some(row => row.provider === 'codex')
-      ? 'Experiment and Automatic wait until Codex confirms which level each job ran.'
+      ? 'Experiment waits until Codex confirms which level each job ran.'
       : explanation(list[0])[1];
-    const modeHints = workspace.trials ? hints : { ...hints, Experiment: trialHelp, Automatic: trialHelp };
+    const modeHints = workspace.trials ? hints : { ...hints, Experiment: trialHelp };
     const custom = list.filter((r) => r.source.kind === 'custom').length;
     const pending = pendingRows().length;
     const current = modeName(workspace.mode);
@@ -12836,7 +12855,7 @@ const adaptive = (() => {
         'div',
         { class: 'ws-bar', role: 'group', 'aria-labelledby': 'scopeLabel', 'aria-describedby': 'scopeInfo' },
         Object.entries(modeHints).map(([target, hint]) =>
-          control(target, isTrialMode(target) ? !workspace.trials : target === current && !custom && !pending, {
+          control(target, target === 'Automatic' ? !list.length : target === 'Experiment' ? !workspace.trials : target === current && !custom && !pending, {
             class: 'scopeChoice',
             'aria-pressed': String(target === current),
             'aria-describedby': 'help' + target,
@@ -12973,15 +12992,17 @@ const adaptive = (() => {
     const option = (group, value, label, checked, change, id) =>
       el('label', {}, el('input', { type: 'radio', name: group, value, checked, onchange: change, id }), label);
     function pair(r) {
-      const picked = choices.get(r) ?? r.neighbours[0];
+      const automatic = target === 'Automatic';
+      const picked = choices.get(r) ?? (automatic ? undefined : r.neighbours[0]);
       return [
-        el('span', { class: 'pin adp-pin' }, r.saved + ' · saved'),
-        el('span', { class: 'muted vs' }, 'vs'),
+        el('span', { class: 'pin adp-pin' }, automatic ? 'Pin pair' : r.saved + ' · saved'),
+        !automatic && el('span', { class: 'muted vs' }, 'vs'),
         el('div', { class: 'opts', role: 'radiogroup',
           'aria-describedby': noteId(r),
           'aria-label': r.name + ', route ' + (r.routeIndex + 1) + ', ' + r.model + ', ' + r.saved + ' saved. Compare with' },
+          automatic && option('pair' + routeId(r), '', 'System choice', !picked, () => choices.delete(r)),
           r.neighbours.map(level =>
-            option('pair' + routeId(r), level, name(level), level === picked, () => choices.set(r, level)))),
+            option('pair' + routeId(r), level, automatic ? pairText([r.saved.toLowerCase(), level], r.eligibility) : name(level), level === picked, () => choices.set(r, level)))),
       ];
     }
     function impact(p) {
@@ -12996,6 +13017,8 @@ const adaptive = (() => {
     function changeText(p, r, inChanges = false) {
       const excluded = p.trial && !included.has(r.name);
       const suffix = excluded && inChanges ? ' · Custom ' + modeName(r.excludeMode) : '';
+      if (target === 'Automatic' && p.start.includes(r)) return choices.has(r) ? 'Pin pair · ' + r.saved + ' vs ' + name(choices.get(r))
+        : automaticLabels[previewState(r)] ?? 'Keep results';
       if (p.start.includes(r)) return 'Start · ' + r.saved + ' vs ' + name(choices.get(r) ?? r.neighbours[0]);
       if (excluded && !p.ends.includes(r) && !p.back.includes(r)) return 'Custom · ' + modeName(r.excludeMode);
       if (p.ends.includes(r)) return excluded ? 'Trial ends' + suffix : 'Trial ends · ' + r.saved + ' vs ' + r.candidate;
@@ -13018,9 +13041,9 @@ const adaptive = (() => {
       commit.setAttribute('aria-describedby', 'summaryAll boundsAll');
       body.replaceChildren(el('div', { class: 'intro', id: 'introAll' },
         paragraph(target === 'Automatic'
-          ? 'Automatic applies winners and restores saved levels if quality drops.'
+          ? modeList[3][2]
           : 'You decide what to apply. Saved routes don’t change.'),
-        paragraph('Included waiting routes and new classes start a trial as soon as they can, without another confirmation.', 'muted')));
+        paragraph(target === 'Automatic' ? 'Switchboard chooses unless you pin a pair.' : 'Included waiting routes and new classes start a trial as soon as they can, without another confirmation.', 'muted')));
       if (custom.length) {
         const mixed = el('span', { id: 'mixedAll', class: 'muted' });
         const preserve = option('keep', 'yes', 'Keep their settings', true, () => select(custom, false), 'keep');
@@ -13049,7 +13072,7 @@ const adaptive = (() => {
             : row.custom ? 'Custom → All classes' : '';
         });
         for (const r of row.routes) {
-          const starter = !r.carry && r.eligibility.ok;
+          const starter = !r.carry && r.eligibility.ok && !r.automatic?.excluded && !r.automatic?.pinned;
           const reason = el('span', { class: 'cause' });
           const section = el('div', { class: 'review-route' + (starter ? ' trialPair' : ''), 'aria-describedby': noteId(r) },
             el('div', { class: 'row wrap' }, mark(r), 'Route ' + (r.routeIndex + 1) + ' · ' + r.model, levelTag(r)),
@@ -13059,6 +13082,9 @@ const adaptive = (() => {
             for (const radio of section.querySelectorAll('input')) radio.disabled = !box.checked;
             reason.classList.toggle('warning', !!r.invalidReason || p.ends.includes(r) || p.back.includes(r));
             reason.textContent = !box.checked ? row.custom ? 'Unchanged' : changeText(p, r)
+              : target === 'Automatic' ? [automaticLabels[previewState(r)] ?? (r.invalidReason ? 'Trial invalid' : 'Finished'),
+                r.applied && 'Winner · ' + name(r.applied), r.automatic?.pinned && 'Pinned to ' + pairText(r.automatic.pinned, r.eligibility),
+                !r.eligibility.ok && sheetReason(r)].filter(Boolean).join(' · ')
               : starter ? 'Start' : !r.carry ? 'Recommend until ready · ' + sheetReason(r)
               : r.invalidReason ? 'Trial invalid · Stays closed · ' + r.saved + ' vs ' + r.candidate
               : p.changes.includes(r) ? changeText(p, r)
@@ -13079,10 +13105,11 @@ const adaptive = (() => {
           el('div', { class: 'between' }, heading, el('div', { class: 'groupActions' }, all('Include all', true), all('Exclude all', false))),
           el('ul', { 'aria-label': label }, members.map(row)));
       }
-      if (starters.length || waiting.length) body.append(el('div',
+      if (target === 'Automatic') body.append(group('Automatic preview', rows));
+      else if (starters.length || waiting.length) body.append(el('div',
         { class: starters.length && waiting.length ? 'columns' : 'columns single' },
         group('Trials', starters), group('Recommend', waiting)));
-      if (existing.length) body.append(group('Existing trials', existing));
+      if (target !== 'Automatic' && existing.length) body.append(group('Existing trials', existing));
       body.append(changes);
       body.onchange = event => { if (event.target.name?.startsWith('pair')) update(false); };
       if (target === 'Automatic') body.append(el('section', { class: 'trialScope' },
@@ -13210,12 +13237,13 @@ const adaptive = (() => {
       body.inert = delta.disabled = true;
       commit.textContent = 'Saving…';
       const p = partition(rows, target, keep, included);
-      const pairs = Object.fromEntries(p.start.filter(r => !r.routeIndex).map(r => [r.name, choices.get(r) ?? r.neighbours[0]]));
+      const selections = target === 'Automatic' ? p.start.filter(r => choices.has(r)) : p.start;
+      const pairs = Object.fromEntries(selections.filter(r => !r.routeIndex).map(r => [r.name, choices.get(r) ?? r.neighbours[0]]));
       const data = {
         revision: snapshot,
         confirm: true,
         ...(stop ? { action: 'stop' } : { mode: target.toLowerCase(), keep, pairs }),
-        ...(trial && { included: p.targets.map(r => r.name), routePairs: p.start.filter(r => r.routeIndex).map(r => ({
+        ...(trial && { included: p.targets.map(r => r.name), routePairs: selections.filter(r => r.routeIndex).map(r => ({
           class: r.name, routeIndex: r.routeIndex, candidate: choices.get(r) ?? r.neighbours[0], catalogRevision: r.eligibility.catalogRevision,
         })) }),
       };
@@ -13231,7 +13259,7 @@ const adaptive = (() => {
         }
         busy = cancel.disabled = false;
         commit.textContent = primaryText(p, target);
-        if (stale && (!refreshed || (trial && !workspace.trials && list.length))) {
+        if (stale && (!refreshed || (target === 'Experiment' && !workspace.trials && list.length))) {
           error.textContent = 'Classes changed, so nothing was saved. Close and reopen to try again.';
         } else {
           body.inert = delta.disabled = commit.disabled = false;
@@ -13332,13 +13360,15 @@ const adaptive = (() => {
     // response replace a newer edit or confirmation.
     await checked;
     if (revision !== savedRevision || !latestEdit(cls, token)) return;
-    await readAvailability();
+    // A catalog refresh can supersede the list update before it paints. Use
+    // this save's post-check snapshot instead of the old, still-paused row.
+    const snapshot = await fetchAvailability(savedRevision).catch(() => undefined);
     if (revision !== savedRevision || !latestEdit(cls, token)) return;
-    const r = list?.find(item => item.class === cls);
+    const r = snapshot?.rows.find(item => item.class === cls);
     const intro = cls + (edit ? wasOpen ? ' changed, so its trial ended. ' : ' changed. ' : ' saved. ');
     const message = r?.routes.length > 1 ? cls + ' saved. Check each route for its current level.' : !r || !follows(r) && r.source.kind !== 'custom' ? 'Saved. The next run uses it.'
       : r.source.kind === 'custom' ? intro + 'It stays Custom: ' + mode(r) + '.'
-      : open(r) ? intro + (edit ? 'Its new trial starts with the next eligible job.' :
+      : open(r) || r.automatic?.state === 'waiting' ? intro + (edit ? 'Its new trial starts with the next eligible job.' :
         'It follows All classes, so its trial starts with the next eligible job.')
       : waiting(r) && r.eligibility.reason === 'unchecked' ? intro + 'It uses Recommend while Switchboard reads ' + r.model + '’s levels.'
       : waiting(r) ? (edit ? intro + 'It' : cls + ' saved and') + ' uses Recommend for now: ' + rowReason(r).replace(/\.$/, '') + '.'
@@ -13472,13 +13502,13 @@ const adaptive = (() => {
     if (!original) { label.textContent = 'Save the route first'; return label; }
     if (!item) return label;
     if (item.routes.length > 1) {
-      const invalid = item.routes.filter(r => r.invalidReason).length;
+      const invalid = item.routes.filter(r => !r.automatic && r.invalidReason).length;
       const applied = item.routes.filter(r => r.applied).length;
       label.append(chip(mode(item), item.configuredMode === 'off' ? '' : 'acc'), item.routes.length + ' routes' +
         (invalid ? ' · ' + invalid + ' invalid' : '') + (applied ? ' · ' + applied + ' applied' : ''));
       return label;
     }
-    const invalid = item.invalidReason;
+    const invalid = !item.automatic && item.invalidReason;
     label.append(chip(mode(item), invalid || item.paused ? 'warn' : item.mode === 'off' ? '' : 'acc'));
     const reason = el('span', { class: item.modes.experiment ? 'positive' : '' }, rowReason(item));
     if (!item.candidate) label.append(reason);
@@ -13519,6 +13549,8 @@ const adaptive = (() => {
   }
 
   function rowReason(item) {
+    if (item.automatic) return automaticLabels[item.automatic.state] + ' · ' +
+      (item.applied ? name(item.next) + ' runs next' : pairText(item.automatic.pair, item.eligibility) || name(item.next) + ' runs next');
     if (item.invalidReason) return 'Levels didn’t differ · ' + name(item.saved) + ' runs';
     const detail = requestedPause(item);
     if (detail) return detail[0];
@@ -13581,15 +13613,20 @@ const adaptive = (() => {
     });
   }
 
+  async function fetchAvailability(requested) {
+    const result = await api('adaptive/availability');
+    if (result.configRevision !== requested || !Array.isArray(result.classes)) throw new Error();
+    return { workspace: result, rows: result.classes.map(row => ({ ...row, workspace: result.mode })) };
+  }
+
   async function readAvailability(retry = false) {
     const token = listRequest = {};
     const requested = revision;
     try {
-      const result = await api('adaptive/availability');
+      const snapshot = await fetchAvailability(requested);
       if (listRequest !== token || revision !== requested) return;
-      if (result.configRevision !== requested || !Array.isArray(result.classes)) throw new Error();
-      workspace = result;
-      list = result.classes.map(row => ({ ...row, workspace: result.mode }));
+      workspace = snapshot.workspace;
+      list = snapshot.rows;
       // Follow the server’s checks without asking a provider to list models.
       clearTimeout(catalogTimer);
       const delays = list.flatMap(row => row.routes).flatMap(row => row.eligibility.checks ?? []).map(check =>
@@ -13738,7 +13775,8 @@ const adaptive = (() => {
   // ----- Shared summary -----
 
   function running(view) {
-    return view.mode === 'experiment' && view.trial && !view.trial.closed && !view.paused;
+    const testing = view.automatic ? view.automatic.state === 'testing' : view.mode === 'experiment';
+    return testing && view.trial && !view.trial.closed && !view.paused;
   }
 
   function trialOpen(view) {
@@ -13762,6 +13800,11 @@ const adaptive = (() => {
     // or the class has since moved to Recommend. Only Classes and Apply act on it.
     if (source === 'trial') {
       if (!view.trial) return 'None';
+      const previous = view.automatic?.previous;
+      if (view.trial.closed && previous?.outcome === 'held' &&
+          previous.pair[0] === view.trial.saved && previous.pair[1] === view.trial.candidate) {
+        return automaticReason('held', view.trial.candidate, previous, view.eligibility);
+      }
       return view.trial.closed && view.result?.gates.qualifies ? name(view.trial.candidate) : 'Insufficient evidence';
     }
     if (view.suggested) return name(view.suggested);
@@ -13773,7 +13816,211 @@ const adaptive = (() => {
     return name(view.next);
   }
 
-  function trio(view, source) {
+  const automaticLabels = {
+    waiting: 'Waiting for runs', queued: 'Queued', testing: 'Testing', finishing: 'Checking results',
+    cooldown: 'Cooldown', paused: 'Paused', unavailable: 'Unavailable', settled: 'Settled',
+    inconclusive: 'No clear winner', excluded: 'Excluded from Automatic',
+  };
+  const localDate = (value, time = true) => new Date(value).toLocaleString(undefined,
+    { dateStyle: 'medium', ...(time && { timeStyle: 'short' }) });
+
+  function pairText(pair, eligibility) {
+    const order = eligibility?.ordered ?? eligibility?.orders?.[0] ?? [];
+    if (!pair) return '';
+    const [a, b] = pair;
+    return (order.includes(b) && order.indexOf(a) > order.indexOf(b) ? [b, a] : pair).map(name).join(' vs ');
+  }
+
+  function automaticReason(reason, candidate, previous, eligibility) {
+    const last = pairText(previous?.pair, eligibility);
+    return ({
+      history: 'Recent runs favour ' + name(candidate), lower: 'Checking the lower level', only: 'Only shared neighbour',
+      pin: 'You pinned this pair', winner: 'Rechecking the last winner', remaining: 'Checking the remaining neighbour',
+      model: 'Model changed', cli: 'CLI version changed',
+      catalog: 'Available levels changed', quality: 'First-pass rate fell', mix: 'Workload mix changed', age: '90 days since the last test',
+      held: last ? name(previous.pair[0]) + ' held against ' + name(previous.pair[1]) : 'Saved level held',
+      invalid: last ? last + ' showed no clear difference' : 'Levels showed no clear difference',
+      no_winner: previous?.outcome === 'timeout' ? 'Too few comparable runs' : last ? 'No winner for ' + last : 'No winner',
+      auto: 'System choice', exclude: 'Route excluded', stop: 'Stop & revert', stop_all: 'Stop & revert all',
+      route_changed: 'Saved route changed', time: 'Time limit reached', pairs: 'Pair limit reached',
+      off: 'Off selected', experiment: 'Experiment selected', recommend: 'Recommend selected', undo: 'Undo',
+    })[reason] ?? reason?.replaceAll('_', ' ');
+  }
+
+  function automaticStatus(view) {
+    const { state, pair, previous, pinned, pinnedOutcome, reason, reviewAt, eligibleAt, nextPair } = view.automatic;
+    const saved = name(view.saved);
+    const comparison = pairText(pair, view.eligibility);
+    const last = pairText(previous?.pair, view.eligibility);
+    const result = view.applied ? name(view.applied.level ?? view.applied) + ' won' : 'Keeping ' + saved;
+    const why = automaticReason(reason, pair?.[1], previous, view.eligibility);
+    const then = nextPair && nextPair[1] !== pair?.[1] && pairText(nextPair, view.eligibility);
+    let title, detail, field = 'Next test', value = comparison || 'None';
+    switch (state) {
+      case 'waiting': title = 'Starts on the next eligible job'; break;
+      case 'queued': title = 'Waiting for another trial on this account'; break;
+      case 'testing':
+      case 'finishing':
+        title = comparison;
+        field = then ? 'Then' : last ? 'Previous result' : 'Assigned';
+        value = then || last || (view.trial ? view.trial.pairs.jobs + ' jobs' : comparison);
+        if (state === 'finishing') detail = 'Waiting for the last jobs to finish.';
+        break;
+      case 'cooldown':
+        title = last && ['invalid', 'no_winner', 'timeout'].includes(previous.outcome) ? 'No winner for ' + last : result;
+        if (eligibleAt) detail = 'Next eligible job after ' + localDate(eligibleAt) + '.';
+        break;
+      case 'paused':
+        title = view.paused ? requestedPause(view)?.[0] ?? (capacityPause(view) ? capacityStatus(view) : pauseReason(view, reason))
+          : explanation(view)[0];
+        if (comparison) field = 'Paused test';
+        detail = saved + ' runs until checks pass.';
+        break;
+      case 'unavailable':
+        title = pinned ? 'Pinned pair unavailable' : 'No shared level next to ' + saved;
+        detail = pinned ? 'Change or unpin it.' : saved + ' stays in use.';
+        value = 'None';
+        break;
+      case 'settled':
+      case 'inconclusive':
+        title = result;
+        field = 'Last test';
+        value = last || '—';
+        detail = reviewAt && 'Next check due ' + localDate(reviewAt, false) + ', or sooner if conditions change.';
+        break;
+      case 'excluded': title = 'Saved ' + saved + ' runs'; break;
+    }
+    const explain = ['waiting', 'queued', 'testing', 'cooldown'].includes(state) && why !== title && why;
+    // A pin limits the conclusion to that pair. Last test still follows completion order.
+    const evidence = state === 'inconclusive' && pinned ? { pair: pinned, outcome: pinnedOutcome } : previous;
+    const invalidPair = evidence?.outcome === 'invalid' && evidence.pair;
+    let conclusion;
+    if (state === 'inconclusive') {
+      if (!invalidPair) conclusion = 'Too few comparable runs.';
+      else if (pinned) conclusion = automaticReason('invalid', null, evidence, view.eligibility) + '.';
+    }
+    return { title, field, value, detail, invalidPair, reason: [
+      explain && explain + '.', conclusion,
+      then && field !== 'Then' && 'Then ' + then + '.',
+    ].filter(Boolean).join(' ') };
+  }
+
+  function medianText(lift) {
+    return lift == null ? '—' : (lift > 0 ? '+' : '') + Math.floor(lift * 100) + '%';
+  }
+
+  function invalidDetails(view, prefix, invalidPair, showPair) {
+    if (!invalidPair) return null;
+    const record = [view.trial, view.prior].find(t => t?.invalid &&
+      t.saved === invalidPair[0] && t.candidate === invalidPair[1]);
+    if (!record) return null;
+    const { wins, complete, medianLift, p } = record.invalid;
+    // Never round a failed check down to the cutoff.
+    const probability = p == null ? null : p < .01 ? '< 0.01' : p > .05 && p < .055 ? '> 0.05' : '= ' + p.toFixed(2);
+    const stats = [medianLift != null && 'Median lift ' + medianText(medianLift),
+      probability && 'p ' + probability + ' · Required p ≤ 0.05'].filter(Boolean).join(' · ');
+    const pair = pairText(invalidPair, view.eligibility);
+    const order = view.eligibility.ordered ?? view.eligibility.orders?.[0];
+    const higher = record.higher ? name(record.higher) : invalidPair.every(level => order?.includes(level))
+      ? pair.split(' vs ')[1] : 'The higher level';
+    return kept(prefix + '-invalid', { class: 'adp-invalid' },
+      el('summary', {}, (showPair ? pair + ' · Invalid' : 'Trial invalid') + ' · ' + wins + ' of ' + complete),
+      el('p', { class: 'adp-minor' }, 'Trial invalid · ' + higher + ' produced more ' +
+        (record.signalKind === 'output' ? 'output' : tokenLabel(record)) + ' in ' + wins + ' of ' + complete + ' pairs. No winner.'),
+      stats && el('p', { class: 'adp-minor num' }, stats),
+      record.signalKind === 'output' && el('p', { class: 'adp-minor' }, 'Output tokens can also rise with longer answers.'));
+  }
+
+  function routeControls(cls, view, prefix) {
+    const { routeIndex, eligibility, automatic, trial, applied } = view;
+    const { pinned, excluded } = automatic;
+    const number = routeIndex + 1;
+    const saved = name(view.saved);
+    const heading = prefix + '-report';
+    const busy = views.get(cls).busy || readOnly() || view.source.kind === 'pending';
+    const local = stateFor(cls);
+    const form = local.policy?.index === routeIndex ? local.policy : undefined;
+    const levels = eligibility.ok ? eligibility.neighbours : [];
+    const control = (label, id, action, attrs) => button(label, action, { id: prefix + '-' + id,
+      'aria-label': label + ' for ' + cls + ', route ' + number, disabled: busy, ...attrs });
+    const edit = kind => {
+      local.policy = { index: routeIndex, kind };
+      refresh(prefix + (kind === 'pin' ? '-pin-' + levels[0] : '-policy-cancel'));
+    };
+    const save = (policy, candidate) => act(cls, { action: 'policy', routeIndex, confirm: true, policy,
+      ...(candidate && { levels: [view.saved, candidate], catalogRevision: eligibility.catalogRevision }) },
+      policy === 'exclude' ? 'Route excluded.' : candidate ? 'Pair pinned.' : excluded ? 'Route included.' : 'Pair unpinned.', heading);
+    if (!form) return el('div', { class: 'row wrap', role: 'group', 'aria-label': 'Route controls' },
+      excluded ? control('Include route', 'include', () => save('auto')) : [
+        levels.length > 0 && (automatic.state !== 'unavailable' || pinned) && control(pinned ? 'Change pair' : 'Pin pair', 'pin', () => edit('pin')),
+        pinned && control('Unpin', 'unpin', () => save('auto')),
+        control('Exclude route', 'exclude', () => edit('exclude'))]);
+    const pin = form.kind === 'pin';
+    const choice = form.choice;
+    const cancel = () => { local.policy = undefined; refresh(prefix + '-' + form.kind); };
+    const preview = choice && [
+      trial && !trial.closed && choice !== trial.candidate && 'Stops ' + pairText([trial.saved, trial.candidate], eligibility) + '.',
+      applied && choice !== applied.level && 'Restores ' + saved + '.',
+      'Only ' + pairText([view.saved, choice], eligibility) + ' can be tested.',
+    ].filter(Boolean).join(' ');
+    return el('div', { class: 'adp-stack', onkeydown: event => {
+      if (!busy && event.key === 'Escape') { event.preventDefault(); cancel(); }
+    } },
+      pin && el('fieldset', { class: 'adp-pair' }, el('legend', {}, 'Pin a pair for route ' + number),
+        el('div', { class: 'row wrap' }, levels.map(level => el('label', { class: 'adp-check' },
+          el('input', { type: 'radio', name: prefix + '-pin', id: prefix + '-pin-' + level, value: level,
+            checked: choice === level, disabled: busy, onchange: () => { form.choice = level; refresh(prefix + '-pin-' + level); } }),
+          pairText([view.saved, level], eligibility))))),
+      el('p', { class: 'adp-minor', 'aria-live': 'polite' }, pin ? preview : 'Use saved ' + saved + ' and stop testing route ' + number + '?'),
+      el('div', { class: 'row wrap' }, control('Cancel', 'policy-cancel', cancel),
+        control(views.get(cls).busy ? 'Saving…' : pin ? 'Pin pair' : 'Exclude route', 'policy-save', () => save(form.kind, choice),
+          { class: 'btn pri', disabled: busy || pin && (!levels.includes(choice) || choice === pinned?.[1]) })));
+  }
+
+  const undoHelp = (saved, index) => 'Undo restores ' + saved + ' and excludes route ' + (index + 1) + ' until you include it again.';
+
+  function automaticReport(cls, view, prefix) {
+    const { automatic, trial, routeIndex, applied } = view;
+    const status = automaticStatus(view);
+    const label = cls + ', route ' + (routeIndex + 1);
+    const active = trial && !trial.closed;
+    const inline = status.field === 'Previous result';
+    const previous = invalidDetails(view, prefix, status.invalidPair, inline || automatic.pinned);
+    return [
+      el('div', { class: 'between wrap' }, el('div', { class: 'row wrap' }, badge(view),
+        el('h3', { id: prefix + '-report', tabindex: -1 }, status.title),
+        levelDisclosure((active || applied ? trial : null) ?? view.eligibility, prefix + '-level')),
+        link('History →', () => openResults(cls, true, routeIndex), { id: prefix + '-history', 'aria-label': 'History for ' + label })),
+      automatic.pinned && el('b', { class: 'adp-mini' }, 'Pinned to ' + pairText(automatic.pinned, view.eligibility)),
+      trio(view, 'classes', el('div', {}, el('dt', {}, status.field),
+        el('dd', { class: 'adp-long' }, inline && previous || status.value),
+        status.detail && el('dd', { class: 'adp-eligible' }, status.detail))),
+      status.reason && el('p', { class: 'adp-minor' }, status.reason),
+      view.paused && el('p', { class: 'adp-warn', id: prefix + '-reason' }, decision(view)[0]),
+      view.source.kind === 'pending' && el('p', { class: 'adp-warn' }, 'Stop & revert all didn’t finish here. Use Try again or Stop & revert.'),
+      correction(view),
+      active && progress(view),
+      trial?.closed && el('p', { class: 'adp-minor' }, pairText([trial.saved, trial.candidate], view.eligibility) +
+        ' · ' + trial.pairs.complete + '/100 pairs · ' + trial.pairs.jobs + ' jobs'),
+      !inline && previous,
+      el('div', { class: 'adp-actions' }, el('div', { class: 'row wrap' },
+        trial && rulesBlock(prefix + '-progress-rules'),
+        trial && link('View results →', () => openResults(cls, false, routeIndex),
+          { id: prefix + '-results', 'aria-label': 'View results for ' + label })),
+        routeControls(cls, view, prefix)),
+      view.paused && (active || view.resume) && button('Resume', () => act(cls, { action: 'resume', routeIndex },
+        'Each eligible job runs once. Only thinking changes.', prefix + '-report'), { id: prefix + '-resume',
+          disabled: !view.resume?.allowed || views.get(cls).busy || readOnly(), 'aria-describedby': prefix + '-reason' }),
+      resumeHelp(view, prefix),
+      applied && el('div', { class: 'between wrap adp-undo' },
+        el('p', { id: prefix + '-undo-help', class: 'adp-minor' }, undoHelp(name(view.saved), routeIndex)),
+        button('Undo', () => act(cls, { action: 'undo', routeIndex }, 'Saved level restored. Route excluded.', prefix + '-report'),
+          { id: prefix + '-undo', 'aria-describedby': prefix + '-undo-help', 'aria-label': 'Undo for ' + label,
+            disabled: views.get(cls).busy || readOnly() })),
+    ];
+  }
+
+  function trio(view, source, third) {
     const next = nextText(view);
     const suggested = suggestedText(view, source);
     return el('dl', { class: 'adp-trio' },
@@ -13782,7 +14029,7 @@ const adaptive = (() => {
         el('dd', { class: `adp-next${next.length > 6 ? ' adp-long' : ''}` }, next),
         // Off an eligible primary, the saved level runs every job, so the scope note would mislead.
         (view.next === 'random' || view.applied && view.next !== view.saved) && el('dd', { class: 'adp-eligible' }, view.next === 'random' ? 'At random · Eligible jobs only' : 'Eligible jobs only')),
-      el('div', {}, el('dt', {}, source === 'history' || (view.mode === 'recommend' && !invalidTrial(view)) ? 'Suggested' : 'Result'), el('dd', { class: suggested.length > 6 ? 'adp-long' : '' }, suggested)));
+      third ?? el('div', {}, el('dt', {}, source === 'history' || (view.mode === 'recommend' && !invalidTrial(view)) ? 'Suggested' : 'Result'), el('dd', { class: suggested.length > 6 ? 'adp-long' : '' }, suggested)));
   }
 
   function invalidTrial(view) {
@@ -13805,6 +14052,10 @@ const adaptive = (() => {
   }
 
   function badge(view, history = false) {
+    if (view.automatic) {
+      const state = view.automatic.state;
+      return chip(automaticLabels[state], ({ testing: 'acc', finishing: 'acc', settled: 'ok', paused: 'warn' })[state]);
+    }
     if (invalidTrial(view)) return chip('Trial invalid', 'warn');
     if (view.mode === 'off') return chip('Off');
     if (view.paused) return chip(`${modeName(view.mode)} · Paused`, 'warn');
@@ -13975,9 +14226,9 @@ const adaptive = (() => {
     const saved = name(view.saved);
     return el('div', { class: 'adp-help' },
       el('div', { class: both ? 'adp-both' : '' },
-        both && el('p', { id: prefix + '-undo-help' }, el('b', {}, 'Undo'), undoMarksCustom(view)
+        both && el('p', { id: prefix + '-undo-help' }, view.automatic ? undoHelp(saved, view.routeIndex) : [el('b', {}, 'Undo'), undoMarksCustom(view)
           ? ` goes back to ${saved} for ${view.class} and marks it Custom, so Automatic leaves it alone.`
-          : ` goes back to ${saved} and keeps Adaptive Thinking on.`),
+          : ` goes back to ${saved} and keeps Adaptive Thinking on.`]),
         el('p', { id: prefix + '-stop-help' }, el('b', {}, 'Stop & revert'), ' turns Adaptive Thinking off for this class' +
           (view.workspace !== 'off' ? ' and marks it Custom' : '') + `. ${saved} runs next.`)),
       el('p', { class: 'adp-fine', id: prefix + '-jobs-help' }, 'Jobs already running finish as they are.'));
@@ -13990,7 +14241,7 @@ const adaptive = (() => {
     const saved = name(view.saved);
     const buttons = [];
     const result = view.result;
-    if (analyticsView && !historyOnly && view.suggested && view.suggestedSource === 'trial' && !view.applied && !view.dismissed &&
+    if (!view.automatic && analyticsView && !historyOnly && view.suggested && view.suggestedSource === 'trial' && !view.applied && !view.dismissed &&
         view.mode === 'experiment') {
       buttons.push(button(`Apply ${name(view.suggested)}`, () => act(cls, { routeIndex: view.routeIndex, action: 'apply', evidence: result.evidence },
         `${name(view.suggested)} runs next.`, heading, true), { class: 'btn pri', id: prefix + '-apply', 'aria-describedby': requested(view.trial) ? prefix + '-level' : undefined, disabled: busy }),
@@ -13999,9 +14250,9 @@ const adaptive = (() => {
     }
     if (view.applied) {
       const automatic = undoMarksCustom(view);
-      const undo = automatic ? undoText(cls, saved, view.workspace) : `${saved} runs next. Adaptive Thinking is still on.`;
+      const undo = view.automatic ? 'Saved level restored. Route excluded.' : automatic ? undoText(cls, saved, view.workspace) : `${saved} runs next. Adaptive Thinking is still on.`;
       buttons.push(button('Undo', () => act(cls, { routeIndex: view.routeIndex, action: 'undo' }, undo, heading, !automatic), {
-        class: 'btn pri', id: prefix + '-undo', disabled: busy,
+        class: view.automatic ? 'btn' : 'btn pri', id: prefix + '-undo', disabled: busy,
         'aria-label': `Undo and restore ${saved} for ${cls}, route ${view.routeIndex + 1}`,
         'aria-describedby': `${prefix}-undo-help ${prefix}-jobs-help` }));
     }
@@ -14100,7 +14351,12 @@ const adaptive = (() => {
   function report(cls, view, prefix, analyticsView = false) {
     const history = analyticsView && historyOnly;
     const source = !analyticsView ? 'classes' : history ? 'history' : 'trial';
-    const [text, warning] = decision(view, source);
+    const status = view.automatic && automaticStatus(view);
+    const pinnedInvalid = view.automatic?.pinnedOutcome === 'invalid' && view.prior?.invalid && status.invalidPair &&
+      view.prior?.saved === status.invalidPair[0] && view.prior.candidate === status.invalidPair[1];
+    const [text, warning] = status && !view.paused && !view.trial?.reversed
+      ? [[status.title, status.field === 'Next test' && status.value !== 'None' && 'Next test · ' + status.value,
+        status.reason, status.detail].filter(Boolean).join(' · '), false] : decision(view, source);
     const trial = view.trial;
     const active = currentTrial(view);
     const label = cls + ', route ' + (view.routeIndex + 1);
@@ -14113,6 +14369,7 @@ const adaptive = (() => {
           (source === 'trial' || active) && levelDisclosure(trial, prefix + '-level')),
         !analyticsView && link('History →', () => openResults(cls, true, view.routeIndex),
           { id: prefix + '-history', 'aria-label': 'History for ' + label })),
+      analyticsView && view.automatic?.pinned && el('b', { class: 'adp-mini' }, 'Pinned to ' + pairText(view.automatic.pinned, view.eligibility)),
       !analyticsView && !active && !view.eligibility.ok && el('p', { class: 'adp-minor' }, explanation(view)[1]),
       !analyticsView && !active && view.eligibility.ok && requested(view.eligibility) && [
         levelDisclosure(view.eligibility, prefix + '-setup-level'),
@@ -14120,8 +14377,9 @@ const adaptive = (() => {
       trio(view, source),
       source === 'trial' && requested(view.trial) && [!view.trial.closed && progress(view), levelsCheck(view)],
       view.prior && el('div', { class: 'row wrap adp-minor' }, `Earlier trial · ${providers[view.prior.provider]} · ${view.prior.model} · ` +
-        `${name(view.prior.saved)} vs ${name(view.prior.candidate)} · ${range(view.prior.started, view.prior.closed.at)}`,
-        view.prior.invalid && ` · Trial invalid · ${view.prior.invalid.wins} of ${view.prior.invalid.complete} pairs · No winner`,
+        (pinnedInvalid ? '' : `${name(view.prior.saved)} vs ${name(view.prior.candidate)} · `) + range(view.prior.started, view.prior.closed.at),
+        pinnedInvalid ? invalidDetails(view, prefix, status.invalidPair, true)
+          : view.prior.invalid && ` · Trial invalid · ${view.prior.invalid.wins} of ${view.prior.invalid.complete} pairs · No winner`,
         levelDisclosure(view.prior, prefix + '-prior')),
       analyticsView && view.source?.kind === 'custom' && el('p', { class: 'adp-minor' }, el('strong', {}, 'Custom'), ' · ' + customText),
       view.source?.kind === 'pending' && el('p', { class: 'adp-warn' }, 'Stop & revert all didn’t finish here. Use Try again or Stop & revert.'),
@@ -14186,7 +14444,10 @@ const adaptive = (() => {
       if (views.get(cls) !== current) return;
       const stale = error.status === 409;
       const uncertain = !error.status || error.status >= 500;
-      const text = stale ? action.action === 'restart' ? 'The route or its levels changed. Review the latest settings.' : error.message
+      const text = stale && (action.action === 'policy' || action.mode === 'automatic' || view.configuredMode === 'automatic')
+        ? 'Settings changed. Review the latest values and try again.'
+        : error.status === 400 && action.policy === 'pin' ? 'That pair isn’t available. Choose another pair.'
+        : stale ? action.action === 'restart' ? 'The route or its levels changed. Review the latest settings.' : error.message
         : uncertain ? action.action === 'restart' || !error.status ? 'Couldn’t confirm the change. Reload results.' : error.message
         : action.action === 'restart' ? 'Choose a supported level next to ' + name(view.routes[action.routeIndex].saved) + '.' : error.message;
       if (visible()) announce(text, byId('alerter'));
@@ -14211,6 +14472,12 @@ const adaptive = (() => {
     if (event.key !== 'Escape' || event.defaultPrevented || dialog.open || openMenu || usagePopOpen) return;
     event.preventDefault();
     const original = classOrigins.get(cls);
+    if (original && stateFor(original).policy) {
+      const { index, kind } = stateFor(original).policy;
+      stateFor(original).policy = undefined;
+      refresh((index ? 'adaptive-route-' + index : 'adaptive') + '-' + kind);
+      return;
+    }
     if (original && stateFor(original).restarts?.size) return;
     if (original && stateFor(original).draft !== undefined) cancel(original, 'adaptive');
     else { mobileList = true; render('class-select-' + draft.classes.indexOf(cls)); }
@@ -14269,8 +14536,9 @@ const adaptive = (() => {
       return el('section', attrs, 'Save this route to see Adaptive Thinking.');
     }
     if (!view || view.error || current.error) return el('section', { ...attrs, hidden: true });
+    if (view.automatic) return el('section', attrs, notice(original, index), automaticReport(original, view, prefix));
     return el('section', attrs, notice(original, index), report(original, view, prefix),
-      invalidTrial(view) && restartForm(original, view, prefix, current),
+      current.view.configuredMode === 'experiment' && invalidTrial(view) && restartForm(original, view, prefix, current),
       !readOnly() && automaticSetup(original, view, prefix));
   }
 
@@ -14356,7 +14624,7 @@ const adaptive = (() => {
     const locked = (index >= 2 && view.routes.some(r => r.mode !== 'off')) || view.source.kind === 'pending';
     const chosen = local.draft === 2 && !eligible.length ? index : local.draft ?? index;
     const picks = local.levels ??= new Map();
-    const disabled = pos => pos !== index && (locked || pos === 3 || pos === 2 && (!eligible.length || index === 1));
+    const disabled = pos => pos !== index && (view.source.kind === 'pending' || locked && pos !== 3 || pos === 2 && (!eligible.length || index === 1));
     const first = eligible[0];
     const cancelButton = button('Cancel', () => cancel(cls, prefix), { id: prefix + '-cancel' });
     let extra;
@@ -14381,6 +14649,11 @@ const adaptive = (() => {
       }), el('p', { class: 'adp-minor' }, 'Random order · Up to 100 pairs or 30 days of active time · Each job runs once'),
       rulesBlock(prefix + '-rules'), el('div', { class: 'row wrap' }, cancelButton,
         button('Start experiment', start, { class: 'btn pri', id: prefix + '-start', disabled: busy || !pick(first) })));
+    } else if (chosen === 3 && index !== 3) {
+      extra = el('div', { class: 'row wrap' }, cancelButton,
+        button(current.busy ? 'Saving…' : 'Enable Automatic', () => act(cls,
+          { action: 'mode', mode: 'automatic', confirm: true }, 'Automatic is on.', prefix + '-heading'),
+          { class: 'btn pri', id: prefix + '-confirm-automatic', disabled: busy }));
     } else if (chosen !== index) {
       extra = el('div', { class: 'row wrap' }, cancelButton, chosen === 0
         ? button('Use Off', () => stopClass(cls, view), { class: 'btn pri', disabled: busy })
@@ -14399,7 +14672,7 @@ const adaptive = (() => {
               refresh(prefix + '-mode-' + key);
             } }), el('span', {}, label)))),
       el('p', { class: 'adp-minor', id: prefix + '-eligibility' }, modeList[chosen][2] + ' Route order and overrides stay as saved.',
-        (locked || index === 1) && ' Use Stop & revert before switching modes.'),
+        (locked || index === 1) && chosen !== 3 && ' Use Stop & revert before switching to Off, Recommend or Experiment.'),
       extra,
     ];
   }
@@ -14490,7 +14763,7 @@ const adaptive = (() => {
     const early = complete < 10 && status === 'pending';
     const verdict = early ? 'Checked from 10 pairs' : { passed: 'Yes', pending: 'Not yet', invalid: 'No' }[status];
     // Round conservatively so a failed threshold never looks like a pass.
-    const median = medianLift == null ? '—' : (medianLift > 0 ? '+' : '') + Math.floor(medianLift * 100) + '%';
+    const median = medianText(medianLift);
     const probability = p == null ? '—' : p < 0.001 ? '< 0.001' : (Math.ceil(p * 1000) / 1000).toFixed(3);
     const ties = complete - nonTies;
     const helper = early ? `No winner until ${high} consistently uses more ${tokenLabel(trial)} than ${low}.`
@@ -14689,11 +14962,12 @@ const adaptive = (() => {
     if (historyOnly) body = historyCard(view);
     else if (view.trial?.closed && view.result) body = evidenceCards(view);
     else if (view.trial && !view.trial.closed) {
-      body = el('section', { class: 'card adp adp-card' }, el('h2', {}, 'Insufficient evidence'), !requested(view.trial) && progress(view),
+      body = el('section', { class: 'card adp adp-card' },
+        el('h2', {}, view.automatic && running(view) ? 'Trial in progress' : 'Insufficient evidence'), !requested(view.trial) && progress(view),
         el('p', { class: 'adp-minor' }, 'The trial is incomplete. No early winner.'), rulesBlock('adaptive-progress-rules'));
     } else {
       body = el('section', { class: 'card adp adp-card' }, el('h2', {}, 'No trial yet'),
-        el('p', { class: 'adp-minor' }, 'Start an experiment in Classes to compare eligible jobs.'));
+        el('p', { class: 'adp-minor' }, view.automatic ? 'Automatic uses eligible jobs only.' : 'Start an experiment in Classes to compare eligible jobs.'));
     }
     return el('div', attrs,
       el('section', { class: 'card adp adp-card', 'aria-labelledby': prefix + '-heading' },
@@ -14706,7 +14980,7 @@ const adaptive = (() => {
         el('div', { class: 'adp-status' }, switcher),
         !historyOnly && view.trial && el('p', { class: 'adp-minor' }, trialTime(view.trial)),
         notice(cls), notice(cls, view.routeIndex), report(cls, view, prefix, true)),
-      automaticChanges(current.view), body);
+      automaticChanges(historyOnly ? view : current.view, historyOnly), body);
   }
 
   function undoText(cls, saved, workspaceMode) {
@@ -14714,17 +14988,35 @@ const adaptive = (() => {
       ? 'Automatic is still on for the other classes.' : 'It’s now Custom.');
   }
 
-  function automaticChanges(view) {
-    if (!view.changes?.length && view.workspace !== 'automatic') return null;
+  function automaticChanges(view, history = false) {
+    if (!view.changes?.length && !view.automatic && view.workspace !== 'automatic') return null;
     return el('section', { class: 'adp card adp-card events' },
-      el('h2', { id: 'changesTitle', tabindex: -1 }, 'Automatic changes'),
-      !view.changes?.length && el('p', { class: 'adp-minor' }, 'No automatic changes yet. Each switch to a winner, and each switch back, shows here.'),
+      el('h2', { id: 'changesTitle', tabindex: -1 }, history ? 'Route history' : 'Automatic changes'),
+      !view.changes?.length && el('p', { class: 'adp-minor' }, 'No automatic changes yet.'),
       view.changes?.map((event, index) => {
+        const route = view.class === event.class ? view.routes?.[event.routeIndex] ?? view : undefined;
+        if (event.reason === 'trial_start' || event.reason === 'trial_stop') {
+          const start = event.reason === 'trial_start';
+          const outcome = { winner: 'Winner', held: 'Saved level held', no_winner: 'No winner',
+            invalid: 'Invalid · No winner', timeout: 'Too few comparable runs', stopped: 'Stopped' }[event.outcome];
+          const explanation = !start && event.cause === 'pin' ? 'You pinned a different pair.'
+            : [automaticReason(event.cause, event.level), outcome].filter(Boolean).join(' · ');
+          return el('div', { class: 'event' },
+            el('div', { class: 'adp-flow' },
+              el('span', { class: 'muted' }, localDate(event.at)), el('b', {}, event.class),
+              el('span', {}, 'Route ' + (event.routeIndex + 1) + ' · ' + providers[event.provider] + ' · ' + event.model),
+              requested(event) ? levelDisclosure(event, 'event-' + index) : 'Confirmed'),
+            el('div', { class: 'adp-flow' },
+              el('b', {}, start ? 'Trial started' : 'Trial stopped'),
+              el('span', {}, pairText(event.pair, route?.eligibility)),
+              el('span', { class: 'muted' }, explanation)));
+        }
         const saved = name(event.saved);
         const level = name(event.level);
-        const why = { invalid: 'Levels stopped differing', quality: level + ' fell below the quality limit', undo: 'You chose Undo · Now Custom',
-          stop: 'Stopped on this class', stop_all: 'Stop & revert all', route_changed: 'Saved route changed' }[event.reason]
-          ?? 'All classes set to ' + modeName(event.reason);
+        const why = event.reason === 'pin' ? 'Pinned to ' + pairText(event.pair, route?.eligibility)
+          : modeList.some(([mode]) => mode === event.reason) ? 'All classes set to ' + modeName(event.reason)
+          : ({ invalid: 'Levels stopped differing', quality: level + ' fell below the quality limit',
+            undo: 'You chose Undo', stop: 'Stopped on this class' })[event.reason] ?? automaticReason(event.reason, event.level);
         const line = event.reason === 'resumed' ? `Resumed automatically: ${providers[event.provider]} back to ${Math.round(event.remaining)}%`
           : event.reason === 'winner' ? saved + ' → ' + level + ' · Trial winner' : 'back to ' + saved + ' · ' + why;
         const help = 'undo-explain-' + index;
@@ -14737,12 +15029,17 @@ const adaptive = (() => {
             resultsRoute = event.routeIndex;
             await load(event.class);
             // The event's revision must still own the decision, even after switching classes.
-            if (views.get(event.class)?.view?.revision !== event.revision) return;
-            await act(event.class, { action: 'undo', routeIndex: event.routeIndex }, undoText(event.class, saved, view.workspace), 'changesTitle');
+            if (views.get(event.class)?.view?.revision !== event.revision) {
+              const text = 'Settings changed. Review the latest values and try again.';
+              stateFor(event.class).notice = { text, error: true };
+              announce(text, byId('alerter'));
+              refresh('changesTitle');
+              return;
+            }
+            await act(event.class, { action: 'undo', routeIndex: event.routeIndex }, 'Saved level restored. Route excluded.', 'adaptive-results-heading');
           }, { id: `adaptive-change-undo-${event.class}-${event.revision}-${event.routeIndex}`,
             'aria-label': 'Undo for ' + event.class + ', route ' + (event.routeIndex + 1), 'aria-describedby': help + (requested(event) ? ' ' + help + '-basis' : ''), disabled: readOnly() })),
-          event.live && el('p', { class: 'adp-minor', id: help }, el('b', {}, 'Undo'),
-            ` goes back to ${saved} for ${event.class} and marks it Custom, so Automatic leaves it alone.`));
+          event.live && el('p', { class: 'adp-minor', id: help }, undoHelp(saved, event.routeIndex)));
       }));
   }
 
@@ -14853,7 +15150,9 @@ const adaptive = (() => {
         setRunNotice(run.class, edit);
         // Feedback stays on this job even after its trial is gone.
         const view = attempt?.adaptive && trial && route !== undefined ? originalTrial(await load(run.class)) : undefined;
-        const next = view && view.mode !== 'off' ? decision(view)[0] : '';
+        // Automatic can retain a stopped comparison during cooldown. Its evidence is
+        // still available, but feedback on that trial cannot predict the next job.
+        const next = view && view.mode !== 'off' && view.trial.closed?.reason !== 'stopped' ? decision(view)[0] : '';
         const text = next ? `${message} ${next}` : message;
         if (latest()) {
           setRunNotice(run.class, edit, { run: run.run, text });

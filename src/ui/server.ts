@@ -187,7 +187,8 @@ function workspaceRequest(input: Record<string, unknown>): WorkspaceAction | { a
 
 function adaptiveRequest(input: Record<string, unknown>): { name: string; revision: number; configRevision: string; action: Action } {
   const { revision, configRevision, action, mode, levels, evidence, confirm } = input;
-  const fields = action === 'restart' ? ['levels', 'confirm', 'catalogRevision']
+  const fields = action === 'policy' ? ['policy', 'confirm', ...(input.policy === 'pin' ? ['levels', 'catalogRevision'] : [])]
+    : action === 'restart' ? ['levels', 'confirm', 'catalogRevision']
     : action === 'mode' ? mode === 'experiment' ? ['mode', 'levels', 'confirm', 'catalogRevision', 'routePairs']
     : mode === 'automatic' ? ['mode', 'evidence', 'confirm', 'routePairs'] : ['mode']
     : action === 'apply' || action === 'dismiss' ? ['evidence'] : [];
@@ -207,6 +208,16 @@ function adaptiveRequest(input: Record<string, unknown>): { name: string; revisi
     return true as const;
   };
   switch (action) {
+    case 'policy': {
+      const { policy, catalogRevision } = input;
+      if (input.routeIndex === undefined || (policy !== 'auto' && policy !== 'pin' && policy !== 'exclude')) {
+        throw new HttpError(400, 'Choose a route and policy.');
+      }
+      if (policy !== 'pin') return { ...base, action: { action, routeIndex, policy, confirm: confirmed() } };
+      if (!Array.isArray(levels) || levels.length !== 2 || !levels.every(isLevel) ||
+          typeof catalogRevision !== 'string' || !/^[a-f0-9]{64}$/.test(catalogRevision)) throw new HttpError(400, 'Choose a checked pair.');
+      return { ...base, action: { action, routeIndex, policy, levels, catalogRevision, confirm: confirmed() } };
+    }
     case 'restart':
     case 'mode':
       if (action === 'mode' && mode === 'recommend') return { ...base, action: { action, mode } };
@@ -220,7 +231,7 @@ function adaptiveRequest(input: Record<string, unknown>): { name: string; revisi
         return { ...base, action: action === 'restart' ? { action, ...pair }
           : { action, mode: 'experiment', ...pair, routePairs: routePairs(input.routePairs) } };
       }
-      if (mode === 'automatic') return { ...base, action: { action, mode, routeIndex, routePairs: routePairs(input.routePairs), evidence: evidenceId(), confirm: confirmed() } };
+      if (mode === 'automatic') return { ...base, action: { action, mode, routeIndex, routePairs: routePairs(input.routePairs), evidence: evidence === undefined ? undefined : evidenceId(), confirm: confirmed() } };
       throw new HttpError(400, 'Unknown mode. Use Stop & revert to turn Adaptive Thinking off.');
     case 'apply':
     case 'dismiss':

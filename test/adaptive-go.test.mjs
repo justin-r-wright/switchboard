@@ -389,6 +389,8 @@ async function checkAutomatic(t, major) {
   })).status;
   await get('models?account=go');
   await get('doctor');
+  const before = await get('adaptive/availability');
+  assert.equal(await put('adaptive/all', { mode: 'experiment', keep: true, pairs: {}, confirm: true, revision: before.revision }), 200);
   const { revision } = await get('adaptive/availability');
   assert.equal(await put('adaptive/all', { mode: 'automatic', keep: true, pairs: {}, confirm: true, revision }), 200);
   meter('rolling', undefined);

@@ -169,7 +169,7 @@ export function attemptFor(run: RunLog, binding?: Binding, trial?: Trial): Route
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-function completed(run: RunLog, attempt: RouteLog) {
+export function completed(run: RunLog, attempt: RouteLog) {
   return run.outcome === 'ok' && !run.cancelled && !attempt.handoff && !attempt.adaptiveExcluded && attempt.outcome === 'ok' &&
     run.attempts.filter(a => a.outcome === 'ok').length === 1;
 }
@@ -226,7 +226,7 @@ export function activeEvidence(records: Iterable<Evidence>) {
   return { verdicts, fixes };
 }
 
-function combine(records: Evidence[]): { verdict: JobResult['verdict']; sources: EvidenceSource[] } {
+export function combine(records: Evidence[]): { verdict: JobResult['verdict']; sources: EvidenceSource[] } {
   const values = new Set(records.map(record => record.verdict));
   const sources = [...new Set(records.map(record => record.source))];
   if (!values.size) return { verdict: null, sources };
@@ -358,7 +358,7 @@ export function gates(candidate: Arm, saved: Arm, jobs: JobResult[], sample: (ar
   });
   const sparse = sample(candidate) < trialPairs || sample(saved) < trialPairs;
   const covered = !sparse && coverage.every(value => value !== null && value >= minimumCoverage) &&
-    coverageGap !== null && coverageGap <= maximumCoverageGap;
+    coverageGap !== null && coverageGap <= maximumCoverageGap + 1e-12;
   const groupsOk = groups.length > 0 && groups.every(group => group.ok);
   const candidateRate = rate(candidate);
   const savedRate = rate(saved);

@@ -206,7 +206,7 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
         uncertainActions: job.omitContent ? undefined : attempt.uncertainActions?.map(hashSessionEchoes),
       })) });
       for (const attempt of log.attempts) {
-        if (attempt.adaptive?.basis === 'requested') await adaptiveAppended(log.class, attempt).catch(() => {});
+        if (attempt.adaptive || (attempt.outcome === 'ok' && attempt.routeKey && !attempt.adaptiveExcluded)) await adaptiveAppended(log.class, attempt).catch(() => {});
       }
       retireCheckpoint(checkpoint);
     } finally {

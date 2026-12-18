@@ -162,9 +162,14 @@ test('Claude group eligibility, exact model, observed history and assigned pair 
     assert.match(open, /quality and time checks decide/);
     const proxy = results.getByText('Output tokens as a proxy');
     await checkDisclosureHeights('#adaptive-results', 'Trial results', 2);
+    // History replaces the results panel when it arrives. Space activates on keyup,
+    // so let that redraw finish before exercising the same disclosure twice.
+    await page.getByText('Loading run history…', { exact: true }).waitFor({ state: 'hidden' });
     await proxy.press('Enter');
+    await results.locator('#adaptive-proxy[open] p').waitFor();
     assert.match(await results.innerText(), /Longer answers raise them too/);
     await proxy.press('Space');
+    await results.locator('#adaptive-proxy:not([open])').waitFor();
     assert.doesNotMatch(await results.innerText(), /Longer answers raise them too/);
     assert.match(await show(20, 0), /Trial invalid[\s\S]*20 tied[\s\S]*No winner. High runs next/);
     assert.equal(await results.locator('#adaptive-results-apply,#adaptive-results-resume').count(), 0);

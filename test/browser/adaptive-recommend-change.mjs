@@ -173,7 +173,12 @@ test('Recommend belongs to the current saved primary, with or without an earlier
       await capturePanel(page, width, key+'1');
       await setEffort(page,level);
       const changed = await read(page,key+'2');
-      check(key+'2 Saving a changed primary turns that route Off',
+      if (start === 'automatic') {
+        check(key+'2 Automatic keeps permission but drops the previous decision',
+          changed.configured === 'automatic' && changed.choice === 'automatic' && !changed.oldTrial, changed);
+        await page.locator('#adaptive-stop').press('Enter');
+        await page.locator('#adaptive-mode-off:checked').waitFor();
+      } else check(key+'2 Saving a changed primary turns that route Off',
         changed.mode==='off' && changed.next===level && changed.choice===changed.configured, changed);
       if(start !== 'fresh') {
         const put = await optIn(page);

@@ -59,7 +59,7 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
       for (const id of ['allExperiment', 'allAutomatic']) {
         await page.locator('#' + id).press('Enter');
         const row = page.locator('dialog li:has([aria-label="Include sample-8"])');
-        assert.equal(await row.locator('.cause').innerText(), 'Recommend until ready · ' + text);
+        assert.equal(await row.locator('.cause').innerText(), (id === 'allAutomatic' ? 'Unavailable · ' : 'Recommend until ready · ') + text);
         assert.equal(await row.locator('.adp-requested').count(), 0);
         await page.keyboard.press('Escape');
       }
@@ -136,7 +136,7 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
           await shot('group-version', panel);
         }
       }
-      assert.equal(await panel.locator('#adaptive-mode-automatic').isDisabled(), true);
+      assert.equal(await panel.locator('#adaptive-mode-automatic').isDisabled(), false);
       if (i < 2) {
         await page.locator('#adaptive-mode-experiment').press('Space');
         const choices = panel.locator('input[name=adaptive-levels]');
@@ -218,8 +218,8 @@ test('healthy 15-class profile exposes five requested comparisons and keeps Pers
         assert.match(await row.innerText(), /Custom · Off/);
       }
       assert.match(await sheet.locator('header').innerText(), /13 of 15 included/);
-      assert.match(await sheet.locator('#summaryAll').textContent(), /10 trials start now 3 use Recommend 2 Custom/);
-      assert.match(await sheet.locator('#commitAll').innerText(), /10 trials/);
+      assert.match(await sheet.locator('#summaryAll').textContent(), id === 'allAutomatic' ? /10 routes waiting · 0 trials running/ : /10 trials start now 3 use Recommend 2 Custom/);
+      assert.match(await sheet.locator('#commitAll').innerText(), id === 'allAutomatic' ? /Turn on Automatic/ : /10 trials/);
       if (process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) await page.screenshot({
         path: join(process.env.SWITCHBOARD_BROWSER_SCREENSHOTS, id + '-excluded-' + width + '.png') });
       assert.equal(await summaries.count(), 2);
@@ -245,7 +245,7 @@ test('healthy 15-class profile exposes five requested comparisons and keeps Pers
       if (process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) await page.screenshot({
         path: join(process.env.SWITCHBOARD_BROWSER_SCREENSHOTS, id + '-requested-' + width + '.png') });
       await include(8).press('Space');
-      assert.ok(await radios.last().isChecked() && await radios.last().isEnabled());
+      assert.ok(await radios.nth(1).isChecked() && await radios.nth(1).isEnabled());
       await page.keyboard.press('Escape');
       assert.equal(await page.evaluate(() => document.activeElement.id), id);
     }
@@ -264,13 +264,13 @@ test('healthy 15-class profile exposes five requested comparisons and keeps Pers
     for (const id of ['allExperiment', 'allAutomatic']) {
       await page.locator('#' + id).press('Enter');
       assert.ok(await sheet.locator('#keep').isChecked());
-      assert.match(await sheet.locator('#summaryAll').textContent(), /10 existing trials 2 Custom/);
+      assert.match(await sheet.locator('#summaryAll').textContent(), id === 'allAutomatic' ? /10 routes waiting · 0 trials running/ : /10 trials start now/);
       assert.equal(await sheet.locator('.review-route .adp-requested').count(), 5);
       for (const i of [8, 14]) assert.ok(!await include(i).isChecked());
       await sheet.locator('#replace').check();
-      assert.match(await sheet.locator('#summaryAll').textContent(), /2 trials start now/);
+      assert.match(await sheet.locator('#summaryAll').textContent(), id === 'allAutomatic' ? /12 routes waiting/ : /12 trials start now/);
       await sheet.locator('#keep').check();
-      assert.equal(await sheet.locator('.trialPair input[type=radio]:enabled').count(), 0);
+      assert.equal(await sheet.locator('.trialPair').filter({ has: page.locator('input:enabled') }).count(), 10);
       await include(9).uncheck();
       assert.match(await sheet.locator('.impact').innerText(), /Unconfirmed/);
       await page.keyboard.press('Escape');
