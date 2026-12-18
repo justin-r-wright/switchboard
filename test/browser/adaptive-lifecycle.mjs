@@ -7,6 +7,15 @@ import { runClass } from '../../dist/router.js';
 import { fillComparison, writeState } from '../adaptive-fixtures.mjs';
 import { withOperator } from './operator.mjs';
 
+async function openEvidence(page, control) {
+  await page.locator('#' + control).press('Enter');
+  // Analytics draws the cached route first, then replaces the entire panel
+  // when run history arrives. Measure and capture only the finished render.
+  await page.locator('#adaptive-results').waitFor();
+  await page.getByText('Loading run history…', { exact: true }).waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#retry-analytics').count(), 0);
+}
+
 test('Automatic waits for work, persists policies and rejects stale pins', async t => {
   await withOperator(t, async ({ page, open, view, press, state, capture, errors }) => {
     const cards = page.locator('.adp-route');
@@ -148,14 +157,14 @@ test('Automatic keeps the winner separate from the remaining comparison and its 
     await dispatch();
     await open();
     assert.match(await primary.innerText(), /High vs XHigh.*Checking the remaining neighbour/s);
-    await press('adaptive-results');
+    await openEvidence(page, 'adaptive-results');
     assert.equal(await result.innerText(), 'Trial in progress');
     assert.match(await results.locator('.events').innerText(), /Trial started.*High vs XHigh.*Checking the remaining neighbour/s);
     assert.doesNotMatch(await results.innerText(), /Insufficient evidence|Rechecking the last winner/);
     await capture('follow-up');
     await complete(10);
     await open();
-    await press('adaptive-results');
+    await openEvidence(page, 'adaptive-results');
     assert.equal(await result.innerText(), 'High held against XHigh');
     assert.equal(await results.locator('.adp-next').innerText(), 'Medium');
     await capture('held');
@@ -165,7 +174,7 @@ test('Automatic keeps the winner separate from the remaining comparison and its 
     const restore = () => writeState(state, runs, settled);
     const checkLogs = async (key, why) => {
       await open();
-      await press('adaptive-history');
+      await openEvidence(page, 'adaptive-history');
       const log = results.locator('.events');
       for (const heading of ['Route history', 'Automatic changes']) {
         await log.getByText(heading).waitFor();
@@ -246,7 +255,7 @@ test('a pin restores saved without adopting the other winner, and only the curre
     await card.getByText('XHigh won').waitFor();
     await get('doctor');
     await open();
-    await press('adaptive-history');
+    await openEvidence(page, 'adaptive-history');
     for (const tab of ['history', 'analytics']) {
       if (tab === 'analytics') await press('adaptive-results-trial');
       const wins = log.locator('.event').filter({ hasText: 'Trial winner' });
@@ -272,7 +281,7 @@ test('a pin restores saved without adopting the other winner, and only the curre
       assert.equal(await card.getByRole('button', { name: /Undo/ }).count(), 0);
       await capture(card, step);
     }
-    await press('adaptive-results');
+    await openEvidence(page, 'adaptive-results');
     assert.equal(await results.locator('.adp-trio div:last-child dd').innerText(), 'XHigh');
     assert.match(await results.innerText(), /XHigh used 30% less time/);
     assert.equal(await results.getByRole('button', { name: /Undo/ }).count(), 0);
@@ -330,7 +339,7 @@ test('Automatic separates past evidence, live progress, next dispatch and schedu
     await primary.getByText(/High produced more output in 13 of 20 pairs. No winner/).waitFor();
     assert.match(await primary.locator('.adp-invalid').innerText(), /Median lift \+30% · p = 0\.13 · Required p ≤ 0\.05/);
     await capture('testing-open');
-    await press('adaptive-history');
+    await openEvidence(page, 'adaptive-history');
     const log = page.locator('.events');
     for (const heading of ['Route history', 'Automatic changes']) {
       await log.getByText(heading).waitFor();
