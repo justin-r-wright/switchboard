@@ -6,7 +6,7 @@ import type { Class, Config } from './types.js';
 export const day = 86_400_000;
 export const triggers = ['model', 'cli', 'catalog', 'quality', 'mix', 'age'] as const;
 export const outcomes = ['winner', 'held', 'no_winner', 'invalid', 'timeout', 'stopped'] as const;
-export const reasons = [...triggers, 'pin', 'only', 'lower', 'history', 'held', 'invalid', 'no_winner', 'winner'] as const;
+export const reasons = [...triggers, 'pin', 'only', 'lower', 'history', 'held', 'invalid', 'no_winner', 'winner', 'remaining'] as const;
 type Trigger = typeof triggers[number];
 type Reason = typeof reasons[number];
 type Outcome = typeof outcomes[number];
@@ -136,8 +136,11 @@ export function plan(cycle: Cycle, saved: string, eligibility: Eligibility, tria
   const candidate = active?.candidate ?? winner ?? suggested ?? pending[0];
   const next = pending.find(level => level !== candidate);
   const prior = previous?.outcome;
+  // A win can leave a different neighbour to compare against the saved level.
+  const followUp = prior === 'winner' && candidate ? 'remaining' :
+    prior === 'held' || prior === 'invalid' || prior === 'winner' ? prior : 'no_winner';
   const reason = active ? cycle.reason ?? 'only' : queued ?? (pin ? 'pin' : winner ? 'winner' : suggested ? 'history' :
-    prior ? prior === 'held' || prior === 'invalid' || prior === 'winner' ? prior : 'no_winner' : choices.length > 1 ? 'lower' : 'only');
+    prior ? followUp : choices.length > 1 ? 'lower' : 'only');
   const view = { ...base, reason, pair: candidate ? pair(candidate) : undefined, nextPair: next ? pair(next) : undefined };
   if (pause || !eligibility.ok || !choices.length) {
     const unavailable = !pause && (eligibility.ok || ['singleton', 'group_levels', 'unsupported', 'default', 'unranked', 'ultra', 'persistent'].includes(eligibility.reason ?? ''));

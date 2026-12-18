@@ -188,9 +188,14 @@ test('confirmed hold, two winners, incomplete feedback and timeouts keep indepen
   await dispatch();
   await complete(f, { savings: 15 });
   assert.equal(view().next, 'medium');
+  assert.equal(view().automatic.reason, 'remaining');
   check.now += day;
+  assert.equal(view().automatic.reason, 'remaining');
   await dispatch();
   assert.equal(view().next, 'random');
+  assert.deepEqual(view().automatic.pair, ['high', 'xhigh']);
+  assert.equal(view().automatic.reason, 'remaining');
+  assert.equal(view().changes.find(e => e.reason === 'trial_start').cause, 'remaining');
   await complete(f, { savings: 30 });
   assert.equal(view().next, 'xhigh');
   check.catalog[0].cliVersion = '1.0.1';
