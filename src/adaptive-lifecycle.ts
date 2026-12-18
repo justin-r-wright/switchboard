@@ -11,7 +11,7 @@ type Trigger = typeof triggers[number];
 type Reason = typeof reasons[number];
 type Outcome = typeof outcomes[number];
 type Pair = [string, string];
-type Result = { id: string; candidate: string; outcome: Outcome; at: string };
+type Result = { id: string; candidate: string; outcome: Outcome; at: string; retired?: true };
 export type Cycle = {
   context?: { neighbours: string[]; model: string; versions?: string[]; catalog: string };
   pin?: string;
@@ -122,7 +122,8 @@ export function plan(cycle: Cycle, saved: string, eligibility: Eligibility, tria
   applied: boolean, pause: string | undefined, busy: boolean, now: number, history: () => string | null): Automatic {
   const { pin, excluded, attempts, queued, preferred, lastClose } = cycle;
   const pair = (level: string): Pair => [saved, level];
-  const previous = pin && !queued ? attempts.find(a => a.candidate === pin) ?? attempts.at(-1) : attempts.at(-1);
+  // A pin changes future choices, never the identity of the last completed trial.
+  const previous = attempts.at(-1);
   const base = { pinned: pin ? pair(pin) : null, excluded: !!excluded,
     previous: previous && { pair: pair(previous.candidate), outcome: previous.outcome } };
   if (excluded) return { ...base, state: 'excluded', reason: 'exclude' };
@@ -147,8 +148,12 @@ export function plan(cycle: Cycle, saved: string, eligibility: Eligibility, tria
     return { ...view, state: unavailable ? 'unavailable' : 'paused', reason: pause ?? eligibility.reason ?? 'unsupported' };
   }
   if (active) return { ...view, state: full(active) ? 'finishing' : 'testing' };
-  if (!candidate) return { ...view, state: applied || attempts.some(a => a.outcome === 'held' && choices.includes(a.candidate))
-    ? 'settled' : 'inconclusive', reviewAt: lastClose && new Date(Date.parse(lastClose) + 90 * day).toISOString() };
+  if (!candidate) {
+    const conclusive = attempts.some(a => choices.includes(a.candidate) &&
+      (a.outcome === 'held' || (a.retired && a.outcome === 'winner')));
+    return { ...view, state: applied || conclusive ? 'settled' : 'inconclusive',
+      reviewAt: lastClose && new Date(Date.parse(lastClose) + 90 * day).toISOString() };
+  }
   if (lastClose && now < Date.parse(lastClose) + day) {
     return { ...view, state: 'cooldown', eligibleAt: new Date(Date.parse(lastClose) + day).toISOString() };
   }

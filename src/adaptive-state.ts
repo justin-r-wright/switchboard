@@ -175,7 +175,8 @@ function validCycle(c: unknown, trial?: Trial): c is Cycle {
       c.other.candidate === trial.candidate || c.other.saved !== trial.saved || c.other.model !== trial.model ||
       c.other.provider !== trial.provider || c.other.catalogRevision !== trial.catalogRevision)) return false;
   if (c.attempts.length && !c.lastClose) return false;
-  return c.attempts.every(a => record(a) && Object.keys(a).length === 4 && trialId(a.id) && isLevel(a.candidate) && date(a.at) &&
+  return c.attempts.every(a => record(a) && Object.keys(a).every(k => ['id','candidate','at','outcome','retired'].includes(k)) &&
+    (a.retired === undefined || a.retired === true) && trialId(a.id) && isLevel(a.candidate) && date(a.at) &&
     Date.parse(String(a.at)) <= Date.parse(String(c.lastClose)) && outcomes.some(o => o === a.outcome)) && new Set(c.attempts.map(a => a.candidate)).size === c.attempts.length &&
     new Set(c.attempts.map(a => a.id)).size === c.attempts.length;
 }
@@ -262,7 +263,7 @@ export function readAdaptive({ readOnly = true } = {}): AdaptiveFile {
         record(event) && (event.routeIndex === undefined || (Number.isSafeInteger(event.routeIndex) && Number(event.routeIndex) >= 0)) && validBasis(event) && (event.provider === undefined || trialProvider(event.provider)) && typeof event.class === 'string' && isLevel(event.saved) && isLevel(event.level) &&
         typeof event.at === 'string' && Number.isFinite(Date.parse(event.at)) && typeof event.reason === 'string' &&
         (event.reason !== 'resumed' || (typeof event.remaining === 'number' && event.remaining > 20 && event.remaining <= 100 && trialProvider(event.provider))) &&
-        (event.reason !== 'pin' || (Array.isArray(event.pair) && event.pair.length === 2 && event.pair[0] === event.saved &&
+        (event.reason !== 'pin' || (event.level !== event.saved && Array.isArray(event.pair) && event.pair.length === 2 && event.pair[0] === event.saved &&
           isLevel(event.pair[1]) && event.pair[1] !== event.saved && event.pair[1] !== event.level)) &&
         (!['trial_start', 'trial_stop'].includes(event.reason) || (trialId(event.trial) && isModel(event.model) &&
           Array.isArray(event.pair) && event.pair.length === 2 && event.pair[0] === event.saved && event.pair[1] === event.level &&
@@ -594,13 +595,15 @@ function finish(file: AdaptiveFile, name: string, index: number, state: RouteSta
   const prior = cycle.attempts.find(a => a.id === trial.id);
   if (prior) {
     if (prior.outcome !== 'timeout' && prior.outcome !== 'stopped') prior.outcome = result;
-    return;
+    return prior;
   }
   const at = trial.closed!.at;
   cycle.attempts = cycle.attempts.filter(a => a.candidate !== trial.candidate);
-  cycle.attempts.push({ id: trial.id, candidate: trial.candidate, at, outcome: result });
+  const attempt: Cycle['attempts'][number] = { id: trial.id, candidate: trial.candidate, at, outcome: result };
+  cycle.attempts.push(attempt);
   if (!cycle.lastClose || Date.parse(at) > Date.parse(cycle.lastClose)) cycle.lastClose = at;
   if (emit) event(file, name, index, trial, 'trial_stop', cause, result);
+  return attempt;
 }
 
 function retire(file: AdaptiveFile, name: string, index: number, state: RouteState, at: string, cause: string) {
@@ -689,7 +692,7 @@ function reconcileAutomatic(name: string, state: RouteState, file: AdaptiveFile,
     if (!item?.closed) continue;
     const result = trialResult({ ...state, trial: item }, file, runs, name, index)!;
     const decision = outcome(item, result);
-    finish(file, name, index, state, item, decision, item.closed.reason, !closed && item === trial);
+    const attempt = finish(file, name, index, state, item, decision, item.closed.reason, !closed && item === trial);
     if (state.applied?.level === item.candidate) {
       const drop = adoptedDrop({ ...state, trial: item }, file, result, runs, name, index);
       if (decision !== 'winner' || drop) {
@@ -705,7 +708,7 @@ function reconcileAutomatic(name: string, state: RouteState, file: AdaptiveFile,
         return changed();
       }
     }
-    if (decision === 'winner' && (!cycle.pin || cycle.pin === item.candidate) && state.dismissed !== result.evidence &&
+    if (decision === 'winner' && !attempt.retired && (!cycle.pin || cycle.pin === item.candidate) && state.dismissed !== result.evidence &&
         eligibility && supported(item, eligibility)) {
       scores.push({ candidate: item.candidate, saving: result.gates.timing.saving!, trial: item, evidence: result.evidence });
     }
@@ -773,6 +776,13 @@ function policy(file: AdaptiveFile, name: string, index: number, state: RouteSta
   if (cycle.excluded || (pin && pin !== state.applied?.level)) {
     remember(file, name, state, cycle.excluded ? 'exclude' : 'pin', at, index);
     delete state.applied;
+    // A pin cannot promote a runner-up. Keep the results for review, but don't
+    // reapply either old winner on refresh, dispatch or unpin.
+    if (pin) {
+      for (const attempt of cycle.attempts) {
+        if (attempt.outcome === 'winner') attempt.retired = true;
+      }
+    }
     if (cycle.excluded) clearPause(state, Date.parse(at));
   }
   if (choice === 'auto') delete state.undone;
@@ -1601,12 +1611,16 @@ export function adaptiveView(className: string, context: Context | ReadFacts = {
     };
   }
   const routes = target.routes.map((_, i) => routeView(i));
+  // Changes are newest first. Even the same level can win twice in one clock tick.
+  const liveRoutes = new Set<RouteState>();
   const changes = file.changes?.map(event => {
     const { class: name, routeIndex = 0, saved, level, reason, at, provider, basis, signalKind, remaining } = event;
     const owner = file.classes[name];
     const route = routeAt(owner, routeIndex);
-    const live = reason === 'winner' && route?.applied?.source === 'automatic' && route.applied.at === at &&
+    const live = reason === 'winner' && route?.applied?.source === 'automatic' && !liveRoutes.has(route) &&
+      route.applied.at === at && route.applied.level === level &&
       config.classes.some(item => item.name === name && primaryKey(config, item, routeIndex) === route.route);
+    if (live) liveRoutes.add(route);
     return { class: name, routeIndex, saved, level, reason, at, basis, provider, signalKind, remaining,
       trial: event.trial, model: event.model, pair: event.pair, cause: event.cause, outcome: event.outcome, ...(live && { live, revision: owner.revision }) };
   });

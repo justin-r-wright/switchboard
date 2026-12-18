@@ -143,9 +143,88 @@ test('a pin records the new pair separately from the retired winner, even after 
   assert.equal(pins[0].level, 'medium');
   assert.deepEqual(pins[0].pair, ['high', 'xhigh']);
   const file = readAdaptive();
-  file.changes.find(e => e.reason === 'pin').pair = ['high', 'invalid level'];
+  const pin = file.changes.find(e => e.reason === 'pin');
+  const original = { ...pin };
+  for (const patch of [{ pair: ['high', 'invalid level'] }, { level: pin.saved }, { level: pin.pair[1] }]) {
+    Object.assign(pin, original, patch);
+    writeState(f.dir, f.runs, file);
+    assert.equal(f.view().error, 'state');
+  }
+});
+
+test('pinning a matching winner preserves it and a malformed retirement flag fails closed', async t => {
+  const f = fixture(t);
+  await f.act(opt);
+  await f.dispatch();
+  await complete(f);
+  const winner = f.view();
+  await f.act({ ...route, policy: 'pin', levels: ['high', 'medium'], catalogRevision: winner.eligibility.catalogRevision });
+  assert.deepEqual(f.view().applied, winner.applied);
+  assert.equal(f.view().changes.filter(e => e.live).length, 1);
+  const file = readAdaptive();
+  file.classes.coding.cycle.attempts[0].retired = 'true';
   writeState(f.dir, f.runs, file);
   assert.equal(f.view().error, 'state');
+  await assert.rejects(f.dispatch(), /unexpected shape/);
+});
+
+test('only the latest adoption can be undone when the same level wins twice at one instant', async t => {
+  const f = fixture(t);
+  await f.act(opt);
+  await f.dispatch();
+  await complete(f);
+  const first = f.view();
+  await f.act({ ...route, policy: 'exclude' });
+  await f.act({ ...route, policy: 'auto' });
+  await enrollWaiting(() => f.check);
+  const current = f.view();
+  assert.equal(current.next, 'medium');
+  for (const log of [current.changes, current.routes[0].changes]) {
+    const winners = log.filter(e => e.reason === 'winner');
+    assert.deepEqual(winners.map(e => e.at), [first.applied.at, first.applied.at]);
+    assert.deepEqual(winners.map(e => e.revision), [current.revision, undefined]);
+    assert.deepEqual(winners.filter(e => e.live), [winners[0]]);
+  }
+  await assert.rejects(f.act({ action: 'undo' }, 'coding', first), AdaptiveConflict);
+  assert.equal(f.view().next, 'medium');
+  await f.act({ action: 'undo' });
+  assert.ok(!f.view().changes.some(e => e.live));
+});
+
+for (const source of ['route', 'bulk']) test(source + ' pin cannot adopt a previous qualifier or relabel the last trial', async t => {
+  const f = fixture(t);
+  await f.act(opt);
+  await f.dispatch();
+  await complete(f, { savings: 20 });
+  f.check.now += day;
+  await f.dispatch();
+  await complete(f, { savings: 30 });
+  const last = f.view();
+  assert.equal(last.next, 'xhigh');
+  const availabilityView = () => availability(settingsSnapshot(), () => f.check);
+  if (source === 'bulk') {
+    await setWorkspace({ action: 'set', mode: 'automatic', keep: false, pairs: { coding: 'medium' },
+      revision: availabilityView().revision }, () => f.check);
+  } else {
+    await f.act({ ...route, policy: 'pin', levels: ['high', 'medium'], catalogRevision: last.eligibility.catalogRevision });
+  }
+  await enrollWaiting(() => f.check);
+  const pinned = f.view();
+  assert.equal(pinned.next, 'high');
+  assert.equal(pinned.applied, undefined);
+  assert.ok(!pinned.changes.some(e => e.live));
+  assert.deepEqual(pinned.automatic.pinned, ['high', 'medium']);
+  assert.deepEqual(pinned.automatic.previous.pair, ['high', 'xhigh']);
+  assert.equal(pinned.trial.id, last.trial.id);
+  assert.equal(pinned.automatic.state, 'settled');
+  assert.deepEqual(availabilityView().classes[0].automatic, pinned.automatic);
+  assert.equal(await f.dispatch(), undefined);
+  await f.act({ ...route, policy: 'auto' });
+  assert.equal(f.view().next, 'high');
+  f.check.now += 90 * day;
+  assert.ok(await f.dispatch());
+  await complete(f);
+  assert.equal(f.view().applied.level, f.view().trial.candidate);
 });
 
 test('pin, stale writes, exclusion, bulk saves and stop never repeat a consumed pair', async t => {
