@@ -154,12 +154,12 @@ test('CLI latest lookup follows same-site redirects, including a moved OpenCode 
   for (const location of ['https://example.com/opencode.json', 'http://formulae.brew.sh/api/formula/opencode.json']) {
     routes.set('https://formulae.brew.sh/api/formula/opencode.json', () => moved(location));
     await assert.rejects(lookupLatest(opencode),
-      { message: 'formulae.brew.sh redirected the release lookup to another site, so Switchboard stopped.' });
+      { message: "formulae.brew.sh redirected the update check to an address Switchboard won't follow." });
   }
   routes.set('https://formulae.brew.sh/api/formula/opencode.json', () => new Response(null, { status: 302 }));
   await assert.rejects(lookupLatest(opencode), { message: 'formulae.brew.sh sent a redirect without a valid address.' });
   routes.set('https://formulae.brew.sh/api/formula/opencode.json', () => moved('/api/formula/opencode.json'));
-  await assert.rejects(lookupLatest(opencode), { message: 'formulae.brew.sh redirected the release lookup too many times.' });
+  await assert.rejects(lookupLatest(opencode), { message: 'formulae.brew.sh redirected the update check too many times.' });
 });
 
 test('CLI latest lookup names the real cause when a check fails', async t => {
@@ -170,16 +170,16 @@ test('CLI latest lookup names the real cause when a check fails', async t => {
   const certificate = Object.assign(new Error('unable to get local issuer certificate'), { code: 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY' });
   failWith(certificate);
   await assert.rejects(lookupLatest(claude), {
-    message: "Couldn't verify the security certificate for registry.npmjs.org (UNABLE_TO_GET_ISSUER_CERT_LOCALLY). " +
-      'Check your proxy and the SSL_CERT_FILE setting, then restart Switchboard.',
+    message: "Couldn't verify the certificate for registry.npmjs.org (UNABLE_TO_GET_ISSUER_CERT_LOCALLY). " +
+      "Check your proxy and any SSL_CERT_FILE in Switchboard's environment, then restart Switchboard.",
   });
   failWith(Object.assign(new Error('getaddrinfo ENOTFOUND registry.npmjs.org'), { code: 'ENOTFOUND' }));
-  await assert.rejects(lookupLatest(claude), { message: "Can't find registry.npmjs.org. Check your internet connection." });
+  await assert.rejects(lookupLatest(claude), { message: "Couldn't find registry.npmjs.org. Check your internet connection." });
   failWith(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }));
   await assert.rejects(lookupLatest(claude),
-    { message: "Can't connect to registry.npmjs.org (ECONNREFUSED). Check your internet connection or proxy." });
+    { message: "Couldn't connect to registry.npmjs.org (ECONNREFUSED). Check your internet connection or proxy." });
   failWith(new Error('other side closed'));
-  await assert.rejects(lookupLatest(claude), { message: "Couldn't reach registry.npmjs.org: other side closed" });
+  await assert.rejects(lookupLatest(claude), { message: "Couldn't reach registry.npmjs.org: other side closed. Check your internet connection or proxy." });
   globalThis.fetch = async () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); };
   await assert.rejects(lookupLatest(claude), { message: "registry.npmjs.org didn't answer within 5 seconds. Try again later." });
   globalThis.fetch = async () => new Response('missing', { status: 404 });
@@ -201,7 +201,7 @@ test('CLI versions shows the named cause on the settings card', async t => {
   const [codex] = (await versions('POST')).tools;
   assert.equal(codex.installed, '1.0.0');
   assert.equal(codex.latest, undefined);
-  assert.equal(codex.error, "Can't find registry.npmjs.org. Check your internet connection.");
+  assert.equal(codex.error, "Couldn't find registry.npmjs.org. Check your internet connection.");
 });
 
 test('Switchboard treats an empty SSL_CERT_FILE or SSL_CERT_DIR as unset', () => {

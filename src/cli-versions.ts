@@ -95,16 +95,17 @@ function lookupFailure(host: string, error: unknown): Error {
     return new Error(`${host} didn't answer within ${lookupSeconds} seconds. Try again later.`);
   }
   const code = typeof failure?.cause?.code === 'string' ? failure.cause.code : undefined;
-  if (code && offlineCodes.has(code)) return new Error(`Can't find ${host}. Check your internet connection.`);
+  if (code && offlineCodes.has(code)) return new Error(`Couldn't find ${host}. Check your internet connection.`);
   if (code && connectCodes.has(code)) {
-    return new Error(`Can't connect to ${host} (${code}). Check your internet connection or proxy.`);
+    return new Error(`Couldn't connect to ${host} (${code}). Check your internet connection or proxy.`);
   }
   if (code && certificateCodes.test(code)) {
-    return new Error(`Couldn't verify the security certificate for ${host} (${code}). ` +
-      'Check your proxy and the SSL_CERT_FILE setting, then restart Switchboard.');
+    return new Error(`Couldn't verify the certificate for ${host} (${code}). ` +
+      "Check your proxy and any SSL_CERT_FILE in Switchboard's environment, then restart Switchboard.");
   }
   const detail = typeof failure?.cause?.message === 'string' ? failure.cause.message : failure?.message;
-  return new Error(`Couldn't reach ${host}${detail ? `: ${detail}` : ''}${code ? ` (${code})` : ''}`);
+  return new Error(`Couldn't reach ${host}${detail ? `: ${detail}` : ''}${code ? ` (${code})` : ''}. ` +
+    'Check your internet connection or proxy.');
 }
 
 async function lookupResponse(url: string) {
@@ -121,9 +122,9 @@ async function lookupResponse(url: string) {
     if (!next) throw new Error(`${target.host} sent a redirect without a valid address.`);
     // A moved repository or package stays on the same site; anything else is refused.
     if (next.protocol !== 'https:' || next.host !== target.host) {
-      throw new Error(`${target.host} redirected the release lookup to another site, so Switchboard stopped.`);
+      throw new Error(`${target.host} redirected the update check to an address Switchboard won't follow.`);
     }
-    if (hops >= maxRedirects) throw new Error(`${target.host} redirected the release lookup too many times.`);
+    if (hops >= maxRedirects) throw new Error(`${target.host} redirected the update check too many times.`);
     target = next;
   }
 }
