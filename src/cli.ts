@@ -49,6 +49,11 @@ async function main(args: string[]) {
     } else if (flags.length) {
       throw new Error(usage);
     }
+    if (!stop) {
+      // The settings server outlives the shell or agent session that starts it, so drop that session's variables.
+      const { useServerEnvironment } = await import('./server-env.js');
+      useServerEnvironment();
+    }
     const { startUi, stopUi } = await import('./ui/server.js');
     if (stop) await stopUi(port);
     else await startUi({ port });
