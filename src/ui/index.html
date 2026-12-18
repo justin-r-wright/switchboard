@@ -13848,7 +13848,7 @@ const adaptive = (() => {
   }
 
   function automaticStatus(view) {
-    const { state, pair, previous, pinned, reason, reviewAt, eligibleAt, nextPair } = view.automatic;
+    const { state, pair, previous, pinned, pinnedOutcome, reason, reviewAt, eligibleAt, nextPair } = view.automatic;
     const saved = name(view.saved);
     const comparison = pairText(pair, view.eligibility);
     const last = pairText(previous?.pair, view.eligibility);
@@ -13891,8 +13891,16 @@ const adaptive = (() => {
       case 'excluded': title = 'Saved ' + saved + ' runs'; break;
     }
     const explain = ['waiting', 'queued', 'testing', 'cooldown'].includes(state) && why !== title && why;
-    return { title, field, value, detail, reason: [
-      explain && explain + '.', state === 'inconclusive' && previous?.outcome !== 'invalid' && 'Too few comparable runs.',
+    // A pin limits the conclusion to that pair. Last test still follows completion order.
+    const evidence = state === 'inconclusive' && pinned ? { pair: pinned, outcome: pinnedOutcome } : previous;
+    const invalidPair = evidence?.outcome === 'invalid' && evidence.pair;
+    let conclusion;
+    if (state === 'inconclusive') {
+      if (!invalidPair) conclusion = 'Too few comparable runs.';
+      else if (pinned) conclusion = automaticReason('invalid', null, evidence, view.eligibility) + '.';
+    }
+    return { title, field, value, detail, invalidPair, reason: [
+      explain && explain + '.', conclusion,
       then && field !== 'Then' && 'Then ' + then + '.',
     ].filter(Boolean).join(' ') };
   }
@@ -13901,22 +13909,22 @@ const adaptive = (() => {
     return lift == null ? '—' : (lift > 0 ? '+' : '') + Math.floor(lift * 100) + '%';
   }
 
-  function invalidDetails(view, prefix, inline) {
-    const { previous } = view.automatic;
-    const record = [view.trial, view.prior].find(t => t?.invalid && previous?.outcome === 'invalid' &&
-      t.saved === previous.pair[0] && t.candidate === previous.pair[1]);
+  function invalidDetails(view, prefix, invalidPair, showPair) {
+    if (!invalidPair) return null;
+    const record = [view.trial, view.prior].find(t => t?.invalid &&
+      t.saved === invalidPair[0] && t.candidate === invalidPair[1]);
     if (!record) return null;
     const { wins, complete, medianLift, p } = record.invalid;
     // Never round a failed check down to the cutoff.
     const probability = p == null ? null : p < .01 ? '< 0.01' : p > .05 && p < .055 ? '> 0.05' : '= ' + p.toFixed(2);
     const stats = [medianLift != null && 'Median lift ' + medianText(medianLift),
       probability && 'p ' + probability + ' · Required p ≤ 0.05'].filter(Boolean).join(' · ');
-    const pair = pairText(previous.pair, view.eligibility);
+    const pair = pairText(invalidPair, view.eligibility);
     const order = view.eligibility.ordered ?? view.eligibility.orders?.[0];
-    const higher = record.higher ? name(record.higher) : previous.pair.every(level => order?.includes(level))
+    const higher = record.higher ? name(record.higher) : invalidPair.every(level => order?.includes(level))
       ? pair.split(' vs ')[1] : 'The higher level';
     return kept(prefix + '-invalid', { class: 'adp-invalid' },
-      el('summary', {}, (inline ? pair + ' · Invalid' : 'Trial invalid') + ' · ' + wins + ' of ' + complete),
+      el('summary', {}, (showPair ? pair + ' · Invalid' : 'Trial invalid') + ' · ' + wins + ' of ' + complete),
       el('p', { class: 'adp-minor' }, 'Trial invalid · ' + higher + ' produced more ' +
         (record.signalKind === 'output' ? 'output' : tokenLabel(record)) + ' in ' + wins + ' of ' + complete + ' pairs. No winner.'),
       stats && el('p', { class: 'adp-minor num' }, stats),
@@ -13977,7 +13985,7 @@ const adaptive = (() => {
     const label = cls + ', route ' + (routeIndex + 1);
     const active = trial && !trial.closed;
     const inline = status.field === 'Previous result';
-    const previous = invalidDetails(view, prefix, inline);
+    const previous = invalidDetails(view, prefix, status.invalidPair, inline || automatic.pinned);
     return [
       el('div', { class: 'between wrap' }, el('div', { class: 'row wrap' }, badge(view),
         el('h3', { id: prefix + '-report', tabindex: -1 }, status.title),
@@ -14344,6 +14352,8 @@ const adaptive = (() => {
     const history = analyticsView && historyOnly;
     const source = !analyticsView ? 'classes' : history ? 'history' : 'trial';
     const status = view.automatic && automaticStatus(view);
+    const pinnedInvalid = view.automatic?.pinnedOutcome === 'invalid' && view.prior?.invalid && status.invalidPair &&
+      view.prior?.saved === status.invalidPair[0] && view.prior.candidate === status.invalidPair[1];
     const [text, warning] = status && !view.paused && !view.trial?.reversed
       ? [[status.title, status.field === 'Next test' && status.value !== 'None' && 'Next test · ' + status.value,
         status.reason, status.detail].filter(Boolean).join(' · '), false] : decision(view, source);
@@ -14367,8 +14377,9 @@ const adaptive = (() => {
       trio(view, source),
       source === 'trial' && requested(view.trial) && [!view.trial.closed && progress(view), levelsCheck(view)],
       view.prior && el('div', { class: 'row wrap adp-minor' }, `Earlier trial · ${providers[view.prior.provider]} · ${view.prior.model} · ` +
-        `${name(view.prior.saved)} vs ${name(view.prior.candidate)} · ${range(view.prior.started, view.prior.closed.at)}`,
-        view.prior.invalid && ` · Trial invalid · ${view.prior.invalid.wins} of ${view.prior.invalid.complete} pairs · No winner`,
+        (pinnedInvalid ? '' : `${name(view.prior.saved)} vs ${name(view.prior.candidate)} · `) + range(view.prior.started, view.prior.closed.at),
+        pinnedInvalid ? invalidDetails(view, prefix, status.invalidPair, true)
+          : view.prior.invalid && ` · Trial invalid · ${view.prior.invalid.wins} of ${view.prior.invalid.complete} pairs · No winner`,
         levelDisclosure(view.prior, prefix + '-prior')),
       analyticsView && view.source?.kind === 'custom' && el('p', { class: 'adp-minor' }, el('strong', {}, 'Custom'), ' · ' + customText),
       view.source?.kind === 'pending' && el('p', { class: 'adp-warn' }, 'Stop & revert all didn’t finish here. Use Try again or Stop & revert.'),
@@ -14988,6 +14999,8 @@ const adaptive = (() => {
           const start = event.reason === 'trial_start';
           const outcome = { winner: 'Winner', held: 'Saved level held', no_winner: 'No winner',
             invalid: 'Invalid · No winner', timeout: 'Too few comparable runs', stopped: 'Stopped' }[event.outcome];
+          const explanation = !start && event.cause === 'pin' ? 'You pinned a different pair.'
+            : [automaticReason(event.cause, event.level), outcome].filter(Boolean).join(' · ');
           return el('div', { class: 'event' },
             el('div', { class: 'adp-flow' },
               el('span', { class: 'muted' }, localDate(event.at)), el('b', {}, event.class),
@@ -14996,7 +15009,7 @@ const adaptive = (() => {
             el('div', { class: 'adp-flow' },
               el('b', {}, start ? 'Trial started' : 'Trial stopped'),
               el('span', {}, pairText(event.pair, route?.eligibility)),
-              el('span', { class: 'muted' }, [automaticReason(event.cause, event.level), outcome].filter(Boolean).join(' · '))));
+              el('span', { class: 'muted' }, explanation)));
         }
         const saved = name(event.saved);
         const level = name(event.level);

@@ -108,10 +108,10 @@ test('Automatic waits for work, persists policies and rejects stale pins', async
   });
 });
 
-function completeOperator(state, runs, savings) {
+function completeOperator(state, runs, options) {
   const file = readAdaptive();
   const owner = file.classes.operator;
-  const batch = fillComparison(owner, { savings });
+  const batch = fillComparison(owner, options);
   for (const run of batch.runs) {
     run.class = 'operator';
     run.attempts[0].account = 'first';
@@ -128,7 +128,7 @@ test('Automatic keeps the winner separate from the remaining comparison and its 
   await withOperator(t, async ({ page, url, root, home, state, get, view, open, press, capture, errors, width }) => {
     const runs = [];
     const complete = async savings => {
-      completeOperator(state, runs, savings);
+      completeOperator(state, runs, { savings });
       now += 4 * 3600000;
       await get('doctor');
     };
@@ -220,6 +220,12 @@ test('Automatic keeps the winner separate from the remaining comparison and its 
   });
 });
 
+async function capturePin(element, key, width) {
+  assert.ok(await element.evaluate(n => n.scrollWidth <= n.clientWidth));
+  const dir = process.env.SWITCHBOARD_BROWSER_SCREENSHOTS;
+  if (dir) await element.screenshot({ animations: 'disabled', path: join(dir, `pin-${key}-${width}.png`) });
+}
+
 test('a pin restores saved without adopting the other winner, and only the current win has Undo', async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
@@ -229,11 +235,6 @@ test('a pin restores saved without adopting the other winner, and only the curre
     const card = page.locator('.adp-route').first();
     const results = page.locator('#adaptive-results');
     const log = results.locator('.events');
-    const capture = async (element, key) => {
-      assert.ok(await element.evaluate(n => n.scrollWidth <= n.clientWidth));
-      const dir = process.env.SWITCHBOARD_BROWSER_SCREENSHOTS;
-      if (dir) await element.screenshot({ animations: 'disabled', path: join(dir, `pin-${key}-${width}.png`) });
-    };
     await open();
     await press('adaptive-mode-automatic', 'Space');
     await press('adaptive-confirm-automatic');
@@ -241,7 +242,7 @@ test('a pin restores saved without adopting the other winner, and only the curre
     for (const [savings, level] of [[20, 'medium'], [30, 'xhigh']]) {
       if (runs.length) now += 86400000;
       await dispatch();
-      completeOperator(state, runs, savings);
+      completeOperator(state, runs, { savings });
       now += 4 * 3600000;
       await get('doctor');
       assert.equal((await view()).next, level);
@@ -262,7 +263,7 @@ test('a pin restores saved without adopting the other winner, and only the curre
       assert.equal(await wins.count(), 3);
       assert.equal(await log.getByRole('button', { name: /Undo/ }).count(), 1);
       assert.equal(await wins.first().getByRole('button', { name: /Undo/ }).count(), 1);
-      await capture(log, tab);
+      await capturePin(log, tab, width);
     }
 
     now += 1000;
@@ -270,7 +271,7 @@ test('a pin restores saved without adopting the other winner, and only the curre
     await press('adaptive-pin');
     await page.keyboard.press('Space');
     await card.getByText(/Restores High/).waitFor();
-    await capture(card, 'preview');
+    await capturePin(card, 'preview', width);
     await press('adaptive-policy-save');
     await card.getByText('Pinned to Medium vs High').waitFor();
     for (const step of ['accepted', 'reloaded']) {
@@ -279,14 +280,14 @@ test('a pin restores saved without adopting the other winner, and only the curre
       assert.equal(await card.locator('.adp-trio div:last-child dd').first().innerText(), 'High vs XHigh');
       assert.match(await card.innerText(), /High vs XHigh · 100\/100 pairs · 200 jobs/);
       assert.equal(await card.getByRole('button', { name: /Undo/ }).count(), 0);
-      await capture(card, step);
+      await capturePin(card, step, width);
     }
     await openEvidence(page, 'adaptive-results');
     assert.equal(await results.locator('.adp-trio div:last-child dd').innerText(), 'XHigh');
     assert.match(await results.innerText(), /XHigh used 30% less time/);
     assert.equal(await results.getByRole('button', { name: /Undo/ }).count(), 0);
-    await capture(results.locator('section').first(), 'trial');
-    await capture(log, 'retired');
+    await capturePin(results.locator('section').first(), 'trial', width);
+    await capturePin(log, 'retired', width);
     // Saved dispatch has no adaptive override. Inspect the actual --effort sent to the fake CLI.
     const attempt = (await dispatch()).log.attempts[0];
     const requests = readFileSync(join(root, 'claude-requests.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
@@ -295,6 +296,78 @@ test('a pin restores saved without adopting the other winner, and only the curre
     assert.equal(attempt.effortConfirmed, false);
     assert.equal((await view()).next, 'high');
     assert.deepEqual(errors, []);
+  });
+});
+
+async function withPin(t, check) {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  await withOperator(t, async ctx => {
+    const { page, open, state, root, press, get, errors } = ctx;
+    const runs = [];
+    const card = page.locator('.adp-route').first();
+    const results = page.locator('#adaptive-results');
+    const compare = async options => {
+      await runClass('operator', { cwd: root, platform: 'cli', prompt: 'fixture' });
+      completeOperator(state, runs, options);
+      now += 4 * 3600000;
+      await get('doctor');
+    };
+    await open();
+    await press('adaptive-mode-automatic', 'Space');
+    await press('adaptive-confirm-automatic');
+    await page.locator('#adaptive-pin').waitFor();
+    const pin = async (key, pair) => {
+      await open();
+      await press('adaptive-pin');
+      await page.keyboard.press(key);
+      await press('adaptive-policy-save');
+      await card.getByText('Pinned to ' + pair).waitFor();
+    };
+    await check({ ...ctx, compare, pin, card, results, advanceDay: () => { now += 86400000; } });
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('pin explains the invalid pair separately from the last winner', async t => {
+  await withPin(t, async ({ compare, advanceDay, view, pin, open, page, card, results, width }) => {
+    await compare({ pairs: 20, wins: 13 });
+    advanceDay();
+    await compare({ savings: 30 });
+    assert.equal((await view()).next, 'xhigh');
+    await pin('Space', 'Medium vs High');
+    await open();
+    assert.equal((await view()).next, 'high');
+    assert.match(await card.innerText(), /Last test\s+High vs XHigh.*High vs XHigh · 100\/100 pairs · 200 jobs/s);
+    for (const [key, panel] of [['invalid', card], ['invalid-results', results.locator('section').first()]]) {
+      if (panel !== card) await openEvidence(page, 'adaptive-results');
+      const text = await panel.innerText();
+      assert.match(text, /Medium vs High showed no clear difference\./);
+      assert.ok(text.includes('Medium vs High · Invalid · 13 of 20'));
+      assert.doesNotMatch(text, /Too few comparable runs/);
+      await capturePin(panel, key, width);
+    }
+  });
+});
+
+test('pinning a different pair preserves the stopped comparison in both logs', async t => {
+  await withPin(t, async ({ compare, view, pin, press, page, open, results, width }) => {
+    await compare({ pairs: 8 });
+    assert.equal((await view()).trial.pairs.complete, 8);
+    await pin('ArrowRight', 'High vs XHigh');
+    await press('adaptive-unpin');
+    await page.locator('#adaptive-unpin').waitFor({ state: 'detached' });
+    await open();
+    await openEvidence(page, 'adaptive-history');
+    const log = results.locator('.events');
+    for (const tab of ['history', 'analytics']) {
+      if (tab === 'analytics') await press('adaptive-results-trial');
+      await log.getByText(tab === 'history' ? 'Route history' : 'Automatic changes').waitFor();
+      const stopped = log.locator('.event').filter({ hasText: 'Trial stopped' });
+      assert.equal(await stopped.count(), 1);
+      assert.match(await stopped.innerText(), /Medium vs High.*You pinned a different pair\./s);
+      await capturePin(log, 'stop-' + tab, width);
+    }
   });
 });
 
