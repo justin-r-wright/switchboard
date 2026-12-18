@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import { readAdaptive } from '../../dist/adaptive-state.js';
 import { runClass } from '../../dist/router.js';
@@ -100,7 +102,7 @@ test('Automatic waits for work, persists policies and rejects stale pins', async
 test('Automatic keeps the winner separate from the remaining comparison and its result', async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
-  await withOperator(t, async ({ page, url, root, state, get, view, open, press, capture, errors }) => {
+  await withOperator(t, async ({ page, url, root, home, state, get, view, open, press, capture, errors, width }) => {
     const runs = [];
     const complete = async savings => {
       const file = readAdaptive();
@@ -153,6 +155,54 @@ test('Automatic keeps the winner separate from the remaining comparison and its 
     assert.equal(await result.innerText(), 'High held against XHigh');
     assert.equal(await results.locator('.adp-next').innerText(), 'Medium');
     await capture('held');
+
+    // Replay independent ways of retiring the same winner. Read both logs on a fresh page.
+    const settled = readAdaptive();
+    const restore = () => writeState(state, runs, settled);
+    const checkLogs = async (key, why) => {
+      await open();
+      await press('adaptive-history');
+      const log = results.locator('.events');
+      for (const heading of ['Route history', 'Automatic changes']) {
+        await log.getByText(heading).waitFor();
+        const reversals = log.locator('.event').filter({ hasText: 'back to High' });
+        assert.equal(await reversals.count(), 1);
+        assert.equal(await reversals.getByText('Route 1 · back to High · ' + why, { exact: true }).count(), 1);
+        assert.ok(await log.evaluate(n => n.scrollWidth <= n.clientWidth));
+        const dir = process.env.SWITCHBOARD_BROWSER_SCREENSHOTS;
+        const history = heading === 'Route history';
+        if (dir) await log.screenshot({ animations: 'disabled',
+          path: join(dir, `operator-${key}-${history ? 'history' : 'analytics'}-${width}.png`) });
+        if (history) await press('adaptive-results-trial');
+      }
+    };
+    await open();
+    await press('adaptive-pin');
+    await page.keyboard.press('ArrowRight');
+    await press('adaptive-policy-save');
+    await primary.getByText('Pinned to High vs XHigh').waitFor();
+    await checkLogs('pinned', 'Pinned to High vs XHigh');
+    restore();
+    await open();
+    await press('adaptive-exclude');
+    await press('adaptive-policy-save');
+    await page.locator('#adaptive-include').waitFor();
+    await checkLogs('exclude', 'Route excluded');
+    restore();
+    await open();
+    await press('adaptive-undo');
+    await page.locator('#adaptive-include').waitFor();
+    await checkLogs('undo', 'You chose Undo');
+    restore();
+    now += 90 * 86400000;
+    await dispatch();
+    await checkLogs('age', '90 days since the last test');
+    restore();
+    now += 86400000; // Let the server's cached catalog expire before changing the CLI.
+    writeFileSync(join(home, 'switchboard', 'first', 'cli-version'), '2.1.349');
+    assert.ok((await get('models?account=first')).some(model => model.cliVersion === '2.1.349'));
+    await get('doctor');
+    await checkLogs('version', 'CLI version changed');
     assert.deepEqual(errors, []);
   });
 });

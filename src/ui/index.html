@@ -14976,11 +14976,11 @@ const adaptive = (() => {
       el('h2', { id: 'changesTitle', tabindex: -1 }, history ? 'Route history' : 'Automatic changes'),
       !view.changes?.length && el('p', { class: 'adp-minor' }, 'No automatic changes yet.'),
       view.changes?.map((event, index) => {
+        const route = view.class === event.class ? view.routes?.[event.routeIndex] ?? view : undefined;
         if (event.reason === 'trial_start' || event.reason === 'trial_stop') {
           const start = event.reason === 'trial_start';
           const outcome = { winner: 'Winner', held: 'Saved level held', no_winner: 'No winner',
             invalid: 'Invalid · No winner', timeout: 'Too few comparable runs', stopped: 'Stopped' }[event.outcome];
-          const route = view.class === event.class ? view.routes?.[event.routeIndex] ?? view : undefined;
           return el('div', { class: 'event' },
             el('div', { class: 'adp-flow' },
               el('span', { class: 'muted' }, localDate(event.at)), el('b', {}, event.class),
@@ -14993,9 +14993,10 @@ const adaptive = (() => {
         }
         const saved = name(event.saved);
         const level = name(event.level);
-        const why = { invalid: 'Levels stopped differing', quality: level + ' fell below the quality limit', undo: 'You chose Undo',
-          stop: 'Stopped on this class', stop_all: 'Stop & revert all', route_changed: 'Saved route changed' }[event.reason]
-          ?? 'All classes set to ' + modeName(event.reason);
+        const why = event.reason === 'pin' ? 'Pinned to ' + pairText(event.pair, route?.eligibility)
+          : modeList.some(([mode]) => mode === event.reason) ? 'All classes set to ' + modeName(event.reason)
+          : ({ invalid: 'Levels stopped differing', quality: level + ' fell below the quality limit',
+            undo: 'You chose Undo', stop: 'Stopped on this class' })[event.reason] ?? automaticReason(event.reason, event.level);
         const line = event.reason === 'resumed' ? `Resumed automatically: ${providers[event.provider]} back to ${Math.round(event.remaining)}%`
           : event.reason === 'winner' ? saved + ' → ' + level + ' · Trial winner' : 'back to ' + saved + ' · ' + why;
         const help = 'undo-explain-' + index;
