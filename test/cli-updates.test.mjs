@@ -107,7 +107,7 @@ test('CLI latest lookup uses bounded official endpoints and the isolated agy upd
   globalThis.fetch = async (url, options) => {
     const [expected, data] = values.shift();
     assert.equal(url, expected);
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     assert.ok(options.signal instanceof AbortSignal);
     return typeof data === 'string' ? new Response(data) : Response.json(data);
   };
@@ -126,6 +126,96 @@ test('CLI latest lookup uses bounded official endpoints and the isolated agy upd
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'update_status.json'), JSON.stringify({ success: false, message: 'fixture error' }));
   assert.deepEqual(await lookupLatest(tool), { method: 'self', selfStatus: { success: false, message: 'fixture error' } });
+});
+
+test('CLI latest lookup follows same-site redirects, including a moved OpenCode tap', async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const moved = (location, status = 301) => new Response(null, { status, headers: { Location: location } });
+  const routes = new Map([
+    ['https://raw.githubusercontent.com/anomalyco/homebrew-tap/master/opencode-v2.rb',
+      () => moved('https://raw.githubusercontent.com/anomalyco/homebrew-tap-renamed/master/opencode-v2.rb')],
+    ['https://raw.githubusercontent.com/anomalyco/homebrew-tap-renamed/master/opencode-v2.rb',
+      () => new Response('class OpencodeV2 < Formula\n  version "2.6.0"\nend')],
+    ['https://formulae.brew.sh/api/formula/opencode.json', () => moved('/api/formula/opencode-ai.json', 308)],
+    ['https://formulae.brew.sh/api/formula/opencode-ai.json', () => Response.json({ versions: { stable: '1.9.0' } })],
+  ]);
+  const requested = [];
+  globalThis.fetch = async (url, options) => {
+    requested.push(url);
+    assert.equal(options.redirect, 'manual');
+    return routes.get(url)?.() ?? new Response(null, { status: 404 });
+  };
+  assert.deepEqual(await lookupLatest({ bin: '/Cellar/opencode-v2/2.4.3/bin/opencode', provider: 'opencode-go' }), { method: 'brew', latest: '2.6.0' });
+  assert.deepEqual(await lookupLatest({ bin: '/Cellar/opencode/1.0.0/bin/opencode', provider: 'opencode-go' }), { method: 'brew', latest: '1.9.0' });
+  assert.equal(requested.length, 4);
+
+  const opencode = { bin: '/Cellar/opencode/1.0.0/bin/opencode', provider: 'opencode-go' };
+  for (const location of ['https://example.com/opencode.json', 'http://formulae.brew.sh/api/formula/opencode.json']) {
+    routes.set('https://formulae.brew.sh/api/formula/opencode.json', () => moved(location));
+    await assert.rejects(lookupLatest(opencode),
+      { message: "formulae.brew.sh redirected the update check to an address Switchboard won't follow." });
+  }
+  routes.set('https://formulae.brew.sh/api/formula/opencode.json', () => new Response(null, { status: 302 }));
+  await assert.rejects(lookupLatest(opencode), { message: 'formulae.brew.sh sent a redirect without a valid address.' });
+  routes.set('https://formulae.brew.sh/api/formula/opencode.json', () => moved('/api/formula/opencode.json'));
+  await assert.rejects(lookupLatest(opencode), { message: 'formulae.brew.sh redirected the update check too many times.' });
+});
+
+test('CLI latest lookup names the real cause when a check fails', async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const claude = { bin: '/fixture/.local/share/claude/versions/2.1.0', provider: 'claude' };
+  const failWith = cause => { globalThis.fetch = async () => { throw new TypeError('fetch failed', { cause }); }; };
+  const certificate = Object.assign(new Error('unable to get local issuer certificate'), { code: 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY' });
+  failWith(certificate);
+  await assert.rejects(lookupLatest(claude), {
+    message: "Couldn't verify the certificate for registry.npmjs.org (UNABLE_TO_GET_ISSUER_CERT_LOCALLY). " +
+      "Check your proxy and any SSL_CERT_FILE in Switchboard's environment, then restart Switchboard.",
+  });
+  failWith(Object.assign(new Error('getaddrinfo ENOTFOUND registry.npmjs.org'), { code: 'ENOTFOUND' }));
+  await assert.rejects(lookupLatest(claude), { message: "Couldn't find registry.npmjs.org. Check your internet connection." });
+  failWith(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }));
+  await assert.rejects(lookupLatest(claude),
+    { message: "Couldn't connect to registry.npmjs.org (ECONNREFUSED). Check your internet connection or proxy." });
+  failWith(new Error('other side closed'));
+  await assert.rejects(lookupLatest(claude), { message: "Couldn't reach registry.npmjs.org: other side closed. Check your internet connection or proxy." });
+  globalThis.fetch = async () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); };
+  await assert.rejects(lookupLatest(claude), { message: "registry.npmjs.org didn't answer within 5 seconds. Try again later." });
+  globalThis.fetch = async () => new Response('missing', { status: 404 });
+  await assert.rejects(lookupLatest(claude), { message: 'registry.npmjs.org returned HTTP 404.' });
+  globalThis.fetch = async () => new Response('busy', { status: 503 });
+  await assert.rejects(lookupLatest(claude), { message: 'registry.npmjs.org returned HTTP 503. Try again later.' });
+});
+
+test('CLI versions shows the named cause on the settings card', async t => {
+  const { account } = isolate(t);
+  saveConfig({ version: 1, classes: [], accounts: [account('codex', 'codex')] });
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async (url, options) => {
+    if (String(url).startsWith('http://127.0.0.1:')) return originalFetch(url, options);
+    throw new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' }) });
+  };
+  const { versions } = await serve(t, tool => lookupLatest({ ...tool, bin: '/lib/node_modules/@openai/codex/bin/codex' }));
+  const [codex] = (await versions('POST')).tools;
+  assert.equal(codex.installed, '1.0.0');
+  assert.equal(codex.latest, undefined);
+  assert.equal(codex.error, "Couldn't find registry.npmjs.org. Check your internet connection.");
+});
+
+test('Switchboard treats an empty SSL_CERT_FILE or SSL_CERT_DIR as unset', () => {
+  const cli = new URL('../dist/cli.js', import.meta.url).href;
+  const script = `await import(${JSON.stringify(cli)}); ` +
+    "console.log(JSON.stringify(['SSL_CERT_FILE', 'SSL_CERT_DIR', 'SSL_CERT_KEEP'].map(name => process.env[name] ?? null)))";
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', script, '--', 'switchboard', '--version'], {
+    env: { ...process.env, SSL_CERT_FILE: '', SSL_CERT_DIR: '', SSL_CERT_KEEP: '' }, encoding: 'utf8',
+  });
+  assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), [null, null, '']);
+  const kept = execFileSync(process.execPath, ['--input-type=module', '-e', script, '--', 'switchboard', '--version'], {
+    env: { ...process.env, SSL_CERT_FILE: '/fixture/cert.pem', SSL_CERT_DIR: '/fixture/certs' }, encoding: 'utf8',
+  });
+  assert.deepEqual(JSON.parse(kept.trim().split('\n').at(-1)).slice(0, 2), ['/fixture/cert.pem', '/fixture/certs']);
 });
 
 test('CLI versions deduplicate realpaths, cache lookups and flag only eligible updates', async t => {
