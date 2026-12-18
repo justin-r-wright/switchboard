@@ -33,6 +33,7 @@ export type Automatic = {
   eligibleAt?: string;
   reviewAt?: string;
   pinned: Pair | null;
+  pinnedOutcome?: Outcome;
   excluded: boolean;
 };
 
@@ -125,6 +126,7 @@ export function plan(cycle: Cycle, saved: string, eligibility: Eligibility, tria
   // A pin changes future choices, never the identity of the last completed trial.
   const previous = attempts.at(-1);
   const base = { pinned: pin ? pair(pin) : null, excluded: !!excluded,
+    pinnedOutcome: attempts.find(a => a.candidate === pin)?.outcome,
     previous: previous && { pair: pair(previous.candidate), outcome: previous.outcome } };
   if (excluded) return { ...base, state: 'excluded', reason: 'exclude' };
   const active = trial && !trial.closed ? trial : undefined;

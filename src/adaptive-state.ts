@@ -774,6 +774,13 @@ function policy(file: AdaptiveFile, name: string, index: number, state: RouteSta
   cycle.pin = pin;
   if (cycle.excluded || (pin && pin !== state.trial?.candidate)) retire(file, name, index, state, at, choice);
   if (cycle.excluded || (pin && pin !== state.applied?.level)) {
+    // An upgraded v2 winner or a just-adopted Experiment can predate the cycle.
+    if (pin && state.applied?.source === 'automatic') {
+      const winner = decisionTrial(state);
+      if (winner?.closed && !cycle.attempts.some(a => a.id === winner.id)) {
+        finish(file, name, index, state, winner, 'winner', winner.closed.reason, false);
+      }
+    }
     remember(file, name, state, cycle.excluded ? 'exclude' : 'pin', at, index);
     delete state.applied;
     // A pin cannot promote a runner-up. Keep the results for review, but don't

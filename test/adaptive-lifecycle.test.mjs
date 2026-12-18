@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { adaptiveAction, adaptiveView, adaptiveDispatch, adaptivePath, availability, readAdaptive, enrollWaiting, setWorkspace, AdaptiveConflict, AdaptiveInvalid } from '../dist/adaptive-state.js';
 import { primaryKey } from '../dist/adaptive-policy.js';
 import { absoluteAccount, saveConfig, settingsSnapshot } from '../dist/config.js';
-import { adaptiveConfig, facts, fillComparison, writeState } from './adaptive-fixtures.mjs';
+import { adaptiveConfig, facts, fillComparison, seedTrial, writeState } from './adaptive-fixtures.mjs';
 
 const day = 86400000;
 function fixture(t, config = adaptiveConfig({ effort: 'high', backup: true })) {
@@ -225,6 +225,54 @@ for (const source of ['route', 'bulk']) test(source + ' pin cannot adopt a previ
   assert.ok(await f.dispatch());
   await complete(f);
   assert.equal(f.view().applied.level, f.view().trial.candidate);
+});
+
+for (const source of ['bulk', 'route']) test(source + ' pin retires a displaced legacy v2 winner before unpin', async t => {
+  const f = fixture(t, adaptiveConfig({ effort: 'high' }));
+  await f.act(opt);
+  await f.dispatch();
+  await complete(f);
+  // Before cycles, v2 stored the applied decision and trial without an attempt list.
+  const file = readAdaptive();
+  delete file.classes.coding.cycle;
+  file.changes = file.changes.filter(e => e.reason === 'winner');
+  writeState(f.dir, f.runs, file);
+  assert.equal(f.view().next, 'medium');
+  f.check.now += 1000;
+  if (source === 'bulk') {
+    await setWorkspace({ action: 'set', mode: 'automatic', keep: false, pairs: { coding: 'xhigh' },
+      revision: availability(settingsSnapshot(), () => f.check).revision }, () => f.check);
+  } else {
+    await f.act({ ...route, policy: 'pin', levels: ['high', 'xhigh'], catalogRevision: f.view().eligibility.catalogRevision });
+  }
+  assert.equal(f.view().next, 'high');
+  assert.deepEqual(f.view().automatic.pinned, ['high', 'xhigh']);
+  f.check.now += 1000;
+  await f.act({ ...route, policy: 'auto' });
+  const v = f.view();
+  const slot = await f.dispatch();
+  assert.equal(v.changes.filter(e => e.reason === 'trial_stop').length, 0);
+  assert.deepEqual({ next: v.next, live: v.changes.filter(e => e.live).length, assigned: slot?.level },
+    { next: 'high', live: 0, assigned: undefined });
+  f.check.now += day;
+  assert.equal((await f.dispatch()).kind, 'trial');
+  assert.deepEqual(f.view().automatic.pair, ['high', 'xhigh']);
+});
+
+test('explicit winner and incompatible pin in the same class opt-in', async t => {
+  const f = fixture(t, adaptiveConfig({ effort: 'high' }));
+  seedTrial(f.dir, { saved: 'high', candidate: 'medium', seconds: { medium: 80, high: 100 }, catalog: f.check });
+  const v = f.view();
+  await f.act({ ...opt, evidence: v.result.evidence, routePairs: [{
+    class: 'coding', routeIndex: 0, candidate: 'xhigh', catalogRevision: v.eligibility.catalogRevision,
+  }] });
+  assert.equal(f.view().next, 'high');
+  assert.deepEqual(f.view().automatic.pinned, ['high', 'xhigh']);
+  f.check.now += 1000;
+  await f.act({ ...route, policy: 'auto' });
+  assert.equal((await f.dispatch())?.level, undefined);
+  assert.equal(f.view().next, 'high');
+  assert.ok(!f.view().changes.some(e => e.live || e.reason === 'trial_stop'));
 });
 
 test('pin, stale writes, exclusion, bulk saves and stop never repeat a consumed pair', async t => {
