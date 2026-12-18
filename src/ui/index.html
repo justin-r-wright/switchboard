@@ -13360,9 +13360,11 @@ const adaptive = (() => {
     // response replace a newer edit or confirmation.
     await checked;
     if (revision !== savedRevision || !latestEdit(cls, token)) return;
-    await readAvailability();
+    // A catalog refresh can supersede the list update before it paints. Use
+    // this save's post-check snapshot instead of the old, still-paused row.
+    const snapshot = await fetchAvailability(savedRevision).catch(() => undefined);
     if (revision !== savedRevision || !latestEdit(cls, token)) return;
-    const r = list?.find(item => item.class === cls);
+    const r = snapshot?.rows.find(item => item.class === cls);
     const intro = cls + (edit ? wasOpen ? ' changed, so its trial ended. ' : ' changed. ' : ' saved. ');
     const message = r?.routes.length > 1 ? cls + ' saved. Check each route for its current level.' : !r || !follows(r) && r.source.kind !== 'custom' ? 'Saved. The next run uses it.'
       : r.source.kind === 'custom' ? intro + 'It stays Custom: ' + mode(r) + '.'
@@ -13611,15 +13613,20 @@ const adaptive = (() => {
     });
   }
 
+  async function fetchAvailability(requested) {
+    const result = await api('adaptive/availability');
+    if (result.configRevision !== requested || !Array.isArray(result.classes)) throw new Error();
+    return { workspace: result, rows: result.classes.map(row => ({ ...row, workspace: result.mode })) };
+  }
+
   async function readAvailability(retry = false) {
     const token = listRequest = {};
     const requested = revision;
     try {
-      const result = await api('adaptive/availability');
+      const snapshot = await fetchAvailability(requested);
       if (listRequest !== token || revision !== requested) return;
-      if (result.configRevision !== requested || !Array.isArray(result.classes)) throw new Error();
-      workspace = result;
-      list = result.classes.map(row => ({ ...row, workspace: result.mode }));
+      workspace = snapshot.workspace;
+      list = snapshot.rows;
       // Follow the server’s checks without asking a provider to list models.
       clearTimeout(catalogTimer);
       const delays = list.flatMap(row => row.routes).flatMap(row => row.eligibility.checks ?? []).map(check =>

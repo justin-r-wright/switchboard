@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { readAdaptive } from '../../dist/adaptive-state.js';
@@ -99,23 +99,27 @@ test('Automatic waits for work, persists policies and rejects stale pins', async
   });
 });
 
+function completeOperator(state, runs, savings) {
+  const file = readAdaptive();
+  const owner = file.classes.operator;
+  const batch = fillComparison(owner, { savings });
+  for (const run of batch.runs) {
+    run.class = 'operator';
+    run.attempts[0].account = 'first';
+    run.attempts[0].adaptive.member = 1;
+  }
+  runs.push(...batch.runs);
+  Object.assign(file.evidence, batch.evidence);
+  writeState(state, runs, file);
+}
+
 test('Automatic keeps the winner separate from the remaining comparison and its result', async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   await withOperator(t, async ({ page, url, root, home, state, get, view, open, press, capture, errors, width }) => {
     const runs = [];
     const complete = async savings => {
-      const file = readAdaptive();
-      const owner = file.classes.operator;
-      const batch = fillComparison(owner, { savings });
-      for (const run of batch.runs) {
-        run.class = 'operator';
-        run.attempts[0].account = 'first';
-        run.attempts[0].adaptive.member = 1;
-      }
-      runs.push(...batch.runs);
-      Object.assign(file.evidence, batch.evidence);
-      writeState(state, runs, file);
+      completeOperator(state, runs, savings);
       now += 4 * 3600000;
       await get('doctor');
     };
@@ -207,6 +211,84 @@ test('Automatic keeps the winner separate from the remaining comparison and its 
   });
 });
 
+test('a pin restores saved without adopting the other winner, and only the current win has Undo', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  await withOperator(t, async ({ page, open, state, root, press, get, view, width, errors }) => {
+    const runs = [];
+    const dispatch = () => runClass('operator', { cwd: root, platform: 'cli', prompt: 'fixture' });
+    const card = page.locator('.adp-route').first();
+    const results = page.locator('#adaptive-results');
+    const log = results.locator('.events');
+    const capture = async (element, key) => {
+      assert.ok(await element.evaluate(n => n.scrollWidth <= n.clientWidth));
+      const dir = process.env.SWITCHBOARD_BROWSER_SCREENSHOTS;
+      if (dir) await element.screenshot({ animations: 'disabled', path: join(dir, `pin-${key}-${width}.png`) });
+    };
+    await open();
+    await press('adaptive-mode-automatic', 'Space');
+    await press('adaptive-confirm-automatic');
+    await page.locator('#adaptive-pin').waitFor();
+    for (const [savings, level] of [[20, 'medium'], [30, 'xhigh']]) {
+      if (runs.length) now += 86400000;
+      await dispatch();
+      completeOperator(state, runs, savings);
+      now += 4 * 3600000;
+      await get('doctor');
+      assert.equal((await view()).next, level);
+    }
+
+    // Reapply XHigh at the same instant. The earlier XHigh and Medium rows stay read-only.
+    await open();
+    await press('adaptive-exclude');
+    await press('adaptive-policy-save');
+    await press('adaptive-include');
+    await card.getByText('XHigh won').waitFor();
+    await get('doctor');
+    await open();
+    await press('adaptive-history');
+    for (const tab of ['history', 'analytics']) {
+      if (tab === 'analytics') await press('adaptive-results-trial');
+      const wins = log.locator('.event').filter({ hasText: 'Trial winner' });
+      assert.equal(await wins.count(), 3);
+      assert.equal(await log.getByRole('button', { name: /Undo/ }).count(), 1);
+      assert.equal(await wins.first().getByRole('button', { name: /Undo/ }).count(), 1);
+      await capture(log, tab);
+    }
+
+    now += 1000;
+    await open();
+    await press('adaptive-pin');
+    await page.keyboard.press('Space');
+    await card.getByText(/Restores High/).waitFor();
+    await capture(card, 'preview');
+    await press('adaptive-policy-save');
+    await card.getByText('Pinned to Medium vs High').waitFor();
+    for (const step of ['accepted', 'reloaded']) {
+      if (step === 'reloaded') await open();
+      assert.equal(await card.locator('.adp-next').innerText(), 'High');
+      assert.equal(await card.locator('.adp-trio div:last-child dd').first().innerText(), 'High vs XHigh');
+      assert.match(await card.innerText(), /High vs XHigh · 100\/100 pairs · 200 jobs/);
+      assert.equal(await card.getByRole('button', { name: /Undo/ }).count(), 0);
+      await capture(card, step);
+    }
+    await press('adaptive-results');
+    assert.equal(await results.locator('.adp-trio div:last-child dd').innerText(), 'XHigh');
+    assert.match(await results.innerText(), /XHigh used 30% less time/);
+    assert.equal(await results.getByRole('button', { name: /Undo/ }).count(), 0);
+    await capture(results.locator('section').first(), 'trial');
+    await capture(log, 'retired');
+    // Saved dispatch has no adaptive override. Inspect the actual --effort sent to the fake CLI.
+    const attempt = (await dispatch()).log.attempts[0];
+    const requests = readFileSync(join(root, 'claude-requests.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(requests.at(-1).effort, 'high');
+    assert.equal(attempt.adaptive, undefined);
+    assert.equal(attempt.effortConfirmed, false);
+    assert.equal((await view()).next, 'high');
+    assert.deepEqual(errors, []);
+  });
+});
+
 // Replay the public route projections with a fixed clock and no provider traffic.
 test('Automatic separates past evidence, live progress, next dispatch and scheduled checks', async t => {
   await withOperator(t, async ({ page, open, view, press, capture, errors }) => {
@@ -254,15 +336,15 @@ test('Automatic separates past evidence, live progress, next dispatch and schedu
       await log.getByText(heading).waitFor();
       for (const title of ['Trial started', 'Trial stopped']) assert.equal(await log.getByText(title).count(), 1);
       assert.match(await log.innerText(), /Trial stopped.*Medium vs High.*No winner.*Trial started/s);
-      for (const label of ['operator', 'Medium vs High']) {
-        const items = log.getByText(label, { exact: true });
-        assert.equal(await items.count(), 2);
-        assert.ok(await items.evaluateAll(nodes => nodes.every(node => {
+      // Results can redraw while loading. Read the labels and their line counts in one layout.
+      const lines = await log.evaluate(section => [...section.querySelectorAll('.event')].map(row =>
+        ['.adp-flow:first-child b', '.adp-flow:last-child span'].map(selector => {
+          const node = row.querySelector(selector);
           const range = document.createRange();
           range.selectNodeContents(node);
-          return range.getClientRects().length === 1;
-        })), label + ' fits on one line');
-      }
+          return [node.textContent, range.getClientRects().length];
+        })));
+      assert.deepEqual(lines, Array(2).fill([['operator', 1], ['Medium vs High', 1]]));
       await capture(heading === 'Route history' ? 'history' : 'analytics');
       if (heading === 'Route history') await press('adaptive-results-trial');
     }

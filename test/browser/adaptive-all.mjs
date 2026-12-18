@@ -468,6 +468,22 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
         await page.locator('#class-actions').click();
         await page.getByText('Duplicate', { exact: true }).click();
         await page.locator('#class-name').fill('draft-16');
+        // Race a background refresh against the post-check list and save notice.
+        // Until those reads finish the inherited class can still show unknown capacity.
+        await page.route('**/api/doctor', async check => {
+          const response = await check.fetch();
+          const release = Promise.withResolvers();
+          let reads = 0;
+          await page.route('**/api/adaptive/availability', async request => {
+            if (++reads === 2) {
+              await page.evaluate(() => adaptive.refreshPaused());
+              release.resolve();
+            }
+            await release.promise;
+            await request.continue();
+          }, { times: 2 });
+          await check.fulfill({ response });
+        }, { times: 1 });
         await page.locator('#save-config').click();
         await page.waitForLoadState('networkidle');
         await expectText('#announcer', 'draft-16 saved. It follows All classes, so its trial starts with the next eligible job.');
