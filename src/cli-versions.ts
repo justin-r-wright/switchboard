@@ -5,7 +5,7 @@ import { join, sep } from 'node:path';
 import { testedMajor } from './adapters/opencode-go.js';
 import { defaultBins, environment, killTree } from './adapters/process.js';
 import { absoluteAccount } from './config.js';
-import { childPath, resolveExecutable } from './executables.js';
+import { childCwd, childPath, resolveExecutable } from './executables.js';
 import { createStreamRedactor, redact } from './redact.js';
 import {
   activeRuns, clearUpdating, cliUpdateTimeoutMs, markUpdating, statePath, updatingProvider, type ActiveRun,
@@ -29,7 +29,11 @@ type Tool = { tool: string; provider: Provider; bin: string; account: Account };
 type Latest = { method: Method; latest?: string; selfStatus?: { success: boolean; message?: string } };
 export type LatestLookup = (tool: Tool) => Promise<Latest>;
 type Reading = Latest & { tool: Tool; installed?: string; error?: string };
-type Result = { from?: string; to?: string; code: number | null; output: string; finishedAt: string };
+type Trust = { tap: string; command: string };
+type Result = {
+  from?: string; to?: string; code: number | null; output: string; finishedAt: string; reason?: string; trust?: Trust;
+};
+type RunOptions = { file?: string; env?: NodeJS.ProcessEnv };
 
 function resolveBin(account: Account): string | undefined {
   const resolved = resolveExecutable(account.bin ?? defaultBins[account.provider]);
@@ -80,31 +84,89 @@ export function detectMethod(bin: string, provider: Provider): { method: Method;
   return { method: 'unknown' };
 }
 
+const lookupSeconds = 5;
+const maxRedirects = 3;
+const certificateCodes = /CERT|ISSUER|SIGNATURE|ALTNAME/;
+const offlineCodes = new Set(['ENOTFOUND', 'EAI_AGAIN']);
+const connectCodes = new Set([
+  'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'ENETDOWN', 'EPIPE', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+// Name the real cause; Node's fetch only says "fetch failed" and keeps the reason in `cause`.
+function lookupFailure(host: string, error: unknown): Error {
+  const failure = error as { name?: string; message?: string; cause?: { code?: unknown; message?: unknown } } | undefined;
+  if (failure?.name === 'TimeoutError' || failure?.name === 'AbortError') {
+    return new Error(`${host} didn't answer within ${lookupSeconds} seconds. Try again later.`);
+  }
+  const code = typeof failure?.cause?.code === 'string' ? failure.cause.code : undefined;
+  if (code && offlineCodes.has(code)) return new Error(`Couldn't find ${host}. Check your internet connection.`);
+  if (code && connectCodes.has(code)) {
+    return new Error(`Couldn't connect to ${host} (${code}). Check your internet connection or proxy.`);
+  }
+  if (code && certificateCodes.test(code)) {
+    return new Error(`Couldn't verify the certificate for ${host} (${code}). ` +
+      "Check your proxy and any SSL_CERT_FILE in Switchboard's environment, then restart Switchboard.");
+  }
+  const detail = typeof failure?.cause?.message === 'string' ? failure.cause.message : failure?.message;
+  return new Error(`Couldn't reach ${host}${detail ? `: ${detail}` : ''}${code ? ` (${code})` : ''}. ` +
+    'Check your internet connection or proxy.');
+}
+
+async function lookupResponse(url: string) {
+  let target = new URL(url);
+  const signal = AbortSignal.timeout(lookupSeconds * 1000);
+  for (let hops = 0; ; hops++) {
+    const response = await fetch(target.href, { signal, redirect: 'manual' })
+      .catch((error: unknown) => { throw lookupFailure(target.host, error); });
+    if (![301, 302, 303, 307, 308].includes(response.status)) return { response, host: target.host };
+    await response.body?.cancel();
+    const location = response.headers.get('location');
+    let next: URL | undefined;
+    try { next = location ? new URL(location, target) : undefined; } catch {}
+    if (!next) throw new Error(`${target.host} sent a redirect without a valid address.`);
+    // A moved repository or package stays on the same site; anything else is refused.
+    if (next.protocol !== 'https:' || next.host !== target.host) {
+      throw new Error(`${target.host} redirected the update check to an address Switchboard won't follow.`);
+    }
+    if (hops >= maxRedirects) throw new Error(`${target.host} redirected the update check too many times.`);
+    target = next;
+  }
+}
+
 async function lookupText(url: string) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  const { response, host } = await lookupResponse(url);
   if (!response.ok || !response.body) {
     await response.body?.cancel();
-    throw new Error(`Release lookup returned HTTP ${response.status}`);
+    const next = response.status === 429 || response.status >= 500 ? ' Try again later.'
+      : response.status >= 400 ? ' Switchboard may need an update.' : '';
+    throw new Error(`${host} returned HTTP ${response.status}.${next}`);
   }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await reader.read().catch((error: unknown) => { throw lookupFailure(host, error); });
       if (done) break;
       size += value.byteLength;
-      if (size > maxLookup) throw new Error('Release lookup exceeded 1 MB');
+      if (size > maxLookup) {
+        throw new Error(`${host} sent more than 1 MB for the update check. Switchboard may need an update.`);
+      }
       chunks.push(value);
     }
   } finally {
     await reader.cancel().catch(() => {});
   }
-  return Buffer.concat(chunks).toString('utf8');
+  return { text: Buffer.concat(chunks).toString('utf8'), host };
 }
 
 async function lookupJson(url: string) {
-  return JSON.parse(await lookupText(url));
+  const { text, host } = await lookupText(url);
+  return { data: JSON.parse(text), host };
+}
+
+function missingVersion(host: string) {
+  return new Error(`${host} didn't return a version for the update check. Switchboard may need an update.`);
 }
 
 async function agyStatus(home: string): Promise<Latest['selfStatus']> {
@@ -132,16 +194,16 @@ export const lookupLatest: LatestLookup = async tool => {
   if (!name) return { method };
   // OpenCode 1's Homebrew migration installs this tap formula, which has no Core API entry.
   if (tool.provider === 'opencode-go' && method === 'brew' && name === 'opencode-v2') {
-    const formula = await lookupText('https://raw.githubusercontent.com/anomalyco/homebrew-tap/master/opencode-v2.rb');
+    const { text: formula, host } = await lookupText('https://raw.githubusercontent.com/anomalyco/homebrew-tap/master/opencode-v2.rb');
     const version = /^\s*version "([^"]+)"/m.exec(formula)?.[1];
-    if (!version || !releaseVersion.test(version)) throw new Error('OpenCode tap formula did not return a version');
+    if (!version || !releaseVersion.test(version)) throw missingVersion(host);
     return { method, latest: version };
   }
-  const data = method === 'npm' || method === 'claude-native'
+  const { data, host } = method === 'npm' || method === 'claude-native'
     ? await lookupJson(`https://registry.npmjs.org/-/package/${encodeURIComponent(name)}/dist-tags`)
     : await lookupJson(`https://formulae.brew.sh/api/${method === 'brew' ? 'formula' : 'cask'}/${encodeURIComponent(name)}.json`);
   const version = method === 'brew' ? data?.versions?.stable : method === 'brew-cask' ? data?.version : data?.latest;
-  if (typeof version !== 'string') throw new Error('Release lookup did not return a version');
+  if (typeof version !== 'string') throw missingVersion(host);
   return { method, latest: version };
 };
 
@@ -151,12 +213,78 @@ function outputTail(buffer: Buffer): Buffer {
   return buffer.subarray(offset);
 }
 
-function runCli(tool: Tool, args: string[], timeout: number, keep: 'head' | 'tail') {
+// A carriage return or a jump back to the line start (clack spinners send ESC[999D ESC[J) redraws the line.
+const lineRedraw = /\r(?!\n)|\x1b\[(?:\d*G|\d{3,}D|2K)/;
+const terminalSequence = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]?/g;
+const controlCharacter = /[\x00-\x08\x0b-\x1f\x7f]/g;
+
+/** CLI output as plain text: escape sequences removed and each redrawn line reduced to what it last showed. */
+export function plainTerminalText(text: string): string {
+  return text.replaceAll('\r\n', '\n').split('\n').map(line => {
+    const frames = line.split(lineRedraw).map(frame => frame.replace(terminalSequence, '').replace(controlCharacter, ''));
+    return frames.findLast(frame => frame.trim()) ?? '';
+  }).join('\n');
+}
+
+const maxReason = 300;
+const tapName = /^[A-Za-z0-9][\w-]*\/[\w-]+(?:\.[\w-]+)*$/;
+
+/** Homebrew's own error line and, for an untrusted tap, the command that trusts it. */
+export function brewFailure(output: string): { reason?: string; trust?: Trust } {
+  // Clack-style CLIs such as OpenCode wrap a failed command's detail behind a "│" gutter.
+  const lines = output.split('\n').map(line => line.replace(/^\s*│\s*/, '').trim());
+  const start = lines.findIndex(line => line.startsWith('Error: '));
+  let reason: string | undefined;
+  if (start !== -1) {
+    const end = lines.findIndex((line, index) => index > start && !line);
+    reason = lines.slice(start, end === -1 ? undefined : end).slice(0, 6).join(' ').slice('Error: '.length).trim();
+    if (reason.length > maxReason) reason = `${reason.slice(0, maxReason - 1)}…`;
+  }
+  const tap = /\buntrusted tap (\S+?)\.?(?=\s|$)/.exec(lines.join(' '))?.[1];
+  return {
+    ...reason && { reason },
+    ...tap && tapName.test(tap) && { trust: { tap, command: `brew trust ${tap}` } },
+  };
+}
+
+function brewInstall(bin: string, provider: Provider) {
+  const { method, name } = detectMethod(bin, provider);
+  if ((method !== 'brew' && method !== 'brew-cask') || !name) return;
+  const parts = bin.split(sep);
+  const prefix = parts.slice(0, parts.lastIndexOf(method === 'brew' ? 'Cellar' : 'Caskroom')).join(sep) || sep;
+  return { method, name, brew: join(prefix, 'bin', 'brew') };
+}
+
+// Homebrew keeps trusted taps in $XDG_CONFIG_HOME/homebrew (or ~/.homebrew). A Homebrew update uses the value
+// Switchboard started with, not the account folder OpenCode is given, so `brew trust` in Terminal applies to it.
+function updateEnv(tool: Tool): NodeJS.ProcessEnv {
+  return brewInstall(tool.bin, tool.provider) ? { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME } : {};
+}
+
+const brewInfoTimeoutMs = 30_000;
+
+/** Asks Homebrew (read-only) why it can't load the formula when the CLI's own output doesn't say. */
+async function brewInfo(tool: Tool): Promise<string | undefined> {
+  const install = brewInstall(tool.bin, tool.provider);
+  if (!install) return;
+  try {
+    accessSync(install.brew, constants.X_OK);
+  } catch {
+    return;
+  }
+  const args = ['info', ...(install.method === 'brew-cask' ? ['--cask'] : []), install.name];
+  const env = { ...updateEnv(tool), HOMEBREW_NO_AUTO_UPDATE: '1', HOMEBREW_NO_ENV_HINTS: '1' };
+  const { code, output } = await runCli(tool, args, brewInfoTimeoutMs, 'tail', { file: install.brew, env });
+  if (code !== 0 && output.trim()) return `brew ${args.join(' ')}\n${output.trim()}`;
+}
+
+function runCli(tool: Tool, args: string[], timeout: number, keep: 'head' | 'tail', options: RunOptions = {}) {
   return new Promise<{ code: number | null; output: string; error?: string }>(done => {
-    const env = environment(tool.account);
+    const env = environment(tool.account, options.env);
     env.PATH = childPath(env.PATH);
-    const child = spawn(tool.bin, args, {
-      env, detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
+    for (const [key, value] of Object.entries(env)) if (value === undefined) delete env[key];
+    const child = spawn(options.file ?? tool.bin, args, {
+      cwd: childCwd(), env, detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output: Buffer = Buffer.alloc(0);
     let error: string | undefined;
@@ -197,7 +325,9 @@ function runCli(tool: Tool, args: string[], timeout: number, keep: 'head' | 'tai
     child.once('close', code => {
       clearTimeout(timer);
       for (const flush of flushers) flush();
-      void Promise.resolve(termination).then(() => done({ code: error ? null : code, output: output.toString('utf8'), error }));
+      void Promise.resolve(termination).then(() => done({
+        code: error ? null : code, output: plainTerminalText(output.toString('utf8')), error,
+      }));
     });
   });
 }
@@ -251,7 +381,7 @@ function toolKey({ tool, account }: Tool) {
   return JSON.stringify([tool, account.id, account.bin, account.home]);
 }
 
-export function cliVersions(lookup: LatestLookup = lookupLatest) {
+export function cliVersions(lookup: LatestLookup = lookupLatest, onUpgrade?: (provider: Provider) => void) {
   let cache: { key: string; snapshot: Snapshot } | undefined;
   let pending: { key: string; check: Promise<Snapshot> } | undefined;
   let generation = 0;
@@ -346,11 +476,20 @@ export function cliVersions(lookup: LatestLookup = lookupLatest) {
     let code: number | null = null;
     let output = '';
     let to: string | undefined;
+    let failure: ReturnType<typeof brewFailure> = {};
     try {
-      const exit = await runCli(tool, updateArgs(reading), cliUpdateTimeoutMs, 'tail');
+      const exit = await runCli(tool, updateArgs(reading), cliUpdateTimeoutMs, 'tail', { env: updateEnv(tool) });
       code = exit.code;
       output = exit.output;
       if (exit.error) output = `${output}\n${exit.error}`;
+      if (code !== 0 && brewInstall(tool.bin, tool.provider)) {
+        failure = brewFailure(output);
+        if (!failure.reason) {
+          const details = await brewInfo(tool);
+          if (details) output = `${output.trimEnd()}\n\n${details}`;
+          failure = brewFailure(output);
+        }
+      }
       const bin = resolveBin(tool.account);
       if (bin) {
         to = await readVersion({ ...tool, bin }).catch((error: Error) => {
@@ -374,10 +513,15 @@ export function cliVersions(lookup: LatestLookup = lookupLatest) {
       const safeOutput = outputTail(Buffer.from(redact(output))).toString('utf8');
       results.set(toolKey(tool), {
         latest: reading.latest,
-        result: { from, to, code, output: safeOutput, finishedAt: new Date().toISOString() },
+        result: {
+          from, to, code, output: safeOutput, finishedAt: new Date().toISOString(),
+          ...failure.reason && { reason: redact(failure.reason) },
+          ...failure.trust && { trust: failure.trust },
+        },
       });
       generation++;
       cache = undefined;
+      if (to && to !== from) onUpgrade?.(tool.provider);
     }
   }
 

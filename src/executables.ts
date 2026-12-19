@@ -107,3 +107,20 @@ export function resolveExecutable(name: string, checkout?: string): string | und
   }
   return undefined;
 }
+
+/**
+ * The working directory for a child that has no task directory of its own. A long-lived server
+ * inherits the directory of the session that started it, and that directory can be deleted while
+ * the server keeps running; a child started there cannot read its own working directory, so
+ * `opencode auth list` exits 1. Returns undefined (inherit, as before) while the directory exists.
+ */
+export function childCwd(): string | undefined {
+  try {
+    const here = statSync('.');
+    const named = statSync(process.cwd());
+    if (here.dev === named.dev && here.ino === named.ino) return undefined;
+  } catch {
+    // The directory was removed or can no longer be read.
+  }
+  return homedir();
+}
