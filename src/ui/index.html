@@ -7154,7 +7154,7 @@ async function readUsage(refresh = false, accountId) {
       const checked = report.accounts.find(row => row.id === accountId);
       if (checked) {
         const result = checked.unavailable ? usageRecoveryChips[checked.recovery][0] : 'usage updated';
-        announce(`${accountId}: ${result}.`);
+        announce(`${accountId}: ${result}.` + usageReasonAnnouncement(checked));
         if (!checked.unavailable && document.activeElement?.id === `usage-retry-${accountId}`) {
           focusId = `usage-updated-${accountId}`;
         }
@@ -7193,6 +7193,14 @@ function usageAge(prefix, time, id) {
 function usageReasonText(provider, reason) {
   const prefix = `${providers[provider]} usage could not be read: `;
   return reason.startsWith(prefix) ? reason.slice(prefix.length) : reason;
+}
+
+// Speaks the same "Last error:" line the card shows, so a failed Check again says why.
+function usageReasonAnnouncement(reading) {
+  const provider = saved.accounts.find(account => account.id === reading.id)?.provider;
+  if (reading.recovery !== 'unknown' || !reading.reason || !provider) return '';
+  const text = usageReasonText(provider, reading.reason).trim();
+  return text ? ` Last error: ${text}${/[.!?]$/.test(text) ? '' : '.'}` : '';
 }
 
 function usageAccountRecovery(account, reading, checking) {
