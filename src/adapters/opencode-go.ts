@@ -16,6 +16,8 @@ import { date, failed, json, latestReset, optIn, preflightError, records, resume
 
 const goUsageUrl = 'https://opencode.ai/inference/go/v1/usage';
 const maxUsageBytes = 64 * 1024;
+const usageTimeoutMs = 5000;
+const sizeLimitMessage = 'Response exceeded size limit';
 const goKeyPattern = /^[A-Za-z0-9_-]{1,512}$/;
 export const testedMajor = 2; // OpenCode 2.4.3 verified alongside 1.19.6.
 type GoMajor = 1 | 2;
@@ -38,7 +40,7 @@ async function installedMajor(account: Account, options?: ProbeOptions): Promise
 async function readBoundedText(response: Response, limit: number): Promise<string> {
   if (!response.body) {
     const raw = await response.text();
-    if (Buffer.byteLength(raw, 'utf8') > limit) throw new Error('Response exceeded size limit');
+    if (Buffer.byteLength(raw, 'utf8') > limit) throw new Error(sizeLimitMessage);
     return raw;
   }
   const reader = response.body.getReader();
@@ -49,7 +51,7 @@ async function readBoundedText(response: Response, limit: number): Promise<strin
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > limit) throw new Error('Response exceeded size limit');
+      if (total > limit) throw new Error(sizeLimitMessage);
       chunks.push(value);
     }
     return Buffer.concat(chunks).toString('utf8');
@@ -74,6 +76,16 @@ function readGoKey(account: Account): string | undefined {
   return undefined;
 }
 
+/** Why a usage request failed, without its message: fetch errors can quote the request. */
+function fetchCause(error: unknown, signal?: AbortSignal): string {
+  if (signal?.aborted) return 'the check was cancelled';
+  const name = error instanceof Error ? error.name : undefined;
+  if (name === 'TimeoutError') return `timed out after ${usageTimeoutMs / 1000} s`;
+  const cause = error instanceof Error ? error.cause as { code?: unknown } | undefined : undefined;
+  const code = typeof cause?.code === 'string' && /^[A-Z][A-Z0-9_]{1,40}$/.test(cause.code) ? cause.code : undefined;
+  return code ? `network error (${code})` : 'network error';
+}
+
 export async function goUsage(
   account: Account, signal?: AbortSignal,
 ): Promise<{ windows: Window[]; failure?: Failure; subscription?: false }> {
@@ -85,15 +97,17 @@ export async function goUsage(
       subscription: false,
     };
   }
+  // Each outage names its cause so the account card and doctor can say why the read failed.
+  const unread = (cause: string) => ({ windows: [], failure: outage(`OpenCode Go usage could not be read: ${cause}`) });
   let response: Response;
   try {
     response = await fetch(goUsageUrl, {
       headers: { authorization: 'Bearer ' + key },
       redirect: 'error',
-      signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(5000)]),
+      signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(usageTimeoutMs)]),
     });
-  } catch {
-    return { windows: [], failure: outage('OpenCode Go usage could not be read') };
+  } catch (error) {
+    return unread(fetchCause(error, signal));
   }
   if (response.status !== 200) {
     await response.body?.cancel().catch(() => {});
@@ -111,16 +125,22 @@ export async function goUsage(
         subscription: false,
       };
     }
-    if (response.status === 429 || (response.status >= 500 && response.status <= 599)) {
-      return { windows: [], failure: outage('OpenCode Go usage could not be read') };
-    }
+    if (response.status === 429) return unread('rate-limited (HTTP 429)');
+    if (response.status >= 500 && response.status <= 599) return unread(`HTTP ${response.status} from OpenCode`);
     return { windows: [], failure: failed(`OpenCode Go usage read failed (HTTP ${response.status})`) };
+  }
+  let raw: string;
+  try {
+    raw = await readBoundedText(response, maxUsageBytes);
+  } catch (error) {
+    return unread(error instanceof Error && error.message === sizeLimitMessage
+      ? `the response was larger than ${maxUsageBytes / 1024} KB` : fetchCause(error, signal));
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(await readBoundedText(response, maxUsageBytes));
+    parsed = JSON.parse(raw);
   } catch {
-    return { windows: [], failure: outage('OpenCode Go usage could not be read') };
+    return unread('the response was not valid JSON');
   }
   const usage = object(object(parsed).usage);
   const windows: Window[] = [];
@@ -138,9 +158,7 @@ export async function goUsage(
     windows.push({ name, remainingPercent, resetAt });
     if (percent >= 100) exhausted.push({ label, resetAt });
   }
-  if (!windows.length) {
-    return { windows: [], failure: outage('OpenCode Go usage could not be read') };
-  }
+  if (!windows.length) return unread('the response had no usage windows');
   if (exhausted.length) {
     const resetAt = latestReset(exhausted.map(item => item.resetAt));
     const chosen = (resetAt !== undefined ? exhausted.findLast(item => item.resetAt === resetAt) : undefined) ?? exhausted.at(-1)!;
@@ -748,7 +766,7 @@ async function probe(account: Account, major: GoMajor, options: ProbeOptions): P
     const args = ['auth', 'list'];
     if (major === 2) args.push('--standalone');
     const result = await collect(account, args, options);
-    const stdout = requireSuccess(result, 'OpenCode credential list').replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '');
+    const stdout = requireSuccess(result, 'OpenCode credential list', { withStderr: true }).replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '');
     const credential = major === 2 ? /^\s*OpenCode Go[ \t]+API key[ \t]+stored[ \t]*$/im :
       /^.*\bOpenCode Go[ \t]+(?:api|oauth)[ \t]*$/im;
     if (!credential.test(stdout)) {

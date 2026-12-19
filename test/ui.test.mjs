@@ -1119,6 +1119,7 @@ test('provider usage recovery', async t => {
   activate(ui.byId('refresh-usage'));
   const [signedOut, failedAgain] = await lastRead();
   assert.equal(signedOut.recovery, 'sign_in');
+  assert.equal(signedOut.reason, undefined); // Sign-in and Extra Usage cards keep their own instructions.
   assert.equal(signedOut.attemptedAt, now);
   assert.equal(signedOut.updatedAt, verified.updatedAt);
   assert.deepEqual(signedOut.windows, verified.windows);
@@ -1179,6 +1180,9 @@ test('provider usage recovery', async t => {
   assert.deepEqual(missing.windows, []);
   assert.match(nodeText(card(1)), /Allowance unavailable.*No successful read/);
   assert.doesNotMatch(nodeText(card(1)), /Not signed in|Extra Usage/);
+  // The card names why the read failed, not only that it did.
+  assert.equal(missing.reason, 'Claude Code returned no subscription usage data');
+  assert.match(nodeText(card(1)), /Couldn’t read the Claude Code allowance\. Last error: Claude Code returned no subscription usage data/);
   const { accounts: [unavailable] } = await (await api('account-check', 'POST', true, {
     account: ids[1], revision: snapshot.revision,
   })).json();

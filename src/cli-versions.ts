@@ -5,7 +5,7 @@ import { join, sep } from 'node:path';
 import { testedMajor } from './adapters/opencode-go.js';
 import { defaultBins, environment, killTree } from './adapters/process.js';
 import { absoluteAccount } from './config.js';
-import { childPath, resolveExecutable } from './executables.js';
+import { childCwd, childPath, resolveExecutable } from './executables.js';
 import { createStreamRedactor, redact } from './redact.js';
 import {
   activeRuns, clearUpdating, cliUpdateTimeoutMs, markUpdating, statePath, updatingProvider, type ActiveRun,
@@ -206,7 +206,7 @@ function runCli(tool: Tool, args: string[], timeout: number, keep: 'head' | 'tai
     const env = environment(tool.account);
     env.PATH = childPath(env.PATH);
     const child = spawn(tool.bin, args, {
-      env, detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: childCwd(), env, detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output: Buffer = Buffer.alloc(0);
     let error: string | undefined;
