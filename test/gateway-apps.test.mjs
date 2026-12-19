@@ -112,7 +112,9 @@ async function startSettings(t, store, options = {}) {
     body: payload === undefined ? undefined : JSON.stringify(payload),
     signal: AbortSignal.timeout(5000),
   });
-  const save = async config => {
+  const save = async ({ accounts, ...settings }) => {
+    // Saving a primary starts a catalog read even when the test only opens Apps.
+    const config = { ...settings, accounts: accounts.map(account => ({ ...account, bin: resolve('test/fake-cli/claude') })) };
     const { revision } = await (await api('config')).json();
     const res = await api('config', { config, revision }, 'PUT');
     assert.equal(res.status, 200, await res.clone().text());
