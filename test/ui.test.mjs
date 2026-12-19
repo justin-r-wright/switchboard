@@ -1627,7 +1627,23 @@ test('A failed Homebrew update names the untrusted tap and copies the trust comm
   await ui.evaluate('readCliVersions()');
   const rows = ui.byId('cli-updates').children[0].children[1].children;
   assert.match(nodeText(rows[0]), /2\.5\.1 → 2\.6\.4 Update failed Homebrew doesn't trust example\/tools Retry/);
-  assert.match(nodeText(rows[0]), /Switchboard won't change what Homebrew trusts\. If you trust example\/tools, run this in Terminal, then click Retry ?\./);
+  assert.match(nodeText(rows[0]), /Switchboard won't change what Homebrew trusts\. If you trust example\/tools ?, run this in Terminal, then click Retry ?\./);
+  // The tap shows in code style in the row note and in the trust hint (JRWP-1189).
+  const find = (node, test) => node?.children?.flatMap(child => [...(test(child) ? [child] : []), ...find(child, test)]) ?? [];
+  const codes = find(rows[0], node => node.tag === 'code').map(nodeText);
+  assert.deepEqual(codes, ['example/tools', 'example/tools']);
+  // Long failure text is cut to two lines in the note; the full text stays in the title.
+  const why = find(rows[0], node => node.className === 'cli-why');
+  assert.deepEqual(why.map(node => node.attrs.title), ["Homebrew doesn't trust example/tools"]);
+  assert.deepEqual(find(rows[1], node => node.className === 'cli-why').map(node => node.attrs.title),
+    ['No such file or directory @ rb_sysopen']);
+  // The log marks the start of the first line holding "Error:", so it can open there; the text is unchanged.
+  const log = find(rows[0], node => node.className === 'cli-log sign-in-command')[0];
+  const pre = log.children.find(node => node.tag === 'pre');
+  assert.deepEqual(pre.children.map(node => typeof node === 'string' ? node : node.className), [
+    '■  Homebrew could not install OpenCode\n│\n', 'cli-err',
+    '│  Error: Refusing to load formula example/tools/opencode-v2 from untrusted tap example/tools.']);
+  assert.equal(pre.children.filter(node => typeof node === 'string').join(''), output);
   const copy = ui.byId('cli-trust-opencode');
   assert.equal(copy.attrs['aria-label'], 'Copy brew trust example/tools');
   copy.dispatch('click');

@@ -796,15 +796,17 @@ button[aria-pressed=true],button.btn[aria-pressed=true]{background:var(--accent-
 .cli-note:empty{display:none}
 .cli-note code{color:var(--fg)}
 .cli-note .bar{width:64px}
+.cli-note .cli-why{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .cli-row>.btn{grid-area:a}
 .cli-row>.ib{grid-area:x}
 .cli-row[aria-busy=true]>.ib{visibility:hidden}
 .cli-out{grid-area:o;display:grid;gap:var(--s2);margin-top:var(--s1)}
 .cli-out p{margin:0}
+.cli-out p code{color:var(--fg)}
 .cli-out .between{flex-wrap:nowrap}
 .cli-out .between .btn{white-space:nowrap}
 .cli-log h3{font-family:var(--font-mono);font-weight:500;overflow-wrap:anywhere}
-.cli-out pre{max-height:200px;overflow:auto;user-select:text;font-size:var(--fs-1)}
+.cli-log pre{max-height:200px;overflow:auto;user-select:text;font-size:var(--fs-1)}
 .cli-runs{list-style:none;margin:0;padding:0;max-height:min(240px,40dvh);overflow:auto;border:1px solid var(--line);border-radius:var(--r1)}
 .cli-runs li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) auto;gap:var(--s1) var(--s3);align-items:center;padding:var(--s2) var(--s3);font-size:var(--fs-2)}
 .cli-runs li+li{border-top:1px solid var(--line)}
@@ -6494,15 +6496,20 @@ function cliRow(tool, state) {
     tone = 'off';
     const { trust, reason } = result;
     note = [chip('Update failed', 'risk'), trust
-      ? el('span', {}, `Homebrew doesn't trust ${trust.tap}`)
-      : reason ? el('span', {}, reason)
+      ? el('span', { class: 'cli-why', title: `Homebrew doesn't trust ${trust.tap}` }, "Homebrew doesn't trust ", el('code', {}, trust.tap))
+      : reason ? el('span', { class: 'cli-why', title: reason }, reason)
       : result.code === null
       ? el('span', { title: 'Stopped before it exited (10-minute limit or a signal).' }, 'no exit code')
       : el('span', { class: 'num' }, `exit ${result.code}`)];
     action = act('Retry', `Retry ${name} update`, update, updateAttrs);
     const pre = el('pre', { class: result.output ? '' : 'muted' });
-    pre.textContent = result.output || 'No output.';
-    const log = el('div', { class: 'cli-log sign-in-command' },
+    // Mark the start of the first line that holds "Error:", so the log opens there (JRWP-1189).
+    const text = result.output || 'No output.';
+    const at = result.output ? text.indexOf('Error:') : -1;
+    const start = at < 0 ? -1 : text.lastIndexOf('\n', at) + 1;
+    if (start > 0) pre.append(text.slice(0, start), el('span', { class: 'cli-err' }), text.slice(start));
+    else pre.textContent = text;
+    const log = el('div', { class: 'cli-log sign-in-command', 'data-cli-log': `${tool.tool}@${result.finishedAt}` },
       el('div', { class: 'between' }, el('h3', {}, updateCommand),
         button('Copy output', () => void copy(result.output, 'Output copied.'), {
           id: `cli-copy-${tool.tool}`, class: 'btn sm',
@@ -6511,8 +6518,8 @@ function cliRow(tool, state) {
     if (trust) {
       const command = el('pre', {}, trust.command);
       fix = [
-        el('p', { class: 'muted small break' }, `Switchboard won't change what Homebrew trusts. If you trust ${trust.tap}, `,
-          'run this in Terminal, then click ', el('b', {}, 'Retry'), '.'),
+        el('p', { class: 'muted small break' }, "Switchboard won't change what Homebrew trusts. If you trust ",
+          el('code', {}, trust.tap), ', run this in Terminal, then click ', el('b', {}, 'Retry'), '.'),
         el('div', { class: 'sign-in-command' },
           el('div', { class: 'between' },
             el('h3', {}, el('span', { class: 'muted mono', 'aria-hidden': 'true' }, '›_ '), 'Terminal'),
@@ -6588,6 +6595,8 @@ function renderCliUpdates() {
     }
   }
   const checked = Date.parse(cliCheckedAt);
+  const logScroll = new Map([...cliUpdates.querySelectorAll('.cli-log')]
+    .map(log => [log.getAttribute('data-cli-log'), log.querySelector('pre')?.scrollTop]));
   cliUpdates.replaceChildren(...(rows.length ? [
     el('section', { class: 'cli card', 'aria-labelledby': 'cli-updates-title' },
       el('div', { class: 'cli-head' },
@@ -6599,6 +6608,7 @@ function renderCliUpdates() {
         updateAllButton),
       el('ul', { class: 'cli-list' }, rows)),
   ] : []));
+  openCliLogs(logScroll);
 
   if (!hadFocus) return;
   const same = active.id ? byId(active.id) : null;
@@ -6622,6 +6632,23 @@ function renderCliUpdates() {
     if (target) { target.focus(); return; }
   }
   panel.focus();
+}
+
+// A failed update's log keeps where the user scrolled it across re-renders. A log shown
+// for the first time opens at its first "Error:" line, which often sits below the 200px cut-off.
+function openCliLogs(previous) {
+  for (const log of cliUpdates.querySelectorAll('.cli-log')) {
+    const pre = log.querySelector('pre');
+    if (!pre) continue;
+    const kept = previous.get(log.getAttribute('data-cli-log'));
+    if (kept !== undefined) {
+      pre.scrollTop = kept;
+      continue;
+    }
+    const marker = pre.querySelector('.cli-err');
+    if (!marker || pre.scrollHeight <= pre.clientHeight) continue;
+    pre.scrollTop += marker.getBoundingClientRect().top - pre.getBoundingClientRect().top - parseFloat(getComputedStyle(pre).paddingTop);
+  }
 }
 
 function scheduleCliPoll() {
