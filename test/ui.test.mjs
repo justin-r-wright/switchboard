@@ -1183,6 +1183,9 @@ test('provider usage recovery', async t => {
   // The card names why the read failed, not only that it did.
   assert.equal(missing.reason, 'Claude Code returned no subscription usage data');
   assert.match(nodeText(card(1)), /Couldn’t read the Claude Code allowance\. Last error: Claude Code returned no subscription usage data/);
+  // A failed Check again speaks the same reason, not only the chip.
+  assert.equal(nodeText(ui.byId('announcer')),
+    'work-beta: Allowance unavailable. Last error: Claude Code returned no subscription usage data.');
   // The card drops a reason's "<provider> usage could not be read: " prefix, which repeats the cause line.
   const shown = reason => ui.evaluate(`usageReasonText('opencode-go', ${JSON.stringify(reason)})`);
   assert.equal(shown('OpenCode Go usage could not be read: timed out after 5 s'), 'timed out after 5 s');
@@ -1203,6 +1206,9 @@ test('provider usage recovery', async t => {
   assert.equal(unknown.recovery, 'unknown');
   assert.equal(time(1), new Date(now).toISOString());
   assert.match(nodeText(card(1)), /Allowance unavailable.*Couldn’t read the Claude Code allowance.*Last attempted · just now/);
+  // A reason that already ends a sentence isn't given a second full stop.
+  assert.equal(nodeText(ui.byId('announcer')), 'work-beta: Allowance unavailable. Last error: ' +
+    'Claude route policy: the CLI did not confirm get_usage. Check the selected CLI and sign-in.');
   assert.doesNotMatch(JSON.stringify(unknown) + nodeText(card(1)), /synthetic-private-usage-marker|Not signed in|Extra Usage/);
 
   state(1, 'paid');
@@ -1212,6 +1218,7 @@ test('provider usage recovery', async t => {
   assert.equal(paid.recovery, 'paid_usage_enabled');
   assert.deepEqual(paid.windows, []);
   assert.match(nodeText(card(1)), /Extra Usage on.*Turn off Extra Usage in Claude → Settings → Usage.*Switchboard has blocked this account/);
+  assert.equal(nodeText(ui.byId('announcer')), 'work-beta: Extra Usage on.');
   const { accounts: [guarded] } = await (await api('account-check', 'POST', true, {
     account: ids[1], revision: snapshot.revision,
   })).json();
