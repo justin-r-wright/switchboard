@@ -158,7 +158,7 @@ export async function goUsage(
     windows.push({ name, remainingPercent, resetAt });
     if (percent >= 100) exhausted.push({ label, resetAt });
   }
-  if (!windows.length) return unread('the response had no usage windows');
+  if (!windows.length) return unread('the response had no allowance data');
   if (exhausted.length) {
     const resetAt = latestReset(exhausted.map(item => item.resetAt));
     const chosen = (resetAt !== undefined ? exhausted.findLast(item => item.resetAt === resetAt) : undefined) ?? exhausted.at(-1)!;
@@ -766,7 +766,7 @@ async function probe(account: Account, major: GoMajor, options: ProbeOptions): P
     const args = ['auth', 'list'];
     if (major === 2) args.push('--standalone');
     const result = await collect(account, args, options);
-    const stdout = requireSuccess(result, 'OpenCode credential list', { withStderr: true }).replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '');
+    const stdout = requireSuccess(result, '`opencode auth list`', { withStderr: true }).replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '');
     const credential = major === 2 ? /^\s*OpenCode Go[ \t]+API key[ \t]+stored[ \t]*$/im :
       /^.*\bOpenCode Go[ \t]+(?:api|oauth)[ \t]*$/im;
     if (!credential.test(stdout)) {

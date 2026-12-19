@@ -1183,6 +1183,11 @@ test('provider usage recovery', async t => {
   // The card names why the read failed, not only that it did.
   assert.equal(missing.reason, 'Claude Code returned no subscription usage data');
   assert.match(nodeText(card(1)), /Couldn’t read the Claude Code allowance\. Last error: Claude Code returned no subscription usage data/);
+  // The card drops a reason's "<provider> usage could not be read: " prefix, which repeats the cause line.
+  const shown = reason => ui.evaluate(`usageReasonText('opencode-go', ${JSON.stringify(reason)})`);
+  assert.equal(shown('OpenCode Go usage could not be read: timed out after 5 s'), 'timed out after 5 s');
+  assert.equal(shown('`opencode auth list` failed (exit 1): uv_cwd'), '`opencode auth list` failed (exit 1): uv_cwd');
+  assert.equal(ui.evaluate(`usageReasonText('claude', 'OpenCode Go usage could not be read: x')`), 'OpenCode Go usage could not be read: x');
   const { accounts: [unavailable] } = await (await api('account-check', 'POST', true, {
     account: ids[1], revision: snapshot.revision,
   })).json();
