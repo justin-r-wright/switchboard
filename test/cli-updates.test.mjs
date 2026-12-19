@@ -117,7 +117,14 @@ test('CLI latest lookup uses bounded official endpoints and the isolated agy upd
   assert.deepEqual(await lookupLatest({ bin: '/Caskroom/codex/1.0.0/codex', provider: 'codex' }), { method: 'brew-cask', latest: '1.4.4' });
   assert.equal(values.length, 0);
   globalThis.fetch = async () => new Response(' '.repeat(1024 * 1024 + 1));
-  await assert.rejects(lookupLatest({ bin: '/lib/node_modules/codex/index.js', provider: 'codex' }), /exceeded 1 MB/);
+  await assert.rejects(lookupLatest({ bin: '/lib/node_modules/codex/index.js', provider: 'codex' }),
+    { message: 'registry.npmjs.org sent more than 1 MB for the update check. Switchboard may need an update.' });
+  globalThis.fetch = async () => Response.json({ beta: '1.5.0' });
+  await assert.rejects(lookupLatest({ bin: '/lib/node_modules/codex/index.js', provider: 'codex' }),
+    { message: "registry.npmjs.org didn't return a version for the update check. Switchboard may need an update." });
+  globalThis.fetch = async () => new Response('class OpencodeV2 < Formula\nend');
+  await assert.rejects(lookupLatest({ bin: '/Cellar/opencode-v2/2.4.3/bin/opencode', provider: 'opencode-go' }),
+    { message: "raw.githubusercontent.com didn't return a version for the update check. Switchboard may need an update." });
 
   const agy = account('agy', 'agy');
   const tool = { account: agy, bin: '/bin/fixture', provider: 'agy' };
@@ -183,7 +190,9 @@ test('CLI latest lookup names the real cause when a check fails', async t => {
   globalThis.fetch = async () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); };
   await assert.rejects(lookupLatest(claude), { message: "registry.npmjs.org didn't answer within 5 seconds. Try again later." });
   globalThis.fetch = async () => new Response('missing', { status: 404 });
-  await assert.rejects(lookupLatest(claude), { message: 'registry.npmjs.org returned HTTP 404.' });
+  await assert.rejects(lookupLatest(claude), { message: 'registry.npmjs.org returned HTTP 404. Switchboard may need an update.' });
+  globalThis.fetch = async () => new Response('slow down', { status: 429 });
+  await assert.rejects(lookupLatest(claude), { message: 'registry.npmjs.org returned HTTP 429. Try again later.' });
   globalThis.fetch = async () => new Response('busy', { status: 503 });
   await assert.rejects(lookupLatest(claude), { message: 'registry.npmjs.org returned HTTP 503. Try again later.' });
 });
