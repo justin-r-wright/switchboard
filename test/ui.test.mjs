@@ -2082,6 +2082,11 @@ test('Analytics records provider switch when preflight outage skips primary and 
 
   const api = await startUiApi(t);
   const frame = await (await api('analytics?period=today')).json();
+  const listed = await (await api('runs')).json();
+  for (const row of [frame.runs[0], listed[0]]) {
+    assert.deepEqual(row.attempts.map(a => a.routeIndex), [0, 1]);
+    assert.ok(row.attempts.every(a => !('routeKey' in a)));
+  }
   const { selectedAnalytics, analytics } = loadAnalyticsUi();
 
   analytics.provider = '';
@@ -5051,4 +5056,33 @@ test('a save keeps only populated model lists that still offer the saved models 
   fill();
   ui.evaluate(`acceptConfig({ revision: 'r3', config: ${JSON.stringify(config('opus', 'home-b2'))} })`);
   assert.equal(kept(), '');
+});
+
+test('Automatic opt-in and route controls require authentication, confirmation and current revisions', async t => {
+  isolate(t);
+  const { adaptiveConfig, makeCodexHomes } = await import('./adaptive-fixtures.mjs');
+  const config = adaptiveConfig({ effort: 'high' });
+  saveConfig(config);
+  makeCodexHomes(process.env.XDG_CONFIG_HOME, config);
+  const call = await startUiApi(t);
+  await readStatus(call('models?account=codex'));
+  await readStatus(call('doctor'));
+  const view = async () => (await call('adaptive?class=coding')).json();
+  const put = (data, auth = true) => readStatus(call('adaptive', 'PUT', auth, data));
+  const { revision, configRevision } = await view();
+  const request = { class: 'coding', action: 'mode', mode: 'automatic', revision, configRevision, confirm: true };
+  assert.equal(await put(request, false), 401);
+  assert.equal(await put({ ...request, confirm: false }), 400);
+  assert.equal(await put({ ...request, evidence: '0'.repeat(16) }), 409);
+  assert.equal(await put(request), 200);
+  const v = await view();
+  const pin = { class: 'coding', action: 'policy', policy: 'pin', configRevision, revision: v.revision,
+    levels: ['high', 'medium'], catalogRevision: v.eligibility.catalogRevision, routeIndex: 0, confirm: true };
+  assert.equal(await put(pin, false), 401);
+  assert.equal(await put({ ...pin, routeIndex: undefined }), 400);
+  assert.equal(await put({ ...pin, levels: ['medium', 'high'] }), 400);
+  assert.equal(await put({ ...pin, catalogRevision: '0'.repeat(64) }), 409);
+  assert.equal(await put(pin), 200);
+  assert.equal(await put(pin), 409);
+  assert.deepEqual((await view()).automatic.pinned, pin.levels);
 });

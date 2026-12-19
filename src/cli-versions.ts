@@ -80,18 +80,68 @@ export function detectMethod(bin: string, provider: Provider): { method: Method;
   return { method: 'unknown' };
 }
 
+const lookupSeconds = 5;
+const maxRedirects = 3;
+const certificateCodes = /CERT|ISSUER|SIGNATURE|ALTNAME/;
+const offlineCodes = new Set(['ENOTFOUND', 'EAI_AGAIN']);
+const connectCodes = new Set([
+  'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'ENETDOWN', 'EPIPE', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+// Name the real cause; Node's fetch only says "fetch failed" and keeps the reason in `cause`.
+function lookupFailure(host: string, error: unknown): Error {
+  const failure = error as { name?: string; message?: string; cause?: { code?: unknown; message?: unknown } } | undefined;
+  if (failure?.name === 'TimeoutError' || failure?.name === 'AbortError') {
+    return new Error(`${host} didn't answer within ${lookupSeconds} seconds. Try again later.`);
+  }
+  const code = typeof failure?.cause?.code === 'string' ? failure.cause.code : undefined;
+  if (code && offlineCodes.has(code)) return new Error(`Couldn't find ${host}. Check your internet connection.`);
+  if (code && connectCodes.has(code)) {
+    return new Error(`Couldn't connect to ${host} (${code}). Check your internet connection or proxy.`);
+  }
+  if (code && certificateCodes.test(code)) {
+    return new Error(`Couldn't verify the certificate for ${host} (${code}). ` +
+      "Check your proxy and any SSL_CERT_FILE in Switchboard's environment, then restart Switchboard.");
+  }
+  const detail = typeof failure?.cause?.message === 'string' ? failure.cause.message : failure?.message;
+  return new Error(`Couldn't reach ${host}${detail ? `: ${detail}` : ''}${code ? ` (${code})` : ''}. ` +
+    'Check your internet connection or proxy.');
+}
+
+async function lookupResponse(url: string) {
+  let target = new URL(url);
+  const signal = AbortSignal.timeout(lookupSeconds * 1000);
+  for (let hops = 0; ; hops++) {
+    const response = await fetch(target.href, { signal, redirect: 'manual' })
+      .catch((error: unknown) => { throw lookupFailure(target.host, error); });
+    if (![301, 302, 303, 307, 308].includes(response.status)) return { response, host: target.host };
+    await response.body?.cancel();
+    const location = response.headers.get('location');
+    let next: URL | undefined;
+    try { next = location ? new URL(location, target) : undefined; } catch {}
+    if (!next) throw new Error(`${target.host} sent a redirect without a valid address.`);
+    // A moved repository or package stays on the same site; anything else is refused.
+    if (next.protocol !== 'https:' || next.host !== target.host) {
+      throw new Error(`${target.host} redirected the update check to an address Switchboard won't follow.`);
+    }
+    if (hops >= maxRedirects) throw new Error(`${target.host} redirected the update check too many times.`);
+    target = next;
+  }
+}
+
 async function lookupText(url: string) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  const { response, host } = await lookupResponse(url);
   if (!response.ok || !response.body) {
     await response.body?.cancel();
-    throw new Error(`Release lookup returned HTTP ${response.status}`);
+    const retry = response.status === 429 || response.status >= 500 ? ' Try again later.' : '';
+    throw new Error(`${host} returned HTTP ${response.status}.${retry}`);
   }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await reader.read().catch((error: unknown) => { throw lookupFailure(host, error); });
       if (done) break;
       size += value.byteLength;
       if (size > maxLookup) throw new Error('Release lookup exceeded 1 MB');
@@ -251,7 +301,7 @@ function toolKey({ tool, account }: Tool) {
   return JSON.stringify([tool, account.id, account.bin, account.home]);
 }
 
-export function cliVersions(lookup: LatestLookup = lookupLatest) {
+export function cliVersions(lookup: LatestLookup = lookupLatest, onUpgrade?: (provider: Provider) => void) {
   let cache: { key: string; snapshot: Snapshot } | undefined;
   let pending: { key: string; check: Promise<Snapshot> } | undefined;
   let generation = 0;
@@ -378,6 +428,7 @@ export function cliVersions(lookup: LatestLookup = lookupLatest) {
       });
       generation++;
       cache = undefined;
+      if (to && to !== from) onUpgrade?.(tool.provider);
     }
   }
 
