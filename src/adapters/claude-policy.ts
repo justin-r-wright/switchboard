@@ -13,7 +13,7 @@ import { claudeConfigServers, stdioCommand, type McpConfig, type McpServer } fro
 import { redact } from '../redact.js';
 import type { Account, ClaudeRefusalKind, ClaudeSettingsRefusal, Job } from '../types.js';
 import { collect, defaultBins, environment, ProviderError } from './process.js';
-import { text } from './shared.js';
+import { effortSetting, text } from './shared.js';
 
 const claudeRelease = '2.1.333';
 const [claudeMajor, claudeMinor, claudePatch] = claudeRelease.split('.');
@@ -537,9 +537,10 @@ function checkManaged(home: string) {
   }
 }
 
-function localSettings(account: Account, cwd: string, workspace: boolean, userHome: string) {
+function localSettings(account: Account, cwd: string, workspace: boolean, userHome: string, inspectEffort: (settings: Settings) => void) {
   checkManaged(account.home);
   const user = readSettings(join(account.home, 'settings.json'), account.home, 'account user', true, userHome);
+  if (user) inspectEffort(user.settings);
   if (user) inspectSettings(user.settings, 'account user', true);
   if (!workspace) return;
   const hostHome = user && exists(userHome) ? realpathSync(userHome) : undefined;
@@ -563,6 +564,7 @@ function localSettings(account: Account, cwd: string, workspace: boolean, userHo
       const project: ProjectSettings | undefined = sharedHomeCandidate ? undefined : {
         source: 'project', path: root === cwd ? `.claude/${name}` : root === hostHome ? `~/.claude/${name}` : undefined,
       };
+      inspectEffort(candidate.settings);
       inspectSettings(candidate.settings, source, false, project);
     }
   }
@@ -570,6 +572,7 @@ function localSettings(account: Account, cwd: string, workspace: boolean, userHo
   for (const checkout of mainCheckouts) {
     if (roots.has(checkout)) continue;
     const local = readSettings(join(checkout, '.claude', 'settings.local.json'), checkout, 'main checkout local', true);
+    if (local) inspectEffort(local.settings);
     if (local) inspectSettings(local.settings, 'main checkout local', false, { source: 'project' });
   }
   return sharedHomeSignature;
@@ -611,7 +614,7 @@ function fileIdentity(path: string) {
   }
 }
 
-export function claudeLaunchPolicy(account: Account, job?: Job) {
+export function claudeLaunchPolicy(account: Account, job?: Job, explicitEffort = false) {
   const bin = resolveBinary(account, job?.cwd);
   const signature = fileIdentity(bin);
   let home: string;
@@ -669,11 +672,14 @@ export function claudeLaunchPolicy(account: Account, job?: Job) {
   }
 
   // The preflight binding also checks this snapshot before and during execution.
+  let effortOverride = effortSetting('claude', settings, explicitEffort);
   let sharedHomeSignature: string | null | undefined;
   function verify(cwd: string) {
     if (resolveBinary(account, job?.cwd) !== bin || fileIdentity(bin) !== signature) throw binaryChanged();
     try {
-      const current = localSettings(selected, cwd, Boolean(job), env.HOME) ?? null;
+      const current = localSettings(selected, cwd, Boolean(job), env.HOME, source => {
+        effortOverride ||= effortSetting('claude', source, explicitEffort);
+      }) ?? null;
       if (sharedHomeSignature !== undefined && current !== sharedHomeSignature) {
         throw claudeRefusal('shared Claude home settings changed during the check. Retry the route.');
       }
@@ -715,6 +721,8 @@ export function claudeLaunchPolicy(account: Account, job?: Job) {
         account: selected,
         cwd: workdir,
         version: parts[0],
+        explicitEffort,
+        get effortOverride() { return effortOverride; },
         settingsArgs: ['--settings', path],
         mcpArgs: ['--strict-mcp-config', '--mcp-config', mcpPath],
         forwarded,
@@ -731,6 +739,8 @@ export function claudeLaunchPolicy(account: Account, job?: Job) {
 
 export type ClaudeLaunchPolicy = ReturnType<typeof claudeLaunchPolicy>;
 export type ClaudeLaunch = {
+  explicitEffort: boolean;
+  effortOverride?: string;
   account: Account;
   cwd: string;
   version: string;
@@ -766,12 +776,14 @@ export function verifyClaudeSettings(response: Settings, policy: ClaudeLaunch) {
     };
   }
   const seen = new Set<string>();
+  let override = effortSetting('claude', response.effective, policy.explicitEffort);
   let accountSettings: Settings | undefined;
   for (const source of response.sources) {
     if (!dictionary(source) || typeof source.source !== 'string' || !sources.has(source.source) ||
         seen.has(source.source) || !dictionary(source.settings)) {
       throw claudeRefusal('the CLI returned unsupported or incomplete settings sources.');
     }
+    override ||= effortSetting('claude', source.settings, policy.explicitEffort);
     seen.add(source.source);
     if (source.source === 'flagSettings') {
       if (!hasLock(source.settings)) {
@@ -799,4 +811,5 @@ export function verifyClaudeSettings(response: Settings, policy: ClaudeLaunch) {
   const accountHooksMatch = accountSettings !== undefined && Object.hasOwn(accountSettings, 'hooks') &&
     isDeepStrictEqual(accountSettings.hooks, response.effective.hooks);
   inspectSettings(stripLocked(response.effective), 'effective Claude', accountHooksMatch);
+  return override;
 }
