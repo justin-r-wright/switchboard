@@ -286,7 +286,7 @@ test('the OpenCode Go check passes after the directory the server started in is 
   writeGoAuth(account.home, { 'opencode-go': { type: 'api', key: 'oc_sk_removed_cwd_000000001' } });
   stubFetch(t, () => Response.json({ usage: { rolling: { status: 'ok', percent: 20 } } }));
   enterRemovedDirectory(t, root);
-  // Before the fix every check in this state failed with "`opencode auth list` failed (exit 1)".
+  // Before the fix every check in this state failed with "opencode auth list failed (exit 1)".
   assert.deepEqual(await probeOpenCodeGo(account), { ok: true, windows: [{ name: 'five_hour', remainingPercent: 80, resetAt: undefined }] });
 });
 
@@ -302,7 +302,7 @@ test('a failed OpenCode credential list reports the CLI error line, redacted', a
   const account = { id: 'go', provider: 'opencode-go', home: join(root, 'go'), bin, overageOffConfirmed: true };
   const res = await probeOpenCodeGo(account);
   assert.equal(res.ok, false);
-  assert.equal(res.reason, '`opencode auth list` failed (exit 1): auth store locked token=[redacted]');
+  assert.equal(res.reason, 'opencode auth list failed (exit 1): auth store locked token=[redacted]');
 });
 
 test('/api/usage keeps why an allowance read failed for the account card', async t => {
