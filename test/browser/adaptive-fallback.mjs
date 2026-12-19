@@ -236,7 +236,7 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
       assert.deepEqual(fresh.routes.map(r => r.trial.provider), ['codex', 'claude']);
       assert.ok(fresh.routes.every(r => r.trial.pairs.jobs === 0));
       assert.equal(await page.getByRole('button', { name: /Restart trial/ }).count(), 0);
-      assert.match(await reports.first().innerText(), /Earlier trial · Claude.*13 of 20 pairs/);
+      assert.match(await reports.first().innerText(), /Earlier trial · Claude.*No clear difference after 20 pairs · Kept High/);
       const rules = reports.first().locator('.adp-rules summary');
       assert.ok((await rules.boundingBox()).height >= (width === 375 ? 44 : 40));
 

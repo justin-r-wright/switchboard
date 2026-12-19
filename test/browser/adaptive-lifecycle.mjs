@@ -342,7 +342,9 @@ test('pin explains the invalid pair separately from the last winner', async t =>
     for (const [key, panel] of [['invalid', card], ['invalid-results', results.locator('section').first()]]) {
       if (panel !== card) await openEvidence(page, 'adaptive-results');
       const text = await panel.innerText();
-      assert.match(text, /Medium vs High showed no clear difference\./);
+      // The card's disclosure already says it, so the card drops the reason line. Results still carry it (JRWP-1192).
+      if (panel === card) assert.doesNotMatch(text, /showed no clear difference/);
+      else assert.match(text, /Medium vs High showed no clear difference\./);
       assert.ok(text.includes('Medium vs High · No clear difference · Keeping High'));
       assert.doesNotMatch(text, /Trial invalid|Invalid/);
       assert.doesNotMatch(text, /Too few comparable runs/);
@@ -407,19 +409,46 @@ test('Automatic separates past evidence, live progress, next dispatch and schedu
     const latestAt = '2099-02-01T12:00:00Z';
     const blocker = { class: 'copywriter', routeIndex: 0, pair: up, complete: 8, expectedAt: '2099-01-20T12:00:00Z',
       checkAt: '2099-01-10T12:00:00Z', latestAt, others: 1 };
-    await show('queued', /Waiting for copywriter’s High vs XHigh trial on this account.*Likely done around .+, by .+ at the latest\. Could end around .+ if the levels don’t differ\. 1 more trial also holds this account\./s,
+    // The visible line keeps only the dates. The full sentences are its hover title.
+    const detail = primary.locator('.adp-eligible');
+    const hint = async pattern => assert.match(await detail.getAttribute('title'), pattern);
+    await show('queued', /Waiting for copywriter’s High vs XHigh trial on this account.*Likely free around .+ · .+ at the latest/s,
       { pair: up, reason: 'history', blocker });
-    await show('queued', /Waiting for coding’s route 2 Medium vs High trial on this account.*Likely done around .+, by .+ at the latest\./s,
+    await hint(/^Likely done around .+, by .+ at the latest\. Could end around .+ if the levels don’t differ\. 1 more trial also holds this account\.$/);
+    assert.doesNotMatch(await primary.innerText(), /Could end|also holds/);
+    await show('queued', /Waiting for the Medium vs High trial on coding’s route 2.*Likely free around .+ · .+ at the latest/s,
       { pair: up, reason: 'history', blocker: { ...blocker, class: 'coding', routeIndex: 1, pair: down, checkAt: undefined, others: 0 } },
       'high', {}, 'queued-fallback');
-    await show('queued', /Waiting for route 2’s High vs XHigh trial on this account/,
+    await hint(/^Likely done around .+, by .+ at the latest\.$/);
+    await show('queued', /Waiting for the High vs XHigh trial on route 2/,
       { pair: up, reason: 'history', blocker: { ...blocker, class: 'operator', routeIndex: 1, others: 0 } }, 'high', {}, 'queued-route');
     await show('queued', /Waiting for copywriter’s High vs XHigh trial on this account[\s\S]*Done by .+ at the latest\./,
       { pair: up, reason: 'history', blocker: { ...blocker, expectedAt: '2026-01-02T00:00:00Z', checkAt: '2026-01-01T00:00:00Z', others: 0 } },
       'high', {}, 'queued-stale');
-    assert.doesNotMatch(await primary.innerText(), /Likely done|Could end/);
-    await show('cooldown', /No winner for Medium vs High.*High vs XHigh.*Next eligible job after/s,
+    assert.doesNotMatch(await primary.innerText(), /Likely|Could end/);
+    // Justin's operator card: queued behind another class after a closed no-difference trial, with real-length dates.
+    await show('queued', /Waiting for copywriter’s High vs XHigh trial on this account.*Likely free around .+ · .+ at the latest.*Medium vs High · 20 pairs · 42 jobs.*No clear difference · Keeping High/s,
+      { previous, pair: up, reason: 'invalid', blocker: { ...blocker, expectedAt: '2099-12-22T12:00:00Z', latestAt: '2100-01-15T12:00:00Z',
+        checkAt: '2099-12-20T12:00:00Z', others: 1 } },
+      'high', { prior: undefined, trial: { ...prior, pairs: { complete: 20, jobs: 42, incomplete: 0 }, invalidReason: 'no_separation' } },
+      'queued-invalid');
+    assert.doesNotMatch(await primary.innerText(), /showed no clear difference|No winner/);
+    const viewport = page.viewportSize();
+    for (const width of [1280, 375, 320]) {
+      await page.setViewportSize({ ...viewport, width });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      const lines = await detail.evaluate(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size;
+      });
+      assert.ok(lines <= 2, 'queued date line takes ' + lines + ' lines at ' + width + ' px');
+      if (width === 320) await capture('queued-invalid-320');
+    }
+    await page.setViewportSize(viewport);
+    await show('cooldown', /Keeping High.*High vs XHigh.*Next eligible job after/s,
       { previous, pair: up, reason: 'invalid', eligibleAt: at }, 'high', { prior });
+    assert.doesNotMatch(await primary.innerText(), /No winner|showed no clear difference/);
     const trial = { ...prior, closed: undefined, invalid: undefined, candidate: 'xhigh', ends: reviewAt,
       pairs: { complete: 8, jobs: 16, incomplete: 0 } };
     await show('testing', /High vs XHigh.*Medium vs High · No clear difference · Keeping High.*8\/100 pairs/s,

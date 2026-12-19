@@ -13534,7 +13534,7 @@ const adaptive = (() => {
       const invalid = item.routes.filter(r => !r.automatic && r.invalidReason).length;
       const applied = item.routes.filter(r => r.applied).length;
       label.append(chip(mode(item), item.configuredMode === 'off' ? '' : 'acc'), item.routes.length + ' routes' +
-        (invalid ? ' · ' + invalid + ' no clear difference' : '') + (applied ? ' · ' + applied + ' applied' : ''));
+        (invalid ? ' · ' + invalid + ' with no clear difference' : '') + (applied ? ' · ' + applied + ' applied' : ''));
       return label;
     }
     const invalid = !item.automatic && item.invalidReason;
@@ -13818,7 +13818,7 @@ const adaptive = (() => {
 
   // Where a summary reads from: 'classes' (the class summary), or the 'history' or 'trial' view in Analytics.
   function suggestedText(view, source) {
-    if (invalidTrial(view) && source !== 'history') return 'No winner';
+    if (invalidTrial(view) && source !== 'history') return 'Keeping ' + name(view.saved);
     if (source === 'classes' && view.mode === 'experiment' && view.trial?.closed?.reason === 'time') return 'No winner';
     if (source === 'classes' && view.applied?.qualifies) return name(view.applied.level);
     if (view.mode === 'off') return 'None';
@@ -13878,21 +13878,27 @@ const adaptive = (() => {
 
   // Names the higher-level trial that holds this route's accounts. Estimates come from logged run times,
   // so one that has already passed means the holder went quiet and only its deadline is still meaningful.
+  // The visible line keeps only the dates; the full explanation sits in its hover title.
   function queuedText(view) {
     const blocker = view.automatic.blocker;
     if (!blocker) return ['Waiting for another trial on this account'];
     const pair = pairText(blocker.pair, view.eligibility);
     const route = 'route ' + (blocker.routeIndex + 1);
-    const holder = blocker.class === view.class ? route + '’s' : blocker.class + '’s' + (blocker.routeIndex > 0 ? ' ' + route : '');
+    const title = blocker.class === view.class ? 'Waiting for the ' + pair + ' trial on ' + route
+      : blocker.routeIndex > 0 ? 'Waiting for the ' + pair + ' trial on ' + blocker.class + '’s ' + route
+        : 'Waiting for ' + blocker.class + '’s ' + pair + ' trial on this account';
     const future = value => value && Date.parse(value) > Date.now() ? value : undefined;
     const expected = future(blocker.expectedAt);
     const check = future(blocker.checkAt);
     const latest = localDate(blocker.latestAt, false);
-    return ['Waiting for ' + holder + ' ' + pair + ' trial on this account', [
+    const detail = expected ? 'Likely free around ' + localDate(expected, false) + ' · ' + latest + ' at the latest'
+      : 'Done by ' + latest + ' at the latest.';
+    const hint = [
       expected ? 'Likely done around ' + localDate(expected, false) + ', by ' + latest + ' at the latest.' : 'Done by ' + latest + ' at the latest.',
       check && 'Could end around ' + localDate(check, false) + ' if the levels don’t differ.',
       blocker.others > 0 && blocker.others + ' more ' + (blocker.others === 1 ? 'trial also holds' : 'trials also hold') + ' this account.',
-    ].filter(Boolean).join(' ')];
+    ].filter(Boolean).join(' ');
+    return [title, detail, hint];
   }
 
   function automaticStatus(view) {
@@ -13903,10 +13909,10 @@ const adaptive = (() => {
     const result = view.applied ? name(view.applied.level ?? view.applied) + ' won' : 'Keeping ' + saved;
     const why = automaticReason(reason, pair?.[1], previous, view.eligibility);
     const then = nextPair && nextPair[1] !== pair?.[1] && pairText(nextPair, view.eligibility);
-    let title, detail, field = 'Next test', value = comparison || 'None';
+    let title, detail, hint, field = 'Next test', value = comparison || 'None';
     switch (state) {
       case 'waiting': title = 'Starts on the next eligible job'; break;
-      case 'queued': [title, detail] = queuedText(view); break;
+      case 'queued': [title, detail, hint] = queuedText(view); break;
       case 'testing':
       case 'finishing':
         title = comparison;
@@ -13915,7 +13921,7 @@ const adaptive = (() => {
         if (state === 'finishing') detail = 'Waiting for the last jobs to finish.';
         break;
       case 'cooldown':
-        title = last && ['invalid', 'no_winner', 'timeout'].includes(previous.outcome) ? 'No winner for ' + last : result;
+        title = last && ['no_winner', 'timeout'].includes(previous.outcome) ? 'No winner for ' + last : result;
         if (eligibleAt) detail = 'Next eligible job after ' + localDate(eligibleAt) + '.';
         break;
       case 'paused':
@@ -13947,10 +13953,12 @@ const adaptive = (() => {
       if (!invalidPair) conclusion = 'Too few comparable runs.';
       else if (pinned) conclusion = automaticReason('invalid', null, evidence, view.eligibility) + '.';
     }
-    return { title, field, value, detail, invalidPair, reason: [
-      explain && explain + '.', conclusion,
+    const reasons = (repeat = true) => [
+      explain && (repeat || reason !== 'invalid') && explain + '.', (repeat || !invalidPair || !pinned) && conclusion,
       then && field !== 'Then' && 'Then ' + then + '.',
-    ].filter(Boolean).join(' ') };
+    ].filter(Boolean).join(' ');
+    // `brief` leaves out the no-difference sentence for cards that already show that trial's disclosure.
+    return { title, field, value, detail, hint, invalidPair, reason: reasons(), brief: reasons(false) };
   }
 
   function medianText(lift) {
@@ -14045,8 +14053,8 @@ const adaptive = (() => {
       automatic.pinned && el('b', { class: 'adp-mini' }, 'Pinned to ' + pairText(automatic.pinned, view.eligibility)),
       trio(view, 'classes', el('div', {}, el('dt', {}, status.field),
         el('dd', { class: 'adp-long' }, inline && previous || status.value),
-        status.detail && el('dd', { class: 'adp-eligible' }, status.detail))),
-      status.reason && el('p', { class: 'adp-minor' }, status.reason),
+        status.detail && el('dd', { class: 'adp-eligible', title: status.hint }, status.detail))),
+      (previous ? status.brief : status.reason) && el('p', { class: 'adp-minor' }, previous ? status.brief : status.reason),
       view.paused && el('p', { class: 'adp-warn', id: prefix + '-reason' }, decision(view)[0]),
       view.source.kind === 'pending' && el('p', { class: 'adp-warn' }, 'Stop & revert all didn’t finish here. Use Try again or Stop & revert.'),
       correction(view),
@@ -14207,7 +14215,7 @@ const adaptive = (() => {
         }
       }
       const reversal = trial.reversed ? name(trial.candidate) + ' is no longer applied. ' : '';
-      return [reason + ' No winner. ' + reversal + name(view.saved) + ' runs next.', true];
+      return [reason + ' No clear difference. ' + reversal + name(view.saved) + ' runs next.', false];
     }
     if (source !== 'history' && view.mode === 'experiment' && view.trial?.closed?.reason === 'time') {
       return ['Too few runs to complete 100 pairs. ' + name(view.saved) + ' runs next.', true];
@@ -14430,7 +14438,7 @@ const adaptive = (() => {
       view.prior && el('div', { class: 'row wrap adp-minor' }, `Earlier trial · ${providers[view.prior.provider]} · ${view.prior.model} · ` +
         (pinnedInvalid ? '' : `${name(view.prior.saved)} vs ${name(view.prior.candidate)} · `) + range(view.prior.started, view.prior.closed.at),
         pinnedInvalid ? invalidDetails(view, prefix, status.invalidPair, true)
-          : view.prior.invalid && ` · No clear difference · ${view.prior.invalid.wins} of ${view.prior.invalid.complete} pairs · Kept ${name(view.prior.saved)}`,
+          : view.prior.invalid && ` · No clear difference after ${view.prior.invalid.complete} pairs · Kept ${name(view.prior.saved)}`,
         levelDisclosure(view.prior, prefix + '-prior')),
       analyticsView && view.source?.kind === 'custom' && el('p', { class: 'adp-minor' }, el('strong', {}, 'Custom'), ' · ' + customText),
       view.source?.kind === 'pending' && el('p', { class: 'adp-warn' }, 'Stop & revert all didn’t finish here. Use Try again or Stop & revert.'),
