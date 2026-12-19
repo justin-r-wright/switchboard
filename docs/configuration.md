@@ -139,36 +139,96 @@ Antigravity is opt-in. If Antigravity reports a Terms of Service suspension, Swi
 
 ## Adaptive Thinking (beta)
 
-Adaptive Thinking compares the saved thinking level with a neighbouring level for one class. Every class starts **Off**. In **Classes**, select a saved class to see what it can use and why. **History** is available even while Off. Reading the page does not enroll a class or rewrite its adaptive state. Upgrading from the original High/XHigh trials turns adaptation Off and keeps earlier results and feedback for review.
+Adaptive Thinking uses one mode per class. Each saved route, including each fallback, compares its saved thinking level with a neighbour from its own catalog. Every class starts **Off**. In **Classes**, select a saved class to see what it can use and why. **History** is available even while Off. Reading the page does not enroll a class or rewrite its adaptive state. Upgrading from the original High/XHigh trials turns adaptation Off and keeps earlier results and feedback for review.
 
-**This release offers Recommend and History.** Codex lists its levels but doesn’t yet confirm which model and level each job ran, so a trial can’t count its jobs. Experiment and Automatic stay unavailable until it does. Claude Code, Antigravity, OpenCode Go and group routes do not support experiments yet. **Check models** refreshes a missing or failed model list. Checking models doesn’t make trials available on its own.
+**Experiment and Automatic** are available on eligible direct Codex routes with Codex CLI 0.177.4 and direct OpenCode Go routes with OpenCode 1.19.5 or 2.5.1. Switchboard checks the CLI version when listing models, before assigning a job and again when the job runs. Other versions can use Recommend and History until their model and level reporting is verified. Claude Code routes, Claude groups and Antigravity routes run trials on the level Switchboard requested, marked **Unconfirmed**.
+
+Switchboard reads the model lists for all saved routes when the settings server starts, including after an install or upgrade. It checks again when you save a route, update a provider CLI or set All classes to Experiment or Automatic. Classes share one catalog per account, including each member of a group. Switchboard reuses fresh lists for six hours and refreshes them while the server runs. These model-list commands don’t spend plan usage, request usage readings or open a sign-in. **Couldn’t check models** shows the reason and when Switchboard will retry. The first retry is after one minute. The wait doubles after each failure up to one hour.
 
 - **Off** runs the saved level, with no suggestions or trials.
 - **Recommend** runs the saved level and suggests one from past runs. Choosing it for All classes ends running trials and reverts applied winners.
 - **Experiment** runs a trial. Eligible jobs run in pairs: one at the saved level and one at the other level, in random order. Each job runs once.
-- **Automatic** runs the trial's winner and goes back to the saved level if quality drops. It needs a finished trial with a winner.
+- **Automatic** chooses comparisons and uses a winner only after it passes every check. Confirm once per class or through All classes. No prior evidence is required.
+
+A group occupies one route position. The position, connection or ordered group, model and saved effort identify the route, so even duplicate targets have independent trials. A route can wait for runs, pause, finish without a winner or adopt a winner while another route in the same class keeps collecting. The mode picker retains the configured choice throughout. Existing trials stay on the primary. Each eligible fallback starts with zero jobs.
+
+### How Automatic chooses a trial
+
+Each primary and fallback has its own cycle. The saved level stays the baseline. Each immediate lower or higher neighbour must be adjacent for every member. Switchboard checks the last eligible winner first, then a suggestion from 30 days of confirmed history, then the lower neighbour, then the higher. A pin limits the cycle to that pair. Removing it restores only untested options. A closed or invalid pair counts even if you reload, stop and re-enable Automatic, or save the same settings again.
+
+**Waiting** means the next eligible job starts the comparison. **Queued** means another comparison holds an account the route needs. An open trial, including a paused or manual Experiment trial, blocks new Automatic starts on all its members. **Testing** assigns only the two compared levels. **Finishing** waits for outstanding jobs until the trial deadline. Pending jobs never count as losses. **Paused** uses the saved level until the checks pass. **Unavailable** means the route or pinned pair lacks support. **Excluded** keeps the saved level until you explicitly include the route again.
+
+After a comparison closes, **Cooldown** lasts at least 24 hours before another comparison can start. A qualified winner runs outside trials. If both neighbours win, the greater proportional time saving per acceptance wins, with ties going to the lower rank. A valid saved-level hold requires complete sampling, coverage, both arms in each group and complete timing, plus a measured first-pass loss or insufficient time savings after the quality checks pass.
+
+After all allowed comparisons, **Settled** means a winner qualified or the saved level held. **No clear winner** means only invalid or inconclusive results, so the saved level runs. Both wait for a re-test trigger. Switchboard uses the first applicable reason below and starts at most one new cycle.
+
+| Reason | When Switchboard re-tests |
+| --- | --- |
+| Model, CLI, catalog | A successful compatible check changes the exact model, a member’s installed version, usable ordered levels, shared neighbours or evidence basis. The old decision retires immediately. Labels and refresh dates do not count. |
+| First-pass decline | The latest 10 evaluated winner jobs fall at least 10 percentage points below the saved trial rate. Switchboard reverts immediately. For a retained saved level, compare the latest 10 evaluated jobs with the preceding 20. |
+| Workload mix | Total variation between the last 20 completed eligible jobs and the preceding 20 reaches 25%. This is half the sum of absolute share changes across platform, agent, size and member combinations. |
+| Age | 90 full days after the last comparison closed, even with sparse traffic. |
+
+Rolling checks use distinct attributable tasks in completion order and require full windows. Saved-level decline and workload checks use jobs since the cycle’s last close. A workload or age review retains a qualified winner until a fresh comparison starts. History records each start and stop, even without a winner. Automatic never generates extra traffic or edits the saved effort.
 
 ### All classes
 
 At the top of **Classes**, choose a mode and review the list before confirming. This sets the default for existing and future classes. A setting you choose on an individual class is **Custom**. **Keep their settings** preserves those choices. **Set them to {Mode} too** makes them follow All classes again. Cancelling leaves everything unchanged.
 
-When trials are available, **Experiment** proposes the lower neighbour when possible. You can change each pair before confirming. **Automatic** gives standing permission to apply each trial winner without an extra click. Both modes use **Recommend** for classes that cannot start yet. New, edited and waiting classes that follow the default join on their next eligible job. A paused trial still needs **Resume**. The same confirmation, capacity and quality checks apply to every job.
+Open **Experiment** or **Automatic**, including the active mode, to choose which classes follow it. **Include all** and **Exclude all** affect just their group. Only checked classes can start a new trial. If you select only waiting classes, no trial starts now. Include at least one class to confirm.
 
-**Analytics → Automatic changes** shows switches and reversals. **Undo** restores the saved level and marks that class Custom. **Stop & revert all** turns the default and every class Off, including Custom classes. Running jobs finish as they are. If a stop fails, **Still on** identifies the affected class. **Try again** retries only outstanding stops. An individual stop, Undo, a new choice on that class or a confirmed All classes change retires the old retry.
+Unchecking a class makes it **Custom**. It keeps Off or Recommend and won’t start a trial when it becomes eligible. Excluding a running trial or winner that follows All classes ends the trial or restores the saved level and turns that class Off. Review **Changes** before confirming. Existing Custom classes start unchecked and keep their individual settings, including independent trials and winners. Check one to make it follow the default again, or use **Set them to {Mode} too** to include all Custom classes.
+
+When trials are available, **Experiment** proposes the lower neighbour when possible. You can change each new pair before confirming. Saving again preserves existing trials and invalid results. **Automatic** gives standing permission to apply each trial winner without an extra click. Automatic waits for an eligible job after the catalog and capacity checks pass. The same confirmation, capacity and quality checks apply to every job.
+
+**Analytics → Automatic changes** shows switches and reversals. **Undo** restores only the selected route’s saved level and marks the class Custom. **Stop & revert all** turns the default and every class Off, including Custom classes. Running jobs finish as they are. If a stop fails, **Still on** identifies the affected class. **Try again** retries only outstanding stops. An individual stop, Undo, a new choice on that class or a confirmed All classes change retires the old retry.
 
 ### Individual classes
 
 For a direct Codex route, Switchboard uses the model's supported levels in the order Low, Medium, High, XHigh, Max. With all five levels, Medium can be compared with Low or High, and Max only with XHigh. With just two ordered levels each is the other's neighbour. A default, unknown rank or lone level has no comparison. Ultra can delegate work and Persistent can continue long tasks, so both are excluded.
 
-When trials are available, select **Experiment**, choose one neighbour and confirm **Start experiment**. The exact model, route order, per-run overrides and fallbacks stay as saved. Overrides, resumed sessions, internal jobs, handoffs and fallbacks take no trial slot. A trial stops at 100 pairs or 30 days, whichever comes first. A trial that ends before 100 pairs has no winner.
+For a direct Claude Code route or a Claude group, Switchboard reads each saved account’s catalog. Switchboard resolves aliases to an exact model and compares neighbours in Low, Medium, High, XHigh, Max order where supported. Every group member must resolve the same model and list the candidate immediately next to the saved level. Manual and Auto keep their normal account order. History labels accounts by their position in the saved group. A task that moves between accounts cannot count toward a comparison.
 
-Mark each finished run in **Runs**: **Worked**, **Needed fixes** (link and accept the later fix run), or **Failed**. A fix run belongs to one job. To link it to another, unlink it from the first. A linked fix counts toward time until you unlink it, even if you later mark the job **Worked**. If you clear the feedback or the evidence conflicts, First pass is Unknown: the job and its fix are left out of the totals, and the fix stays linked. **Analytics → Adaptive Thinking** shows the result. A level wins only when the trial reaches 100 pairs, feedback covers at least 90% of each level, coverage differs by 5 points or less, its first-pass rate is no lower overall or in any group of jobs with the same platform, agent (when known) and input size, the worst-case 95% gap is −5 points or better, and time per accepted job falls by at least 15%. Otherwise there's no winner. When a level wins, **Apply** it in **Analytics → Adaptive Thinking → Trial**, or choose **Set up Automatic** on the class in **Classes**. Unless All classes is set to Automatic, the saved level keeps running until you choose.
+In two successful turns with Claude Code 2.1.348, Switchboard requested Low and Medium on the same exact model. The root assistant confirmed the model in both turns, but neither stream included `system/init.effort` or `result.effort`. A saved route, a child session and a usage summary cannot confirm what ran. Group comparisons pair jobs within each account and share one budget of 100 pairs. A capacity pause requires a fresh reading from the affected account, including its shared and matching model-family limits.
 
-**Recommend** checks the last 30 days of finished primary runs with a confirmed model and level. Comparisons stay within one class, provider, exact model and account. Group members are evaluated separately. Trial jobs, fallbacks and linked fixes are excluded. Reruns of one task count once. History shows missing confirmations separately. Each neighbour must pass the quality and timing checks independently with 100 runs per level. The greatest qualifying time saving wins, with ties going to the lower level. Observational results can never enable **Apply** or **Automatic**. **Analytics → Adaptive Thinking → Trial** keeps the recorded provider, model and pair even after the primary changes.
+Antigravity (`agy`) supports trials on adjustable models. Switchboard reads the levels that `/effort` lists for each adjustable model. A fixed level, a default, an unknown rank or a single listed level has no comparison.
 
-A cap, missing or low capacity, a changed model list, lost confirmation or a 10-point first-pass decline after 10 evaluated jobs per level pauses a trial. A job whose model or level was not confirmed is excluded without retry. The saved level applies while paused. **Resume** requires explicit confirmation, the original pair and a fresh successful check of the same connection showing more than 20% remaining in every applicable account and model window. A failed or stale check invalidates an older reading. A reset time alone cannot resume a trial.
+Two successful Gemini turns on agy 1.5.31 requested `high` and `xhigh` on the same model. Both streams included `init.model`, `step_update.usage.thinking_tokens` and `result.usage.thinking_tokens`. Neither reported the effort that ran. Token counts, the earlier `/model` lookup and the requested `--effort` cannot confirm execution. The available 1.5.30 records also lacked independent confirmation. History shows unconfirmed jobs separately and excludes them from suggestions.
 
-A later correction that disqualifies the winner withdraws the suggestion. A level you applied by hand keeps running, with a warning and **Undo**. Automatic pauses and goes back to the saved level. It also pauses when its latest 10 evaluated jobs fall 10 points below the saved level's trial result. **Undo** goes back to the saved level and keeps Adaptive Thinking on, so results keep updating. **Stop & revert** goes back to the saved level and turns the class Off. Changing the primary ends the old trial and discards any applied level. A class following All classes inherits the default for its new primary. A Custom trial stays Off even if you later restore the old route.
+Gemini capacity uses the **Gemini Models** pool and any shared limits. A Claude or GPT model routed through agy uses the **Claude and GPT models** pool instead. A missing pool leaves capacity unknown. Trials require a fresh reading above 20% for the selected pool and all shared limits. The existing risk acceptance and zero-credit checks still apply.
+
+For **OpenCode Go**, Switchboard compares only neighbouring reasoning variants listed for the same `opencode-go/` model. The order is Low, Medium, High, XHigh, Max where listed. A model with Low, High and Max can compare Max only with High. Other variant IDs stay available for ordinary routing. Extra Usage must be off. The rolling, weekly and monthly windows must each report more than 20% remaining. A rate limit in any one window caps the route.
+
+- OpenCode 1.19.5 root assistant `message.updated` events and stored assistant records agreed on `providerID`, `modelID` and `variant` at Low and Max on one exact model. Switchboard matches assistant IDs to the current user turn and checks the export against the stream. A user’s requested variant or a saved setting cannot confirm execution.
+- OpenCode 2.5.1 root `session.step.started` events and the current prompt’s exported assistant records agreed on `model.providerID`, `model.id` and `model.variant` at High and Max on one exact model. Switchboard matches the session and assistant IDs and ignores the user’s requested variant. Other v2 versions offer **Recommend** and **History** only. Unconfirmed levels are counted separately.
+
+### Unconfirmed trials
+
+Claude and agy can compare **requested** levels in Experiment and Automatic. Switchboard pins the exact model, ordered neighbours, evidence basis and each account’s CLI version in saved order. Each successful root turn must accept the flag and identify the exact model. A missing or changed version, local effort override, rejected flag, inconsistent report, wrong model or missing or changed signal pauses the trial. Restore the original conditions before Resume or explicitly start a fresh trial. Confirmed trials (including Codex and Go) still require independent evidence of execution. A provider that supports confirmation uses it for new trials. Evidence from different bases never mixes.
+
+Use the final root result’s current-turn `usage.thinking_tokens`, a nonnegative safe integer. Only Claude may use `usage.output_tokens` when the separate count is absent. Pin the first valid signal kind. Output length is a proxy that can reflect verbosity. Even a passing test cannot confirm executed effort.
+
+Normal routing chooses the account first. Within each account (saved position), platform, agent and input size, fill the oldest open pair or randomize the order for a new pair. Pool these within-account pairs under one 100-pair budget. Count a pair for separation only after two distinct original jobs finish successfully on this route with valid signals. Count each original once regardless of feedback. Reservations, reruns, fixes, ambiguous chains, cancellations, reviews and errors add no samples. Assignment and quality denominators stay unchanged.
+
+Use a one-sided [exact paired sign test](https://www.itl.nist.gov/div898/software/dataplot/refman1/auxillar/signtest.htm). H and L are the signals at the higher and lower catalog ranks, even when the saved level is higher. Across N complete pairs let w count H > L and n count H ≠ L. Under the null that the higher level wins at most half of non-ties, compute `p = sum(C(n,k), k=w..n) / 2^n` (1 when n = 0). Require **p ≤ 0.05** and **median((H − L) / max(1,L)) ≥ 0.10** before rounding. Include ties in N and the median, averaging the middle two for even N. The 10% floor rejects tiny consistent changes. The p threshold applies per check, with no adjustment for repeated checks.
+
+Separation is pending below 10 complete pairs. From 10 onward check cumulatively at every completed pair in log order and every gate evaluation. Before the first pass, allow failures through 19. Failure at 20 or loss of either condition at any check after a pass permanently marks the trial **Invalid: levels didn't differ**. Switchboard records the first pass and any invalidation, reverses even a manually applied level and runs the saved level. In-flight jobs can finish. History remains available. An invalid trial cannot resume, take slots, suggest or apply a winner, or restart from All classes. In Experiment, confirm **Restart** on that route to try the same pair or another supported neighbour. The old result stays in the prior summary. The new trial uses a fresh ID and starts at zero without changing the class policy or any other route. A pass only unlocks the usual gates below.
+
+For example, High can produce 27% more output at the median yet win only 13 of 20 pairs without ties. That fails the consistency check (p ≈ 0.132, with 15 wins needed). The proxy did not reliably distinguish the requested levels on that workload. It cannot tell whether internal effort differed. If the catalog offers another immediate neighbour common to every member, Automatic checks it after cooldown.
+
+### Trial results and recovery
+
+When trials are available, select **Experiment**, choose one neighbour and confirm **Start experiment**. Adaptive Thinking never changes models, reorders routes or requests a fallback to collect evidence. Only a route reached through ordinary routing after preflight can reserve a slot. Overrides, resumed sessions, internal jobs and handoffs (including transferred read-only context) take no trial slot. A skipped attempt reserves nothing. A started failure keeps its assignment without a replacement. Only the completing route can earn feedback, acceptance and a signal. Its cost uses that attempt’s time and tokens, plus same-job retries and linked rework counted once. A trial stops at 100 pairs or 30 days of active time, whichever comes first. Time paused for usage extends the deadline up to 60 calendar days from the start. A trial that ends before 100 pairs has no winner.
+
+Mark each finished run in **Runs**: **Worked**, **Needed fixes** (link and accept the later fix run), or **Failed**. A fix run belongs to one job. To link it to another, unlink it from the first. A linked fix counts toward time until you unlink it, even if you later mark the job **Worked**. If you clear the feedback or the evidence conflicts, First pass is Unknown: the job and its fix are left out of the totals, and the fix stays linked. **Analytics → Adaptive Thinking** shows the result. A level wins only when the trial reaches 100 pairs, feedback covers at least 90% of each level, coverage differs by 5 points or less, its first-pass rate is no lower overall or in any group of jobs with the same platform, agent (when known) and input size, the worst-case 95% gap is −5 points or better, and time per accepted job falls by at least 15%. Otherwise there's no winner. When a level wins, **Apply** it in **Analytics → Adaptive Thinking → Trial**, or choose **Set up Automatic** on the class in **Classes**. An individual Automatic opt-in requires confirmation. Only a route with its own qualifying result can switch. Manual Apply affects just that route.
+
+**Recommend** checks the last 30 days of successful jobs on that saved route with a confirmed model and level. Comparisons stay within one class, provider, exact model and account. Group members are evaluated separately. Trial jobs, ambiguous older multi-attempt runs, handoffs and linked fixes are excluded. Older single-attempt records contribute only to primary history. Reruns of one task count once. History shows missing confirmations separately. Each neighbour must pass the quality and timing checks independently with 100 runs per level. The greatest qualifying time saving wins, with ties going to the lower level. Observational results alone can never authorize a switch. **Analytics → Adaptive Thinking → Trial** keeps the recorded provider, model and pair even after the route changes.
+
+A cap, missing or low capacity, a changed model list, lost confirmation or a 10-point first-pass decline after 10 evaluated jobs per level pauses a trial. A job missing the evidence required by its trial is excluded without retry. The saved level applies while paused. Usage pauses resume automatically for both Custom classes and classes following All classes. Switchboard checks when routing next reaches the paused route. While Settings is running, it also checks at the reported reset and every 15 minutes. For Antigravity, scheduled checks use only fresh readings already available in Settings. Other pauses wait for you to choose **Resume**. You can also resume a usage pause yourself.
+
+Both kinds of resume require the original route, pair and any pinned CLI versions, plus a fresh successful check of the same connection showing more than 20% remaining in every applicable account and model window. A failed or stale check invalidates an older reading. A reset time alone cannot resume a trial.
+
+A later correction that disqualifies the winner withdraws the suggestion. A level you applied by hand keeps running, with a warning and **Undo**. Automatic pauses and goes back to the saved level. **Undo** restores the saved level and excludes that route from Automatic until you include it again. **Stop & revert** goes back to the saved level and turns the class Off. Changing, moving or removing a route ends that position’s trial and discards its applied level. Unchanged siblings keep their progress. A class following All classes inherits the default for the changed position. Custom Automatic keeps its policy but discards the edited binding’s trials and pin. An edited Custom Experiment stays Off even if you restore the old route.
 
 Adaptive state lives in the private state directory as `adaptive.json`, beside `runs.jsonl`. It never changes `config.json`.
 
@@ -185,6 +245,36 @@ Untested major upgrades show a manual command.
 Switchboard asks for confirmation when a Switchboard run is using that provider.
 Running tasks continue, and new attempts on the provider wait for the update.
 CLIs started outside Switchboard are outside this check.
+
+## Settings server environment
+
+`switchboard ui` keeps running after the shell or agent session that started it,
+so it doesn't keep that session's environment. Before it starts listening, it
+restarts itself in place (same process ID and terminal) with only these
+variables:
+
+- Account and locale: `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `TMPDIR`,
+  `TZ`, `LANG` and every `LC_*` variable.
+- Where Switchboard and the provider CLIs keep config, state and sign-ins:
+  `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`,
+  `XDG_RUNTIME_DIR`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.
+- Network and certificates: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
+  `NO_PROXY` (and their lowercase forms), `NODE_EXTRA_CA_CERTS`,
+  `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_USE_ENV_PROXY`, `NODE_OPTIONS`,
+  `SSL_CERT_FILE`, `SSL_CERT_DIR`, `OPENSSL_CONF`, `HOSTALIASES`, `LOCALDOMAIN`
+  and `RES_OPTIONS`. They stay so update checks work behind a proxy, and so
+  the settings page can still name one that blocks MCP sign-ins.
+- Platform: `__CF_USER_TEXT_ENCODING` (macOS), `WSL_DISTRO_NAME` and
+  `WSL_INTEROP` (WSL), and `SystemRoot`, `windir`, `ComSpec`, `PATHEXT`,
+  `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` (Windows, matched
+  in any case).
+
+An empty value counts as unset. Everything else is dropped, including tokens
+and keys such as `MULTICA_TOKEN`, `CLAUDE_CODE_OAUTH_*` and `*_API_KEY`. Where
+the platform can't restart a process in place (Windows), Switchboard removes
+the other variables from its own environment instead, so the CLIs it starts
+never receive them. The provider CLIs that the settings server starts get a smaller set
+again, chosen per provider. The list lives in `src/server-env.ts`.
 
 ## Settings screen integration
 
