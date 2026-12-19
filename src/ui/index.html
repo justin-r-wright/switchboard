@@ -799,10 +799,11 @@ button[aria-pressed=true],button.btn[aria-pressed=true]{background:var(--accent-
 .cli-row>.btn{grid-area:a}
 .cli-row>.ib{grid-area:x}
 .cli-row[aria-busy=true]>.ib{visibility:hidden}
-.cli-out{grid-area:o;margin-top:var(--s1)}
+.cli-out{grid-area:o;display:grid;gap:var(--s2);margin-top:var(--s1)}
+.cli-out p{margin:0}
 .cli-out .between{flex-wrap:nowrap}
 .cli-out .between .btn{white-space:nowrap}
-.cli-out h3{font-family:var(--font-mono);font-weight:500;overflow-wrap:anywhere}
+.cli-log h3{font-family:var(--font-mono);font-weight:500;overflow-wrap:anywhere}
 .cli-out pre{max-height:200px;overflow:auto;user-select:text;font-size:var(--fs-1)}
 .cli-runs{list-style:none;margin:0;padding:0;max-height:min(240px,40dvh);overflow:auto;border:1px solid var(--line);border-radius:var(--r1)}
 .cli-runs li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) auto;gap:var(--s1) var(--s3);align-items:center;padding:var(--s2) var(--s3);font-size:var(--fs-2)}
@@ -6491,17 +6492,36 @@ function cliRow(tool, state) {
     action = act('Retry', `Retry ${name} update`, update, updateAttrs);
   } else if (state === 'failed') {
     tone = 'off';
-    note = [chip('Update failed', 'risk'), result.code === null
+    const { trust, reason } = result;
+    note = [chip('Update failed', 'risk'), trust
+      ? el('span', {}, `Homebrew doesn't trust ${trust.tap}`)
+      : reason ? el('span', {}, reason)
+      : result.code === null
       ? el('span', { title: 'Stopped before it exited (10-minute limit or a signal).' }, 'no exit code')
       : el('span', { class: 'num' }, `exit ${result.code}`)];
     action = act('Retry', `Retry ${name} update`, update, updateAttrs);
     const pre = el('pre', { class: result.output ? '' : 'muted' });
     pre.textContent = result.output || 'No output.';
-    output = el('div', { class: 'cli-out sign-in-command' },
+    const log = el('div', { class: 'cli-log sign-in-command' },
       el('div', { class: 'between' }, el('h3', {}, updateCommand),
         button('Copy output', () => void copy(result.output, 'Output copied.'), {
           id: `cli-copy-${tool.tool}`, class: 'btn sm',
         })), pre);
+    let fix;
+    if (trust) {
+      const command = el('pre', {}, trust.command);
+      fix = [
+        el('p', { class: 'muted small break' }, `Switchboard won't change what Homebrew trusts. If you trust ${trust.tap}, `,
+          'run this in Terminal, then click ', el('b', {}, 'Retry'), '.'),
+        el('div', { class: 'sign-in-command' },
+          el('div', { class: 'between' },
+            el('h3', {}, el('span', { class: 'muted mono', 'aria-hidden': 'true' }, '›_ '), 'Terminal'),
+            button('Copy', () => void copy(trust.command, 'Command copied.', command), {
+              id: `cli-trust-${tool.tool}`, class: 'btn sm', 'aria-label': `Copy ${trust.command}`,
+            })), command),
+      ];
+    }
+    output = el('div', { class: 'cli-out' }, fix, log);
   } else if (state === 'major') {
     tone = 'warn';
     note = [chip('Major', 'warn', "Switchboard hasn't been tested with this major version yet, so it won't run this update for you."),
