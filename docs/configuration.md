@@ -242,6 +242,16 @@ action runs the provider's updater and reports the installed version and result.
 Switchboard asks for confirmation before an update to a tested major version.
 Untested major upgrades show a manual command.
 
+A failed update shows the updater's output without terminal escape codes. For
+a Homebrew install, the row shows Homebrew's own error line. If the updater's
+output doesn't include it, Switchboard runs `brew info` (read-only) to get it.
+When Homebrew refuses a formula from an untrusted tap, the row names the tap
+and offers `brew trust <tap>` to copy. Switchboard never runs `brew trust`
+itself. A Homebrew update reads Homebrew's settings from the `XDG_CONFIG_HOME`
+Switchboard started with (or `~/.homebrew` when it's unset), not from the
+OpenCode account folder, so a tap you trust in Terminal is trusted for the
+update too.
+
 Switchboard asks for confirmation when a Switchboard run is using that provider.
 Running tasks continue, and new attempts on the provider wait for the update.
 CLIs started outside Switchboard are outside this check.

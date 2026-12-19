@@ -1,0 +1,19 @@
+┌  Upgrade
+│
+●  Using method: brew
+│
+●  From 2.5.1 → 2.6.4
+[?25l│
+◒  Upgrading[999D[J◐  Upgrading[999D[J◓  Upgrading[999D[J◑  Upgrading[999D[J■  Upgrade failed
+[?25h│
+■  Homebrew could not install OpenCode
+│
+│  Error: Refusing to load formula anomalyco/tap/opencode-v2 from untrusted
+│  tap anomalyco/tap.
+│  Run `brew trust --formula anomalyco/tap/opencode-v2` or `brew trust
+│  anomalyco/tap` to trust it.
+│
+│  Command  brew upgrade anomalyco/tap/opencode-v2
+│  Retry    Fix the issue above, then run opencode upgrade again.
+│
+└  Failed
