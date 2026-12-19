@@ -29,7 +29,11 @@ type Tool = { tool: string; provider: Provider; bin: string; account: Account };
 type Latest = { method: Method; latest?: string; selfStatus?: { success: boolean; message?: string } };
 export type LatestLookup = (tool: Tool) => Promise<Latest>;
 type Reading = Latest & { tool: Tool; installed?: string; error?: string };
-type Result = { from?: string; to?: string; code: number | null; output: string; finishedAt: string };
+type Trust = { tap: string; command: string };
+type Result = {
+  from?: string; to?: string; code: number | null; output: string; finishedAt: string; reason?: string; trust?: Trust;
+};
+type RunOptions = { file?: string; env?: NodeJS.ProcessEnv };
 
 function resolveBin(account: Account): string | undefined {
   const resolved = resolveExecutable(account.bin ?? defaultBins[account.provider]);
@@ -201,11 +205,77 @@ function outputTail(buffer: Buffer): Buffer {
   return buffer.subarray(offset);
 }
 
-function runCli(tool: Tool, args: string[], timeout: number, keep: 'head' | 'tail') {
+// A carriage return or a jump back to the line start (clack spinners send ESC[999D ESC[J) redraws the line.
+const lineRedraw = /\r(?!\n)|\x1b\[(?:\d*G|\d{3,}D|2K)/;
+const terminalSequence = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]?/g;
+const controlCharacter = /[\x00-\x08\x0b-\x1f\x7f]/g;
+
+/** CLI output as plain text: escape sequences removed and each redrawn line reduced to what it last showed. */
+export function plainTerminalText(text: string): string {
+  return text.replaceAll('\r\n', '\n').split('\n').map(line => {
+    const frames = line.split(lineRedraw).map(frame => frame.replace(terminalSequence, '').replace(controlCharacter, ''));
+    return frames.findLast(frame => frame.trim()) ?? '';
+  }).join('\n');
+}
+
+const maxReason = 300;
+const tapName = /^[A-Za-z0-9][\w-]*\/[\w-]+(?:\.[\w-]+)*$/;
+
+/** Homebrew's own error line and, for an untrusted tap, the command that trusts it. */
+export function brewFailure(output: string): { reason?: string; trust?: Trust } {
+  // Clack-style CLIs such as OpenCode wrap a failed command's detail behind a "│" gutter.
+  const lines = output.split('\n').map(line => line.replace(/^\s*│\s*/, '').trim());
+  const start = lines.findIndex(line => line.startsWith('Error: '));
+  let reason: string | undefined;
+  if (start !== -1) {
+    const end = lines.findIndex((line, index) => index > start && !line);
+    reason = lines.slice(start, end === -1 ? undefined : end).slice(0, 6).join(' ').slice('Error: '.length).trim();
+    if (reason.length > maxReason) reason = `${reason.slice(0, maxReason - 1)}…`;
+  }
+  const tap = /\buntrusted tap (\S+?)\.?(?=\s|$)/.exec(lines.join(' '))?.[1];
+  return {
+    ...reason && { reason },
+    ...tap && tapName.test(tap) && { trust: { tap, command: `brew trust ${tap}` } },
+  };
+}
+
+function brewInstall(bin: string, provider: Provider) {
+  const { method, name } = detectMethod(bin, provider);
+  if ((method !== 'brew' && method !== 'brew-cask') || !name) return;
+  const parts = bin.split(sep);
+  const prefix = parts.slice(0, parts.lastIndexOf(method === 'brew' ? 'Cellar' : 'Caskroom')).join(sep) || sep;
+  return { method, name, brew: join(prefix, 'bin', 'brew') };
+}
+
+// Homebrew keeps trusted taps in $XDG_CONFIG_HOME/homebrew (or ~/.homebrew). A Homebrew update uses the value
+// Switchboard started with, not the account folder OpenCode is given, so `brew trust` in Terminal applies to it.
+function updateEnv(tool: Tool): NodeJS.ProcessEnv {
+  return brewInstall(tool.bin, tool.provider) ? { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME } : {};
+}
+
+const brewInfoTimeoutMs = 30_000;
+
+/** Asks Homebrew (read-only) why it can't load the formula when the CLI's own output doesn't say. */
+async function brewInfo(tool: Tool): Promise<string | undefined> {
+  const install = brewInstall(tool.bin, tool.provider);
+  if (!install) return;
+  try {
+    accessSync(install.brew, constants.X_OK);
+  } catch {
+    return;
+  }
+  const args = ['info', ...(install.method === 'brew-cask' ? ['--cask'] : []), install.name];
+  const env = { ...updateEnv(tool), HOMEBREW_NO_AUTO_UPDATE: '1', HOMEBREW_NO_ENV_HINTS: '1' };
+  const { code, output } = await runCli(tool, args, brewInfoTimeoutMs, 'tail', { file: install.brew, env });
+  if (code !== 0 && output.trim()) return `brew ${args.join(' ')}\n${output.trim()}`;
+}
+
+function runCli(tool: Tool, args: string[], timeout: number, keep: 'head' | 'tail', options: RunOptions = {}) {
   return new Promise<{ code: number | null; output: string; error?: string }>(done => {
-    const env = environment(tool.account);
+    const env = environment(tool.account, options.env);
     env.PATH = childPath(env.PATH);
-    const child = spawn(tool.bin, args, {
+    for (const [key, value] of Object.entries(env)) if (value === undefined) delete env[key];
+    const child = spawn(options.file ?? tool.bin, args, {
       env, detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output: Buffer = Buffer.alloc(0);
@@ -247,7 +317,9 @@ function runCli(tool: Tool, args: string[], timeout: number, keep: 'head' | 'tai
     child.once('close', code => {
       clearTimeout(timer);
       for (const flush of flushers) flush();
-      void Promise.resolve(termination).then(() => done({ code: error ? null : code, output: output.toString('utf8'), error }));
+      void Promise.resolve(termination).then(() => done({
+        code: error ? null : code, output: plainTerminalText(output.toString('utf8')), error,
+      }));
     });
   });
 }
@@ -396,11 +468,20 @@ export function cliVersions(lookup: LatestLookup = lookupLatest, onUpgrade?: (pr
     let code: number | null = null;
     let output = '';
     let to: string | undefined;
+    let failure: ReturnType<typeof brewFailure> = {};
     try {
-      const exit = await runCli(tool, updateArgs(reading), cliUpdateTimeoutMs, 'tail');
+      const exit = await runCli(tool, updateArgs(reading), cliUpdateTimeoutMs, 'tail', { env: updateEnv(tool) });
       code = exit.code;
       output = exit.output;
       if (exit.error) output = `${output}\n${exit.error}`;
+      if (code !== 0 && brewInstall(tool.bin, tool.provider)) {
+        failure = brewFailure(output);
+        if (!failure.reason) {
+          const details = await brewInfo(tool);
+          if (details) output = `${output.trimEnd()}\n\n${details}`;
+          failure = brewFailure(output);
+        }
+      }
       const bin = resolveBin(tool.account);
       if (bin) {
         to = await readVersion({ ...tool, bin }).catch((error: Error) => {
@@ -424,7 +505,11 @@ export function cliVersions(lookup: LatestLookup = lookupLatest, onUpgrade?: (pr
       const safeOutput = outputTail(Buffer.from(redact(output))).toString('utf8');
       results.set(toolKey(tool), {
         latest: reading.latest,
-        result: { from, to, code, output: safeOutput, finishedAt: new Date().toISOString() },
+        result: {
+          from, to, code, output: safeOutput, finishedAt: new Date().toISOString(),
+          ...failure.reason && { reason: redact(failure.reason) },
+          ...failure.trust && { trust: failure.trust },
+        },
       });
       generation++;
       cache = undefined;

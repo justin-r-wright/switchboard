@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { fakeAgySignIn } from './fixtures/agy.mjs';
-import { detectMethod, lookupLatest } from '../dist/cli-versions.js';
+import { brewFailure, detectMethod, lookupLatest, plainTerminalText } from '../dist/cli-versions.js';
 import { saveConfig } from '../dist/config.js';
 import { runClass } from '../dist/router.js';
 import { activeRuns, statePath } from '../dist/state.js';
@@ -581,4 +581,131 @@ if (process.argv[2] === '--version') {
   assert.ok(childPathEntries.length > 0);
   assert.ok(childPathEntries.every(entry => entry.length > 0 && entry.startsWith('/')));
   assert.deepEqual(childPathEntries, [absDir, join(root, 'bin')]);
+});
+
+const untrustedTapOutput = readFileSync(new URL('./fixtures/opencode-upgrade-untrusted-tap.txt', import.meta.url), 'utf8');
+
+test('CLI update output drops terminal escape codes and spinner redraws from captured clack output', () => {
+  assert.match(untrustedTapOutput, /\x1b\[\?25l/);
+  assert.match(untrustedTapOutput, /\x1b\[\?25h/);
+  const plain = plainTerminalText(untrustedTapOutput);
+  assert.doesNotMatch(plain, /[\x00-\x08\x0b-\x1f\x7f\x9b]|\[\?25[lh]/);
+  assert.deepEqual(plain.split('\n').slice(0, 10), [
+    '┌  Upgrade', '│', '●  Using method: brew', '│', '●  From 2.5.1 → 2.6.4', '│',
+    '■  Upgrade failed', '│', '■  Homebrew could not install OpenCode', '│',
+  ]);
+  assert.match(plain, /│ {2}Command {2}brew upgrade anomalyco\/tap\/opencode-v2\n/);
+  assert.equal(plainTerminalText('a\x1b]8;;https://example.test\x07link\x1b]8;;\x07 b\r\n\x1b[1;31mred\x1b[0m\tx'),
+    'alink b\nred\tx');
+  assert.equal(plainTerminalText('50%\r100%\ndone\r'), '100%\ndone');
+});
+
+test('Homebrew failures name the untrusted tap from brew output and never trust an unsafe name', () => {
+  assert.deepEqual(brewFailure(plainTerminalText(untrustedTapOutput)), {
+    reason: 'Refusing to load formula anomalyco/tap/opencode-v2 from untrusted tap anomalyco/tap. ' +
+      'Run `brew trust --formula anomalyco/tap/opencode-v2` or `brew trust anomalyco/tap` to trust it.',
+    trust: { tap: 'anomalyco/tap', command: 'brew trust anomalyco/tap' },
+  });
+  assert.deepEqual(brewFailure('Error: Refusing to load cask example/tools.v2/thing from untrusted tap example/tools.v2.\n'),
+    { reason: 'Refusing to load cask example/tools.v2/thing from untrusted tap example/tools.v2.',
+      trust: { tap: 'example/tools.v2', command: 'brew trust example/tools.v2' } });
+  assert.deepEqual(brewFailure('Error: Refusing to load formula x/y/z from untrusted tap x/y;touch$IFS/tmp/p.\n'),
+    { reason: 'Refusing to load formula x/y/z from untrusted tap x/y;touch$IFS/tmp/p.' });
+  assert.deepEqual(brewFailure('==> Upgrading 1 outdated package\nError: No such file or directory @ rb_sysopen\n\nmore'),
+    { reason: 'No such file or directory @ rb_sysopen' });
+  assert.deepEqual(brewFailure('Homebrew could not install OpenCode'), {});
+});
+
+function brewInstalledOpenCode(root, tap) {
+  const prefix = join(root, 'homebrew');
+  const bin = join(prefix, 'Cellar', 'opencode-v2', '2.5.1', 'bin', 'opencode');
+  const state = join(root, 'brew-fixture');
+  mkdirSync(join(prefix, 'bin'), { recursive: true });
+  mkdirSync(join(bin, '..'), { recursive: true });
+  mkdirSync(state);
+  const trusted = `const trusted = () => {
+  const home = process.env.XDG_CONFIG_HOME ? join(process.env.XDG_CONFIG_HOME, 'homebrew') : join(process.env.HOME, '.homebrew');
+  return existsSync(join(home, 'trust.json')) && JSON.parse(readFileSync(join(home, 'trust.json'), 'utf8')).trustedtaps?.includes(${JSON.stringify(tap)});
+};`;
+  writeFileSync(bin, `#!/usr/bin/env node
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+${trusted}
+const state = ${JSON.stringify(state)};
+const read = (name, fallback) => existsSync(join(state, name)) ? readFileSync(join(state, name), 'utf8') : fallback;
+if (process.argv[2] === '--version') console.log(read('version', '2.5.1'));
+else if (process.argv[2] === 'upgrade') {
+  appendFileSync(join(state, 'upgrade.jsonl'), JSON.stringify({ XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }) + '\\n');
+  if (!trusted()) {
+    process.stdout.write(read('mode', '') === 'bare'
+      ? '\\x1b[?25l│\\n■  Upgrade failed\\n\\x1b[?25h│\\n■  Homebrew could not install OpenCode\\n'
+      : ${JSON.stringify(untrustedTapOutput.replaceAll('anomalyco/tap', tap))});
+    process.exit(1);
+  }
+  writeFileSync(join(state, 'version'), '2.6.4');
+  console.log('Upgrade complete');
+}
+`, { mode: 0o755 });
+  writeFileSync(join(prefix, 'bin', 'brew'), `#!/usr/bin/env node
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+${trusted}
+appendFileSync(${JSON.stringify(join(state, 'brew.jsonl'))}, JSON.stringify({
+  args: process.argv.slice(2), noAutoUpdate: process.env.HOMEBREW_NO_AUTO_UPDATE,
+}) + '\\n');
+if (process.argv[2] !== 'info' || trusted()) process.exit(0);
+console.error('Error: Refusing to load formula ${tap}/opencode-v2 from untrusted tap ${tap}.');
+console.error('Run \`brew trust --formula ${tap}/opencode-v2\` or \`brew trust ${tap}\` to trust it.');
+process.exit(1);
+`, { mode: 0o755 });
+  const lines = name => existsSync(join(state, name))
+    ? readFileSync(join(state, name), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+  return { bin, state, lines };
+}
+
+function trustTap(tap) {
+  const home = join(process.env.XDG_CONFIG_HOME, 'homebrew');
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, 'trust.json'), JSON.stringify({ trustedtaps: [tap] }));
+}
+
+test('OpenCode update from an untrusted Homebrew tap offers the trust command, and Retry works after trusting', async t => {
+  const { root, account } = isolate(t);
+  const fixture = brewInstalledOpenCode(root, 'example/tools');
+  const go = account('go', 'opencode-go', 'brew', fixture.bin);
+  saveConfig({ version: 1, classes: [], accounts: [go] });
+  const { request, versions } = await serve(t, async () => ({ method: 'brew', latest: '2.6.4' }));
+  assert.equal((await request('cli-update', 'POST', { tool: 'opencode' })).status, 202);
+  const failed = await until(async () => (await versions()).tools[0], row => row.status === 'failed');
+  assert.equal(failed.result.code, 1);
+  assert.deepEqual(failed.result.trust, { tap: 'example/tools', command: 'brew trust example/tools' });
+  assert.match(failed.result.reason, /^Refusing to load formula example\/tools\/opencode-v2 from untrusted tap example\/tools\./);
+  assert.doesNotMatch(failed.result.output, /\x1b|\[\?25[lh]/);
+  assert.match(failed.result.output, /■ {2}Homebrew could not install OpenCode\n│\n│ {2}Error: Refusing to load formula/);
+  // brew's error was in OpenCode's output, so Switchboard didn't run brew at all, and it never runs brew trust.
+  assert.deepEqual(fixture.lines('brew.jsonl'), []);
+  // The update reads your own Homebrew settings, not the OpenCode account's config folder.
+  assert.deepEqual(fixture.lines('upgrade.jsonl'), [{ XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }]);
+
+  trustTap('example/tools');
+  assert.equal((await request('cli-update', 'POST', { tool: 'opencode' })).status, 202);
+  const done = await until(async () => (await versions()).tools[0], row => row.status === 'done');
+  assert.deepEqual([done.result.from, done.result.to, done.result.trust, done.result.reason], ['2.5.1', '2.6.4', undefined, undefined]);
+});
+
+test('A Homebrew update that hides brew\'s error asks brew info, read-only, for the reason', async t => {
+  const { root, account } = isolate(t);
+  const fixture = brewInstalledOpenCode(root, 'example/tools');
+  writeFileSync(join(fixture.state, 'mode'), 'bare');
+  const go = account('go', 'opencode-go', 'brew', fixture.bin);
+  saveConfig({ version: 1, classes: [], accounts: [go] });
+  const { request, versions } = await serve(t, async () => ({ method: 'brew', latest: '2.6.4' }));
+  assert.equal((await request('cli-update', 'POST', { tool: 'opencode' })).status, 202);
+  const failed = await until(async () => (await versions()).tools[0], row => row.status === 'failed');
+  assert.deepEqual(failed.result.trust, { tap: 'example/tools', command: 'brew trust example/tools' });
+  assert.match(failed.result.reason, /from untrusted tap example\/tools\./);
+  assert.equal(failed.result.output, '│\n■  Upgrade failed\n│\n■  Homebrew could not install OpenCode\n\n' +
+    'brew info opencode-v2\nError: Refusing to load formula example/tools/opencode-v2 from untrusted tap example/tools.\n' +
+    'Run `brew trust --formula example/tools/opencode-v2` or `brew trust example/tools` to trust it.');
+  assert.deepEqual(fixture.lines('brew.jsonl'), [{ args: ['info', 'opencode-v2'], noAutoUpdate: '1' }]);
 });

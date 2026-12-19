@@ -1590,9 +1590,45 @@ test('CLI notice polls an accepted update and presents the full failed result wi
     ['GET', '/api/cli-versions', undefined],
   ]);
   assert.match(nodeText(row()), /1\.0\.0 → 1\.1\.0 Update failed exit 1 Retry/);
-  assert.equal(row().children.at(-1).children[1].textContent, fullOutput);
+  assert.equal(row().children.at(-1).children.at(-1).children[1].textContent, fullOutput);
   t.mock.timers.tick(2000);
   assert.equal(calls.length, 3);
+});
+
+test('A failed Homebrew update names the untrusted tap and copies the trust command', async () => {
+  const output = '■  Homebrew could not install OpenCode\n│\n│  Error: Refusing to load formula example/tools/opencode-v2 from untrusted tap example/tools.';
+  const failed = (tool, provider, result) => ({
+    tool, provider, method: 'brew', installed: '2.5.1', latest: '2.6.4', behind: true, canUpdate: true,
+    status: 'failed', updateCommand: `${tool} upgrade`, result: { from: '2.5.1', to: '2.5.1', code: 1, output, ...result },
+  });
+  const copied = [];
+  const ui = loadUi({
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({
+      checkedAt: new Date().toISOString(),
+      tools: [
+        failed('opencode', 'opencode-go', {
+          reason: 'Refusing to load formula example/tools/opencode-v2 from untrusted tap example/tools.',
+          trust: { tap: 'example/tools', command: 'brew trust example/tools' },
+        }),
+        failed('codex', 'codex', { reason: 'No such file or directory @ rb_sysopen' }),
+      ],
+    }) }),
+    globals: { extra: { navigator: { clipboard: { writeText: async text => { copied.push(text); } } } } },
+  });
+  await ui.evaluate('readCliVersions()');
+  const rows = ui.byId('cli-updates').children[0].children[1].children;
+  assert.match(nodeText(rows[0]), /2\.5\.1 → 2\.6\.4 Update failed Homebrew doesn't trust example\/tools Retry/);
+  assert.match(nodeText(rows[0]), /Switchboard won't change what Homebrew trusts\. If you trust example\/tools, run this in Terminal, then click Retry ?\./);
+  const copy = ui.byId('cli-trust-opencode');
+  assert.equal(copy.attrs['aria-label'], 'Copy brew trust example/tools');
+  copy.dispatch('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(copied, ['brew trust example/tools']);
+  ui.byId('cli-copy-opencode').dispatch('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(copied, ['brew trust example/tools', output]);
+  assert.match(nodeText(rows[1]), /Update failed No such file or directory @ rb_sysopen Retry/);
+  assert.equal(ui.byId('cli-trust-codex'), null);
 });
 
 test('CLI Update all runs sequentially with mixed results, excludes major rows, and locks row actions mid-batch', async t => {
