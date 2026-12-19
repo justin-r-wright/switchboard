@@ -32,10 +32,18 @@ function fixture(t, config = adaptiveConfig({ effort: 'high', backup: true })) {
   return { dir, config, view, act, check, dispatch };
 }
 
+// Pins the route's next pair. `levels` is [saved, candidate].
+const pin = (f, name, levels, routeIndex = 0) => f.act({ action: 'policy', routeIndex, policy: 'pin', levels,
+  catalogRevision: f.view(name).routes[routeIndex].eligibility.catalogRevision }, name);
+
 test('standing Automatic reserves an account on dispatch only, including duplicate positions', async t => {
-  const { view, act, dispatch, check } = fixture(t);
+  const f = fixture(t);
+  const { view, act, dispatch, check } = f;
   await act({ action: 'mode', mode: 'automatic' });
   await act({ action: 'mode', mode: 'automatic' }, 'review');
+  // Only a higher-level trial holds the account, so both shared-account routes test a higher level.
+  await pin(f, 'coding', ['high', 'xhigh']);
+  await pin(f, 'review', ['high', 'xhigh']);
   const before = readFileSync(adaptivePath(), 'utf8');
   assert.equal(view().trial, undefined);
   assert.equal(view().automatic.state, 'waiting');
@@ -44,14 +52,142 @@ test('standing Automatic reserves an account on dispatch only, including duplica
   const slots = await Promise.all([dispatch(), dispatch('review'), dispatch('coding', 1)]);
   assert.equal(slots.filter(Boolean).length, 2);
   assert.ok(slots[2]);
-  const waiting = slots[0] ? 'review' : 'coding';
-  assert.equal(view(waiting).automatic.state, 'queued');
+  const [waiting, holder] = slots[0] ? ['review', 'coding'] : ['coding', 'review'];
+  const queued = view(waiting).automatic;
+  assert.equal(queued.state, 'queued');
+  assert.deepEqual(queued.blocker, { class: holder, routeIndex: 0, pair: ['high', 'xhigh'], complete: 0,
+    latestAt: view(holder).trial.ends, others: 0 });
+  const listed = availability(settingsSnapshot(), () => check).classes.find(c => c.class === waiting).automatic;
+  assert.deepEqual(listed, queued);
+  // Case 7: a holder past its deadline no longer blocks.
   check.now += 31 * day;
   assert.ok(await dispatch(waiting));
   assert.equal(readAdaptive().changes.filter(c => c.reason === 'trial_stop').length, 2);
 });
 
-import { shifted, fell, rank, contextChange } from '../dist/adaptive-lifecycle.js';
+// Case 1 and 6: the blocker carries pace estimates from logged runs, and the list revision ignores the clock.
+test('a queued route names the higher-level holder with estimates that never read the clock', async t => {
+  const f = fixture(t);
+  const { view, act, dispatch, check } = f;
+  await act(opt);
+  await act(opt, 'review');
+  await pin(f, 'coding', ['high', 'xhigh']);
+  await pin(f, 'review', ['high', 'xhigh']);
+  assert.ok(await dispatch());
+  const file = readAdaptive();
+  const { runs } = fillComparison(file.classes.coding, { pairs: 8 });
+  writeState(f.dir, runs, file);
+  const queued = view('review').automatic;
+  assert.equal(queued.state, 'queued');
+  const { blocker } = queued;
+  assert.deepEqual([blocker.class, blocker.routeIndex, blocker.pair, blocker.complete, blocker.others],
+    ['coding', 0, ['high', 'xhigh'], 8, 0]);
+  const started = Date.parse(file.classes.coding.trial.started);
+  const last = Math.max(...runs.map(r => Date.parse(r.ended)));
+  const pace = (last - started) / 8;
+  assert.equal(blocker.expectedAt, new Date(last + 92 * pace).toISOString());
+  assert.equal(blocker.checkAt, new Date(last + 12 * pace).toISOString());
+  assert.equal(blocker.latestAt, file.classes.coding.trial.ends);
+  const list = () => availability(settingsSnapshot(), () => check);
+  const first = list();
+  assert.deepEqual(first.classes.find(c => c.class === 'review').automatic, queued);
+  check.now += 3600000;
+  assert.equal(list().revision, first.revision);
+});
+
+// Case 2: a lower-level candidate starts behind a higher-level holder.
+test('a lower-level trial never waits for a higher-level holder', async t => {
+  const f = fixture(t);
+  const { view, act, dispatch } = f;
+  await act(opt);
+  await act(opt, 'review');
+  await pin(f, 'coding', ['high', 'xhigh']);
+  await pin(f, 'review', ['high', 'medium']);
+  assert.ok(await dispatch());
+  assert.equal(view('review').automatic.state, 'waiting');
+  assert.equal(view('review').automatic.blocker, undefined);
+  assert.equal((await dispatch('review')).kind, 'trial');
+  assert.equal(view('review').automatic.state, 'testing');
+});
+
+// Case 3: a lower-level holder blocks neither a higher nor a lower candidate.
+test('a lower-level trial holds no account', async t => {
+  const f = fixture(t);
+  const { view, act, dispatch } = f;
+  await act(opt);
+  await act(opt, 'review');
+  await pin(f, 'coding', ['high', 'medium']);
+  assert.ok(await dispatch());
+  for (const levels of [['high', 'medium'], ['high', 'xhigh']]) {
+    await pin(f, 'review', levels);
+    assert.equal(view('review').automatic.state, 'waiting', levels.join(' vs '));
+  }
+  assert.equal((await dispatch('review')).kind, 'trial');
+  assert.equal(view('review').automatic.state, 'testing');
+});
+
+// Case 4 and 5: a paused holder still blocks, and an unknown level fails closed.
+test('paused and unrecognised higher-level holders keep the account', async t => {
+  const f = fixture(t);
+  const { view, act, dispatch } = f;
+  await act(opt);
+  await act(opt, 'review');
+  await pin(f, 'coding', ['high', 'xhigh']);
+  await pin(f, 'review', ['high', 'xhigh']);
+  assert.ok(await dispatch());
+  const file = readAdaptive();
+  const fill = fillComparison(file.classes.coding, { pairs: 8 });
+  file.classes.coding.paused = { code: 'decline', at: new Date(f.check.now).toISOString() };
+  writeState(f.dir, fill.runs, file);
+  const { blocker } = view('review').automatic;
+  assert.equal(view('review').automatic.state, 'queued');
+  assert.equal(blocker.latestAt, new Date(Date.parse(file.classes.coding.trial.started) + 60 * day).toISOString());
+  assert.equal(blocker.expectedAt, undefined);
+  assert.equal(blocker.checkAt, undefined);
+  delete file.classes.coding.paused;
+  for (const [saved, candidate, state] of [['high', 'turbo', 'queued'], ['custom', 'medium', 'queued'], ['high', 'medium', 'waiting']]) {
+    const trial = file.classes.coding.trial;
+    for (const pair of trial.pairs) pair.order = pair.order.map(level => level === trial.saved ? saved : candidate);
+    Object.assign(trial, { saved, candidate });
+    writeState(f.dir, fill.runs, file);
+    assert.equal(view('review').automatic.state, state, saved + ' vs ' + candidate);
+  }
+});
+
+import { shifted, fell, rank, contextChange, raisesLevel, freesUp } from '../dist/adaptive-lifecycle.js';
+
+test('raisesLevel ranks known levels and treats unknown ones as raising', () => {
+  assert.equal(raisesLevel('high', 'xhigh'), true);
+  assert.equal(raisesLevel('xhigh', 'max'), true);
+  assert.equal(raisesLevel('high', 'medium'), false);
+  assert.equal(raisesLevel('medium', 'medium'), false);
+  assert.equal(raisesLevel('default', 'low'), true);
+  assert.equal(raisesLevel('high', 'ultra'), true);
+});
+
+test('freesUp estimates from finished pairs only, caps at the deadline and skips paused trials', () => {
+  const started = Date.parse('2026-01-01T00:00:00Z');
+  const hour = 3600000;
+  const ends = new Date(started + 30 * day).toISOString();
+  // Pair i finishes at i + 1 hours; pair 6 has an unfinished second slot.
+  const pairs = Array.from({ length: 7 }, (_, i) => ({ runs: ['a' + i, i === 6 ? null : 'b' + i] }));
+  const ended = id => ({ a: 0.5, b: 1 }[id[0]] + Number(id.slice(1))) * hour + started;
+  const trial = { started: new Date(started).toISOString(), ends, pairs };
+  const open = freesUp(trial, ended, false);
+  assert.equal(open.complete, 6);
+  // Pace is one hour per pair from the trial start.
+  assert.equal(open.expectedAt, new Date(started + 6 * hour + 94 * hour).toISOString());
+  assert.equal(open.checkAt, new Date(started + 6 * hour + 14 * hour).toISOString());
+  assert.equal(open.latestAt, ends);
+  assert.deepEqual(freesUp({ ...trial, firstPassPairs: 16 }, ended, false).checkAt, undefined);
+  assert.equal(freesUp({ ...trial, ends: new Date(started + 2 * day).toISOString() }, ended, false).expectedAt,
+    new Date(started + 2 * day).toISOString());
+  const missing = freesUp(trial, id => id === 'b0' ? undefined : ended(id), false);
+  assert.equal(missing.complete, 5);
+  const few = freesUp({ ...trial, pairs: pairs.slice(0, 4) }, ended, false);
+  assert.deepEqual(few, { complete: 4, latestAt: ends });
+  assert.deepEqual(freesUp(trial, ended, true), { complete: 6, latestAt: new Date(started + 60 * day).toISOString() });
+});
 const opt = { action: 'mode', mode: 'automatic' };
 const route = { action: 'policy', routeIndex: 0 };
 

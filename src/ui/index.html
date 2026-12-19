@@ -2007,7 +2007,7 @@ code.arg{display:inline-block;max-width:100%;overflow-wrap:anywhere;padding:0 5p
 .adp-minor,.adp-mini{font-size:var(--fs-2)}
 .adp-minor{color:var(--muted)}
 .adp-stack{display:grid;gap:var(--s2)}
-.adp-invalid summary{color:var(--warn);font-weight:600;cursor:pointer}
+.adp-invalid summary{color:var(--fg);font-weight:600;cursor:pointer;box-sizing:border-box;min-height:44px;padding:12px 0;line-height:1.45}
 .adp-invalid p{font-weight:400;line-height:1.45}
 .adp-undo{border-top:1px solid var(--line);padding-top:var(--s3)}
 .adp-undo p{flex:1;text-wrap:pretty}
@@ -13109,13 +13109,13 @@ const adaptive = (() => {
           item.append(section);
           updates.push(p => {
             for (const radio of section.querySelectorAll('input')) radio.disabled = !box.checked;
-            reason.classList.toggle('warning', !!r.invalidReason || p.ends.includes(r) || p.back.includes(r));
+            reason.classList.toggle('warning', p.ends.includes(r) || p.back.includes(r));
             reason.textContent = !box.checked ? row.custom ? 'Unchanged' : changeText(p, r)
-              : target === 'Automatic' ? [automaticLabels[previewState(r)] ?? (r.invalidReason ? 'Trial invalid' : 'Finished'),
+              : target === 'Automatic' ? [automaticLabels[previewState(r)] ?? (r.invalidReason ? 'No clear difference' : 'Finished'),
                 r.applied && 'Winner · ' + name(r.applied), r.automatic?.pinned && 'Pinned to ' + pairText(r.automatic.pinned, r.eligibility),
                 !r.eligibility.ok && sheetReason(r)].filter(Boolean).join(' · ')
               : starter ? 'Start' : !r.carry ? 'Recommend until ready · ' + sheetReason(r)
-              : r.invalidReason ? 'Trial invalid · Stays closed · ' + r.saved + ' vs ' + r.candidate
+              : r.invalidReason ? 'No clear difference · Stays closed · ' + r.saved + ' vs ' + r.candidate
               : p.changes.includes(r) ? changeText(p, r)
               : r.pause ? 'Paused · ' + r.reason : r.applied ? 'Winner · ' + r.candidate
               : (r.closed ? 'Finished · ' : 'Running · ') + r.saved + ' vs ' + r.candidate;
@@ -13214,7 +13214,7 @@ const adaptive = (() => {
             el(
               'div',
               { class: 'overrideList' },
-              p.custom.map((r) => el('span', {}, el('b', {}, r.name), ' · ' + (r.invalidReason ? 'Trial invalid · ' + r.saved + ' runs' : mode(r)), ' ', noteId(r) && levelTag(r))),
+              p.custom.map((r) => el('span', {}, el('b', {}, r.name), ' · ' + (r.invalidReason ? 'No clear difference · ' + r.saved + ' runs' : mode(r)), ' ', noteId(r) && levelTag(r))),
             ),
             el(
               'div',
@@ -13534,11 +13534,11 @@ const adaptive = (() => {
       const invalid = item.routes.filter(r => !r.automatic && r.invalidReason).length;
       const applied = item.routes.filter(r => r.applied).length;
       label.append(chip(mode(item), item.configuredMode === 'off' ? '' : 'acc'), item.routes.length + ' routes' +
-        (invalid ? ' · ' + invalid + ' invalid' : '') + (applied ? ' · ' + applied + ' applied' : ''));
+        (invalid ? ' · ' + invalid + ' with no clear difference' : '') + (applied ? ' · ' + applied + ' applied' : ''));
       return label;
     }
     const invalid = !item.automatic && item.invalidReason;
-    label.append(chip(mode(item), invalid || item.paused ? 'warn' : item.mode === 'off' ? '' : 'acc'));
+    label.append(chip(mode(item), item.paused ? 'warn' : invalid || item.mode === 'off' ? '' : 'acc'));
     const reason = el('span', { class: item.modes.experiment ? 'positive' : '' }, rowReason(item));
     if (!item.candidate) label.append(reason);
     if (requested(item)) label.append(levelTag(item),
@@ -13580,7 +13580,7 @@ const adaptive = (() => {
   function rowReason(item) {
     if (item.automatic) return automaticLabels[item.automatic.state] + ' · ' +
       (item.applied ? name(item.next) + ' runs next' : pairText(item.automatic.pair, item.eligibility) || name(item.next) + ' runs next');
-    if (item.invalidReason) return 'Levels didn’t differ · ' + name(item.saved) + ' runs';
+    if (item.invalidReason) return 'No clear difference · ' + name(item.saved) + ' runs';
     const detail = requestedPause(item);
     if (detail) return detail[0];
     if (capacityPause(item)) return capacityStatus(item);
@@ -13818,7 +13818,7 @@ const adaptive = (() => {
 
   // Where a summary reads from: 'classes' (the class summary), or the 'history' or 'trial' view in Analytics.
   function suggestedText(view, source) {
-    if (invalidTrial(view) && source !== 'history') return 'No winner';
+    if (invalidTrial(view) && source !== 'history') return 'Keeping ' + name(view.saved);
     if (source === 'classes' && view.mode === 'experiment' && view.trial?.closed?.reason === 'time') return 'No winner';
     if (source === 'classes' && view.applied?.qualifies) return name(view.applied.level);
     if (view.mode === 'off') return 'None';
@@ -13876,6 +13876,31 @@ const adaptive = (() => {
     })[reason] ?? reason?.replaceAll('_', ' ');
   }
 
+  // Names the higher-level trial that holds this route's accounts. Estimates come from logged run times,
+  // so one that has already passed means the holder went quiet and only its deadline is still meaningful.
+  // The visible line keeps only the dates; the full explanation sits in its hover title.
+  function queuedText(view) {
+    const blocker = view.automatic.blocker;
+    if (!blocker) return ['Waiting for another trial on this account'];
+    const pair = pairText(blocker.pair, view.eligibility);
+    const route = 'route ' + (blocker.routeIndex + 1);
+    const title = blocker.class === view.class ? 'Waiting for the ' + pair + ' trial on ' + route
+      : blocker.routeIndex > 0 ? 'Waiting for the ' + pair + ' trial on ' + blocker.class + '’s ' + route
+        : 'Waiting for ' + blocker.class + '’s ' + pair + ' trial on this account';
+    const future = value => value && Date.parse(value) > Date.now() ? value : undefined;
+    const expected = future(blocker.expectedAt);
+    const check = future(blocker.checkAt);
+    const latest = localDate(blocker.latestAt, false);
+    const detail = expected ? 'Likely free around ' + localDate(expected, false) + ' · ' + latest + ' at the latest'
+      : 'Done by ' + latest + ' at the latest.';
+    const hint = [
+      expected ? 'Likely done around ' + localDate(expected, false) + ', by ' + latest + ' at the latest.' : 'Done by ' + latest + ' at the latest.',
+      check && 'Could end around ' + localDate(check, false) + ' if the levels don’t differ.',
+      blocker.others > 0 && blocker.others + ' more ' + (blocker.others === 1 ? 'trial also holds' : 'trials also hold') + ' this account.',
+    ].filter(Boolean).join(' ');
+    return [title, detail, hint];
+  }
+
   function automaticStatus(view) {
     const { state, pair, previous, pinned, pinnedOutcome, reason, reviewAt, eligibleAt, nextPair } = view.automatic;
     const saved = name(view.saved);
@@ -13884,10 +13909,10 @@ const adaptive = (() => {
     const result = view.applied ? name(view.applied.level ?? view.applied) + ' won' : 'Keeping ' + saved;
     const why = automaticReason(reason, pair?.[1], previous, view.eligibility);
     const then = nextPair && nextPair[1] !== pair?.[1] && pairText(nextPair, view.eligibility);
-    let title, detail, field = 'Next test', value = comparison || 'None';
+    let title, detail, hint, field = 'Next test', value = comparison || 'None';
     switch (state) {
       case 'waiting': title = 'Starts on the next eligible job'; break;
-      case 'queued': title = 'Waiting for another trial on this account'; break;
+      case 'queued': [title, detail, hint] = queuedText(view); break;
       case 'testing':
       case 'finishing':
         title = comparison;
@@ -13896,7 +13921,7 @@ const adaptive = (() => {
         if (state === 'finishing') detail = 'Waiting for the last jobs to finish.';
         break;
       case 'cooldown':
-        title = last && ['invalid', 'no_winner', 'timeout'].includes(previous.outcome) ? 'No winner for ' + last : result;
+        title = last && ['no_winner', 'timeout'].includes(previous.outcome) ? 'No winner for ' + last : result;
         if (eligibleAt) detail = 'Next eligible job after ' + localDate(eligibleAt) + '.';
         break;
       case 'paused':
@@ -13928,15 +13953,20 @@ const adaptive = (() => {
       if (!invalidPair) conclusion = 'Too few comparable runs.';
       else if (pinned) conclusion = automaticReason('invalid', null, evidence, view.eligibility) + '.';
     }
-    return { title, field, value, detail, invalidPair, reason: [
-      explain && explain + '.', conclusion,
+    const reasons = (repeat = true) => [
+      explain && (repeat || reason !== 'invalid') && explain + '.', (repeat || !invalidPair || !pinned) && conclusion,
       then && field !== 'Then' && 'Then ' + then + '.',
-    ].filter(Boolean).join(' ') };
+    ].filter(Boolean).join(' ');
+    // `brief` leaves out the no-difference sentence for cards that already show that trial's disclosure.
+    return { title, field, value, detail, hint, invalidPair, reason: reasons(), brief: reasons(false) };
   }
 
   function medianText(lift) {
     return lift == null ? '—' : (lift > 0 ? '+' : '') + Math.floor(lift * 100) + '%';
   }
+
+  // A no-difference trial closes at the 20-pair check, so a count out of 100 would read as unfinished.
+  const pairCount = trial => trial.pairs.complete + (trial.invalidReason ? ' pairs' : '/100 pairs');
 
   function invalidDetails(view, prefix, invalidPair, showPair) {
     if (!invalidPair) return null;
@@ -13953,9 +13983,9 @@ const adaptive = (() => {
     const higher = record.higher ? name(record.higher) : invalidPair.every(level => order?.includes(level))
       ? pair.split(' vs ')[1] : 'The higher level';
     return kept(prefix + '-invalid', { class: 'adp-invalid' },
-      el('summary', {}, (showPair ? pair + ' · Invalid' : 'Trial invalid') + ' · ' + wins + ' of ' + complete),
-      el('p', { class: 'adp-minor' }, 'Trial invalid · ' + higher + ' produced more ' +
-        (record.signalKind === 'output' ? 'output' : tokenLabel(record)) + ' in ' + wins + ' of ' + complete + ' pairs. No winner.'),
+      el('summary', {}, (showPair ? pair + ' · ' : '') + 'No clear difference · Keeping ' + name(record.saved)),
+      el('p', { class: 'adp-minor' }, higher + ' produced more ' + (record.signalKind === 'output' ? 'output' : tokenLabel(record)) +
+        ' in only ' + wins + ' of ' + complete + ' pairs, so the levels didn’t clearly differ. ' + name(record.saved) + ' stays.'),
       stats && el('p', { class: 'adp-minor num' }, stats),
       record.signalKind === 'output' && el('p', { class: 'adp-minor' }, 'Output tokens can also rise with longer answers.'));
   }
@@ -14023,14 +14053,14 @@ const adaptive = (() => {
       automatic.pinned && el('b', { class: 'adp-mini' }, 'Pinned to ' + pairText(automatic.pinned, view.eligibility)),
       trio(view, 'classes', el('div', {}, el('dt', {}, status.field),
         el('dd', { class: 'adp-long' }, inline && previous || status.value),
-        status.detail && el('dd', { class: 'adp-eligible' }, status.detail))),
-      status.reason && el('p', { class: 'adp-minor' }, status.reason),
+        status.detail && el('dd', { class: 'adp-eligible', title: status.hint }, status.detail))),
+      (previous ? status.brief : status.reason) && el('p', { class: 'adp-minor' }, previous ? status.brief : status.reason),
       view.paused && el('p', { class: 'adp-warn', id: prefix + '-reason' }, decision(view)[0]),
       view.source.kind === 'pending' && el('p', { class: 'adp-warn' }, 'Stop & revert all didn’t finish here. Use Try again or Stop & revert.'),
       correction(view),
       active && progress(view),
       trial?.closed && el('p', { class: 'adp-minor' }, pairText([trial.saved, trial.candidate], view.eligibility) +
-        ' · ' + trial.pairs.complete + '/100 pairs · ' + trial.pairs.jobs + ' jobs'),
+        ' · ' + pairCount(trial) + ' · ' + trial.pairs.jobs + ' jobs'),
       !inline && previous,
       el('div', { class: 'adp-actions' }, el('div', { class: 'row wrap' },
         trial && rulesBlock(prefix + '-progress-rules'),
@@ -14085,7 +14115,7 @@ const adaptive = (() => {
       const state = view.automatic.state;
       return chip(automaticLabels[state], ({ testing: 'acc', finishing: 'acc', settled: 'ok', paused: 'warn' })[state]);
     }
-    if (invalidTrial(view)) return chip('Trial invalid', 'warn');
+    if (invalidTrial(view)) return chip('No clear difference');
     if (view.mode === 'off') return chip('Off');
     if (view.paused) return chip(`${modeName(view.mode)} · Paused`, 'warn');
     if (view.applied) {
@@ -14122,7 +14152,7 @@ const adaptive = (() => {
     const result = view.result;
     const candidate = name(result.candidate.level);
     const failure = result.gates.failure;
-    if (view.trial.invalidReason) return 'Levels didn’t differ. No winner.';
+    if (view.trial.invalidReason) return 'No clear difference. ' + name(view.trial.saved) + ' stays.';
     if (!failure) return `${candidate} matched first-pass quality and used ${Math.round(result.gates.timing.saving * 100)}% less time.`;
     if (failure === 'conflict') return 'Two checks disagree. The first pass is unknown.';
     if (failure === 'worst_case' && result.candidate.unknown + result.saved.unknown > 0) {
@@ -14185,7 +14215,7 @@ const adaptive = (() => {
         }
       }
       const reversal = trial.reversed ? name(trial.candidate) + ' is no longer applied. ' : '';
-      return [reason + ' No winner. ' + reversal + name(view.saved) + ' runs next.', true];
+      return [reason + ' No clear difference. ' + reversal + name(view.saved) + ' runs next.', false];
     }
     if (source !== 'history' && view.mode === 'experiment' && view.trial?.closed?.reason === 'time') {
       return ['Too few runs to complete 100 pairs. ' + name(view.saved) + ' runs next.', true];
@@ -14408,11 +14438,11 @@ const adaptive = (() => {
       view.prior && el('div', { class: 'row wrap adp-minor' }, `Earlier trial · ${providers[view.prior.provider]} · ${view.prior.model} · ` +
         (pinnedInvalid ? '' : `${name(view.prior.saved)} vs ${name(view.prior.candidate)} · `) + range(view.prior.started, view.prior.closed.at),
         pinnedInvalid ? invalidDetails(view, prefix, status.invalidPair, true)
-          : view.prior.invalid && ` · Trial invalid · ${view.prior.invalid.wins} of ${view.prior.invalid.complete} pairs · No winner`,
+          : view.prior.invalid && ` · No clear difference after ${view.prior.invalid.complete} pairs · Kept ${name(view.prior.saved)}`,
         levelDisclosure(view.prior, prefix + '-prior')),
       analyticsView && view.source?.kind === 'custom' && el('p', { class: 'adp-minor' }, el('strong', {}, 'Custom'), ' · ' + customText),
       view.source?.kind === 'pending' && el('p', { class: 'adp-warn' }, 'Stop & revert all didn’t finish here. Use Try again or Stop & revert.'),
-      !analyticsView && active && trial.closed && el('p', { class: 'adp-minor' }, trial.pairs.complete + '/100 pairs · ' + trial.pairs.jobs + ' jobs'),
+      !analyticsView && active && trial.closed && el('p', { class: 'adp-minor' }, pairCount(trial) + ' · ' + trial.pairs.jobs + ' jobs'),
       el('div', { class: 'adp-stack' },
         el('p', { id: prefix + '-reason', class: warning ? 'adp-warn' : 'adp-mini' }, text),
         view.disabled?.code === 'upgrade' && view.mode === 'off' &&
@@ -15027,7 +15057,9 @@ const adaptive = (() => {
         if (event.reason === 'trial_start' || event.reason === 'trial_stop') {
           const start = event.reason === 'trial_start';
           const outcome = { winner: 'Winner', held: 'Saved level held', no_winner: 'No winner',
-            invalid: 'Invalid · No winner', timeout: 'Too few comparable runs', stopped: 'Stopped' }[event.outcome];
+            // The invalid cause already says the levels showed no clear difference, so the outcome says what stayed.
+            invalid: event.cause === 'invalid' ? 'Kept ' + name(event.saved) : 'No clear difference',
+            timeout: 'Too few comparable runs', stopped: 'Stopped' }[event.outcome];
           const explanation = !start && event.cause === 'pin' ? 'You pinned a different pair.'
             : [automaticReason(event.cause, event.level), outcome].filter(Boolean).join(' · ');
           return el('div', { class: 'event' },

@@ -171,7 +171,7 @@ test('Claude group eligibility, exact model, observed history and assigned pair 
     await proxy.press('Space');
     await results.locator('#adaptive-proxy:not([open])').waitFor();
     assert.doesNotMatch(await results.innerText(), /Longer answers raise them too/);
-    assert.match(await show(20, 0), /Trial invalid[\s\S]*20 tied[\s\S]*No winner. High runs next/);
+    assert.match(await show(20, 0), /No clear difference[\s\S]*20 tied[\s\S]*No clear difference\. High runs next/);
     assert.equal(await results.locator('#adaptive-results-apply,#adaptive-results-resume').count(), 0);
     assert.ok(await results.getByText(/too small and too inconsistent/).count());
     const decided = await show(100, 100, { automatic: true });

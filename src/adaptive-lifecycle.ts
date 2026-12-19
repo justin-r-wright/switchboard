@@ -35,7 +35,53 @@ export type Automatic = {
   pinned: Pair | null;
   pinnedOutcome?: Outcome;
   excluded: boolean;
+  /** Set only when `state === 'queued'` and the caller supplied run lookups. */
+  blocker?: Blocker;
 };
+/** The open trial that keeps a queued route off its accounts. Never derived from the current time. */
+export type Blocker = {
+  class: string;
+  routeIndex: number;
+  /** `[saved, candidate]` of the holder trial. */
+  pair: Pair;
+  complete: number;
+  expectedAt?: string;
+  checkAt?: string;
+  latestAt: string;
+  /** Other overlapping holders that must also close before the accounts free up. */
+  others: number;
+};
+
+export const levelRank = ['low', 'medium', 'high', 'xhigh', 'max'];
+// Fails closed: an unknown level counts as raising, so it still holds the account.
+export function raisesLevel(saved: string, candidate: string) {
+  const s = levelRank.indexOf(saved), c = levelRank.indexOf(candidate);
+  return s < 0 || c < 0 || c > s;
+}
+
+/**
+ * When a holder trial is likely to release its accounts, from logged end times only.
+ * `ended` returns a finished run's end time; runs missing from the log are not counted.
+ */
+export function freesUp(trial: Trial, ended: (runId: string) => number | undefined, paused: boolean) {
+  const started = Date.parse(trial.started);
+  let complete = 0;
+  let lastAt = started;
+  for (const pair of trial.pairs) {
+    const times = pair.runs.map(id => id ? ended(id) : undefined);
+    if (!times.every(t => t !== undefined && Number.isFinite(t))) continue;
+    complete++;
+    lastAt = Math.max(lastAt, ...times as number[]);
+  }
+  const latest = paused ? started + 60 * day : Date.parse(trial.ends);
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const pace = (lastAt - started) / complete;
+  const estimate = !paused && complete >= 5;
+  const expectedAt = estimate ? iso(Math.min(lastAt + (trialPairs - complete) * pace, latest)) : undefined;
+  const checkAt = estimate && complete < 20 && !trial.firstPassPairs
+    ? iso(Math.min(lastAt + (20 - complete) * pace, latest)) : undefined;
+  return { complete, latestAt: iso(latest), ...expectedAt && { expectedAt }, ...checkAt && { checkAt } };
+}
 
 export function members(config: Config, cls: Class, index: number) {
   const route = cls.routes[index];
@@ -159,7 +205,8 @@ export function plan(cycle: Cycle, saved: string, eligibility: Eligibility, tria
   if (lastClose && now < Date.parse(lastClose) + day) {
     return { ...view, state: 'cooldown', eligibleAt: new Date(Date.parse(lastClose) + day).toISOString() };
   }
-  return { ...view, state: busy ? 'queued' : 'waiting' };
+  // Only a trial that raises the level can add spend, so only it waits for another one to finish.
+  return { ...view, state: busy && raisesLevel(saved, candidate) ? 'queued' : 'waiting' };
 }
 
 export const full = (trial: Trial) => trial.pairs.length >= trialPairs && trial.pairs.every(p => p.runs.every(Boolean));
