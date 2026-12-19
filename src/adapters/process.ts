@@ -4,8 +4,9 @@ import { statSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
-import { childPath, resolveExecutable } from '../executables.js';
+import { childCwd, childPath, resolveExecutable } from '../executables.js';
 import type { Account, Failure, Provider } from '../types.js';
+import { displayText, redact } from '../redact.js';
 import { currentBrowserTurn } from './browser-cleanup.js';
 import { stopRunTree } from './run-cleanup.js';
 
@@ -146,7 +147,7 @@ export function launch(account: RunAccount, args: string[], options: Options = {
   const env = environment(account, options.env);
   env.PATH = childPath(env.PATH, checkout);
   const child = spawn(bin, args, {
-    cwd: options.cwd,
+    cwd: options.cwd ?? childCwd(),
     env,
     detached: true,
     stdio: [options.stdin ?? 'pipe', 'pipe', 'pipe'],
@@ -275,9 +276,21 @@ export async function collect(account: RunAccount, args: string[], options: Opti
   return { ...await process.closed, output: overflow ? '' : output, stderr: process.stderr() };
 }
 
-export function requireSuccess(result: Awaited<ReturnType<typeof collect>>, description: string) {
+/** The error line of a failed CLI's stderr, redacted and kept short, or undefined when it printed none. */
+export function stderrCause(stderr: string): string | undefined {
+  const lines = stderr.split('\n').map(line => line.trim()).filter(line => line && !/^at\s/.test(line));
+  const line = lines.find(line => /\b(?:error|failed|fatal)\b/i.test(line)) ?? lines[0];
+  return line ? displayText(redact(line.replace(/^error:\s*/i, '')), 200) || undefined : undefined;
+}
+
+export function requireSuccess(
+  result: Awaited<ReturnType<typeof collect>>, description: string, { withStderr = false } = {},
+) {
   const failure = processFailure(result);
   if (failure) throw new ProviderError(failure);
-  if (result.code !== 0) throw new ProviderError({ outcome: 'other', reason: `${description} failed (exit ${result.code})` });
+  if (result.code !== 0) {
+    const cause = withStderr ? stderrCause(result.stderr) : undefined;
+    throw new ProviderError({ outcome: 'other', reason: `${description} failed (exit ${result.code})${cause ? `: ${cause}` : ''}` });
+  }
   return result.output;
 }

@@ -223,28 +223,120 @@ test('goUsage and probeOpenCodeGo map ok, rate-limited, auth/entitlement errors,
   }
   assert.equal(fetchCalls, 0);
 
-  // 6. Timeout, network error, 429, 5xx, malformed body, empty meters -> outage
+  // 6. Timeout, network error, 429, 5xx, malformed body, empty meters -> outage that names its cause
   const outageCases = [
-    () => Promise.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError')),
-    () => Promise.reject(new TypeError(`fetch failed with ${key}`)),
-    () => new Response('rate limited', { status: 429 }),
-    () => new Response('server error', { status: 503 }),
-    () => new Response('not json {{', { status: 200 }),
-    () => Response.json({ usage: {} }),
-    () => Response.json({ unexpected: true }),
+    [() => Promise.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), 'timed out after 5 s'],
+    [() => Promise.reject(new TypeError(`fetch failed with ${key}`)), 'network error'],
+    [() => Promise.reject(new TypeError(`fetch failed with ${key}`, { cause: Object.assign(new Error(key), { code: 'ECONNRESET' }) })),
+      'network error (ECONNRESET)'],
+    [() => Promise.reject(new TypeError('fetch failed', { cause: { code: `${key} quoted` } })), 'network error'],
+    [() => new Response('rate limited', { status: 429 }), 'rate-limited (HTTP 429)'],
+    [() => new Response('server error', { status: 503 }), 'HTTP 503 from OpenCode'],
+    [() => new Response('x'.repeat(64 * 1024 + 1), { status: 200 }), 'the response was larger than 64 KB'],
+    [() => new Response('not json {{', { status: 200 }), 'the response was not valid JSON'],
+    [() => Response.json({ usage: {} }), 'the response had no allowance data'],
+    [() => Response.json({ unexpected: true }), 'the response had no allowance data'],
   ];
-  for (const responder of outageCases) {
+  for (const [responder, cause] of outageCases) {
     stubFetch(t, responder);
     const res = await probeOpenCodeGo(account);
     assert.deepEqual(res, {
       ok: false,
       kind: 'outage',
-      reason: 'OpenCode Go usage could not be read',
+      reason: `OpenCode Go usage could not be read: ${cause}`,
       windows: [],
       subscription: true,
     });
     assert.equal(JSON.stringify(res).includes(key), false);
   }
+
+  // 7. A caller that cancels the check is told so, not that OpenCode timed out
+  const controller = new AbortController();
+  stubFetch(t, () => { controller.abort(); return Promise.reject(new DOMException('aborted', 'AbortError')); });
+  assert.equal((await goUsage(account, controller.signal)).failure.reason, 'OpenCode Go usage could not be read: the check was cancelled');
+});
+
+// Real OpenCode 2.5.1 behaves like this fake: `--version` passes in a removed directory, but
+// `auth list` reads its working directory first and exits 1 with ENOENT (uv_cwd).
+function cwdSensitiveOpencode(root) {
+  const bin = join(root, 'cwd-opencode.mjs');
+  writeFileSync(bin, [
+    '#!/usr/bin/env node',
+    "const args = process.argv.slice(2);",
+    "if (args[0] === '--version') console.log('2.5.1');",
+    "else if (args[0] === 'auth' && args[1] === 'list') { process.cwd(); console.log('OpenCode Go  API key  stored'); }",
+    'else process.exit(2);',
+  ].join('\n'));
+  chmodSync(bin, 0o700);
+  return bin;
+}
+
+function enterRemovedDirectory(t, root) {
+  const previous = process.cwd();
+  const gone = join(root, 'started-here');
+  mkdirSync(gone);
+  process.chdir(gone);
+  rmSync(gone, { recursive: true });
+  t.after(() => process.chdir(previous));
+}
+
+test('the OpenCode Go check passes after the directory the server started in is removed', async t => {
+  const root = isolate(t);
+  const account = { id: 'go', provider: 'opencode-go', home: join(root, 'go'), bin: cwdSensitiveOpencode(root), overageOffConfirmed: true };
+  writeGoAuth(account.home, { 'opencode-go': { type: 'api', key: 'oc_sk_removed_cwd_000000001' } });
+  stubFetch(t, () => Response.json({ usage: { rolling: { status: 'ok', percent: 20 } } }));
+  enterRemovedDirectory(t, root);
+  // Before the fix every check in this state failed with "opencode auth list failed (exit 1)".
+  assert.deepEqual(await probeOpenCodeGo(account), { ok: true, windows: [{ name: 'five_hour', remainingPercent: 80, resetAt: undefined }] });
+});
+
+test('a failed OpenCode credential list reports the CLI error line, redacted', async t => {
+  const root = isolate(t);
+  const bin = join(root, 'failing-opencode.mjs');
+  writeFileSync(bin, [
+    '#!/usr/bin/env node',
+    "if (process.argv[2] === '--version') console.log('2.5.1');",
+    "else { console.error('node:internal/x:1'); console.error('Error: auth store locked token=oc_sk_leaky_secret_0000001'); console.error('    at main (x.js:1:1)'); process.exit(1); }",
+  ].join('\n'));
+  chmodSync(bin, 0o700);
+  const account = { id: 'go', provider: 'opencode-go', home: join(root, 'go'), bin, overageOffConfirmed: true };
+  const res = await probeOpenCodeGo(account);
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'opencode auth list failed (exit 1): auth store locked token=[redacted]');
+});
+
+test('/api/usage keeps why an allowance read failed for the account card', async t => {
+  const root = isolate(t);
+  const home = join(root, 'go');
+  writeGoAuth(home, { 'opencode-go': { type: 'api', key: 'oc_sk_card_reason_00000001' } });
+  let status = 503;
+  stubFetch(t, () => status === 200 ? Response.json({ usage: { rolling: { status: 'ok', percent: 10 } } })
+    : new Response('busy', { status }));
+  saveConfig({
+    version: 1,
+    accounts: [{ id: 'go', provider: 'opencode-go', home, bin: fakeOpencode, overageOffConfirmed: true }],
+    classes: [{ name: 'coding', routes: [{ account: 'go', model: 'opencode-go/deepseek-v4.1-flash', effort: 'max' }] }],
+  });
+  const { server, connectKey } = createUiServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const access = await uiHeaders(origin, connectKey);
+  const read = async method => {
+    const res = await fetch(origin + '/api/usage', { method, headers: { ...access, Origin: origin } });
+    assert.equal(res.status, 200);
+    return (await res.json()).accounts[0];
+  };
+  const failed = await read('POST');
+  assert.equal(failed.recovery, 'unknown');
+  assert.equal(failed.reason, 'OpenCode Go usage could not be read: HTTP 503 from OpenCode');
+  // A later read within the cache window returns the same recorded reason.
+  assert.equal((await read('GET')).reason, failed.reason);
+  status = 200;
+  const recovered = await read('POST');
+  assert.equal(recovered.recovery, undefined);
+  assert.equal(recovered.reason, undefined);
 });
 
 test('opencodeGo.run fills missing cap resetAt from goUsage and ignores goUsage failures', async t => {

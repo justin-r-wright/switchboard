@@ -612,6 +612,7 @@ button[aria-pressed=true],button.btn[aria-pressed=true]{background:var(--accent-
 .usage-account h3,.usage-account p{min-width:0;overflow-wrap:anywhere}
 .usage-recovery,.usage-sign-in{display:grid;gap:var(--s2)}
 .usage-recovery .cause{font-weight:600}
+.usage-recovery .usage-reason{overflow-wrap:anywhere}
 .usage-recovery-actions{margin-top:var(--s1)}
 .usage-sign-in>.btn{justify-self:start}
 .usage-reading{display:grid;gap:var(--s3);padding-top:var(--s3);border-top:1px solid var(--line)}
@@ -7161,6 +7162,12 @@ function usageAge(prefix, time, id) {
     el('time', { datetime: new Date(time).toISOString() }, exact));
 }
 
+// The cause line already says the read failed, so the card drops the matching prefix. Doctor and logs keep it.
+function usageReasonText(provider, reason) {
+  const prefix = `${providers[provider]} usage could not be read: `;
+  return reason.startsWith(prefix) ? reason.slice(prefix.length) : reason;
+}
+
 function usageAccountRecovery(account, reading, checking) {
   const { id, provider } = account;
   const { recovery, signIn } = reading;
@@ -7184,6 +7191,8 @@ function usageAccountRecovery(account, reading, checking) {
   };
   return el('div', { class: 'usage-recovery' },
     el('p', { class: 'cause' }, causes[recovery]),
+    recovery === 'unknown' && reading.reason && el('p', { class: 'small muted usage-reason', id: `usage-reason-${id}` },
+      'Last error: ', usageReasonText(provider, reading.reason)),
     recovery === 'extra_usage_unverified' && el('p', { class: 'small' }, 'Check ', el('strong', {}, 'Claude → Settings → Usage'), '.'),
     recovery === 'paid_usage_enabled' && el('p', { class: 'small' }, 'Switchboard has blocked this account.'),
     recovery === 'unknown' && usageAge('Last attempted · ', reading.attemptedAt, `usage-attempted-${id}`),

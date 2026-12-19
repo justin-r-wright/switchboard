@@ -346,7 +346,9 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
   type UsageReading = Pick<AccountReport, 'windows'> & { updatedAt: number; capped: boolean; poolCapped: boolean };
   type Report = { result: DoctorResult; revision: string; connections: Set<string> };
   type Recovery = UsageFailure | 'sign_in' | 'unknown';
-  type UsageStatus = { startedAt: number; attemptedAt: number; recovery?: Recovery; cap: ReturnType<typeof capState>; reading?: UsageReading };
+  type UsageStatus = {
+    startedAt: number; attemptedAt: number; recovery?: Recovery; reason?: string; cap: ReturnType<typeof capState>; reading?: UsageReading;
+  };
   let report: Report | undefined;
   const usageStatuses = new Map<string, UsageStatus>();
   let checking: { revision: string; accountId?: string; pending: ReturnType<typeof checkSnapshot> } | undefined;
@@ -437,7 +439,9 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
       const reading = available ? { windows: account.windows, updatedAt: checkedAt, ...cap } :
         usageStatuses.get(identity)?.reading;
       const recovery = available ? undefined : account.usageFailure ?? (canOfferSignIn(account) ? 'sign_in' : 'unknown');
-      usageStatuses.set(identity, { startedAt, attemptedAt: checkedAt, recovery, cap, reading });
+      // Keep why this read failed, so the card can say so after later requests.
+      const reason = recovery ? account.reason : undefined;
+      usageStatuses.set(identity, { startedAt, attemptedAt: checkedAt, recovery, reason, cap, reading });
     }
     await enrollWaiting(primaryCapacity).catch(() => {}); // Account reporting remains independent of adaptive state.
     return {
@@ -497,6 +501,7 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
         id: account.id, provider: account.provider,
         unavailable: recovery !== undefined, recovery,
         attemptedAt: recovery ? status?.attemptedAt : undefined,
+        reason: recovery === 'unknown' ? status?.reason : undefined,
         signIn: recovery === 'sign_in' ? signInInstructions(absoluteAccount(account)) : undefined,
         updatedAt: reading?.updatedAt, windows: reading?.windows ?? [],
         capped: status?.cap.capped === true || reading?.capped === true,
