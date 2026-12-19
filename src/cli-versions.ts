@@ -137,8 +137,9 @@ async function lookupText(url: string) {
   const { response, host } = await lookupResponse(url);
   if (!response.ok || !response.body) {
     await response.body?.cancel();
-    const retry = response.status === 429 || response.status >= 500 ? ' Try again later.' : '';
-    throw new Error(`${host} returned HTTP ${response.status}.${retry}`);
+    const next = response.status === 429 || response.status >= 500 ? ' Try again later.'
+      : response.status >= 400 ? ' Switchboard may need an update.' : '';
+    throw new Error(`${host} returned HTTP ${response.status}.${next}`);
   }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -148,17 +149,24 @@ async function lookupText(url: string) {
       const { done, value } = await reader.read().catch((error: unknown) => { throw lookupFailure(host, error); });
       if (done) break;
       size += value.byteLength;
-      if (size > maxLookup) throw new Error('Release lookup exceeded 1 MB');
+      if (size > maxLookup) {
+        throw new Error(`${host} sent more than 1 MB for the update check. Switchboard may need an update.`);
+      }
       chunks.push(value);
     }
   } finally {
     await reader.cancel().catch(() => {});
   }
-  return Buffer.concat(chunks).toString('utf8');
+  return { text: Buffer.concat(chunks).toString('utf8'), host };
 }
 
 async function lookupJson(url: string) {
-  return JSON.parse(await lookupText(url));
+  const { text, host } = await lookupText(url);
+  return { data: JSON.parse(text), host };
+}
+
+function missingVersion(host: string) {
+  return new Error(`${host} didn't return a version for the update check. Switchboard may need an update.`);
 }
 
 async function agyStatus(home: string): Promise<Latest['selfStatus']> {
@@ -186,16 +194,16 @@ export const lookupLatest: LatestLookup = async tool => {
   if (!name) return { method };
   // OpenCode 1's Homebrew migration installs this tap formula, which has no Core API entry.
   if (tool.provider === 'opencode-go' && method === 'brew' && name === 'opencode-v2') {
-    const formula = await lookupText('https://raw.githubusercontent.com/anomalyco/homebrew-tap/master/opencode-v2.rb');
+    const { text: formula, host } = await lookupText('https://raw.githubusercontent.com/anomalyco/homebrew-tap/master/opencode-v2.rb');
     const version = /^\s*version "([^"]+)"/m.exec(formula)?.[1];
-    if (!version || !releaseVersion.test(version)) throw new Error('OpenCode tap formula did not return a version');
+    if (!version || !releaseVersion.test(version)) throw missingVersion(host);
     return { method, latest: version };
   }
-  const data = method === 'npm' || method === 'claude-native'
+  const { data, host } = method === 'npm' || method === 'claude-native'
     ? await lookupJson(`https://registry.npmjs.org/-/package/${encodeURIComponent(name)}/dist-tags`)
     : await lookupJson(`https://formulae.brew.sh/api/${method === 'brew' ? 'formula' : 'cask'}/${encodeURIComponent(name)}.json`);
   const version = method === 'brew' ? data?.versions?.stable : method === 'brew-cask' ? data?.version : data?.latest;
-  if (typeof version !== 'string') throw new Error('Release lookup did not return a version');
+  if (typeof version !== 'string') throw missingVersion(host);
   return { method, latest: version };
 };
 
