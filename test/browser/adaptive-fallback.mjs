@@ -49,7 +49,7 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
     await open();
     const reports = page.locator('.adp-route');
     assert.equal(await reports.count(), 2);
-    assert.match(await reports.first().innerText(), /Trial invalid[\s\S]*Unconfirmed[\s\S]*13 of 20 pairs. The check required 15/);
+    assert.match(await reports.first().innerText(), /No clear difference[\s\S]*Unconfirmed[\s\S]*20 pairs · 40 jobs[\s\S]*13 of 20 pairs. The check required 15/);
     assert.match(await reports.last().innerText(), /Waiting for runs[\s\S]*0\/100 pairs/);
     assert.deepEqual(await page.locator('.adp-modes :checked').evaluateAll(nodes => nodes.map(n => n.value)), ['experiment']);
     assert.equal(await page.locator('#adaptive-apply,#adaptive-resume').count(), 0);
@@ -90,7 +90,7 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
         const include = page.getByRole('checkbox', { name: 'Include operator' });
         assert.ok(!await include.isChecked());
         await include.press('Space');
-        assert.match(await controls.first().innerText(), /Trial invalid · Stays closed · High vs Medium/);
+        assert.match(await controls.first().innerText(), /No clear difference · Stays closed · High vs Medium/);
         assert.equal(await controls.first().getByRole('radio').count(), 0);
         assert.match(await controls.last().innerText(), /Start/);
         assert.match(await page.locator('#summaryAll').innerText(), /1 trial starts now/);
@@ -111,7 +111,7 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
       assert.equal(saved.trial.id, trial.id);
       assert.equal(saved.trial.pairs.complete, 20);
       assert.equal(saved.routes[1].next, 'random');
-      assert.match(await reports.first().innerText(), /Trial invalid.*Unconfirmed.*13 of 20 pairs.*High runs next/s);
+      assert.match(await reports.first().innerText(), /No clear difference.*Unconfirmed.*13 of 20 pairs.*High runs next/s);
       assert.ok(await page.locator('#adaptive-restart').isEnabled());
     }
     await capture('reenabled');
@@ -163,7 +163,7 @@ test('operator keeps one mode, restarts Claude independently and attributes a fa
     const { log } = await runClass('operator', { cwd: root, platform: 'cli', prompt: 'fixture' });
     assert.deepEqual(log.attempts.map(a => a.routeIndex), [0, 0, 1]);
     await open();
-    assert.match(await reports.first().innerText(), /Trial invalid/);
+    assert.match(await reports.first().innerText(), /No clear difference/);
     assert.match(await reports.last().innerText(), /Medium won/);
     await press('tab-runs');
     await press('run-' + log.run + '-toggle');

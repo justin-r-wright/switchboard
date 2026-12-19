@@ -1,4 +1,4 @@
-import { contextChange, full, members, occupied, outcome, outcomes, plan, rank, reasons, review, triggers,
+import { contextChange, freesUp, full, members, occupied, outcome, raisesLevel, type Blocker, outcomes, plan, rank, reasons, review, triggers,
   type Automatic, type Cycle } from './adaptive-lifecycle.js';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import {
@@ -737,15 +737,19 @@ function reconcileAutomatic(name: string, state: RouteState, file: AdaptiveFile,
 }
 
 function schedule(file: AdaptiveFile, config: Config, cls: Class, index: number, state: RouteState, eligibility: Eligibility,
-  now: number, runs: Map<string, RunLog>): Automatic | undefined {
+  now: number, runs: Map<string, RunLog>, runsFor?: (className: string) => Map<string, RunLog>): Automatic | undefined {
   if (configured(file, file.classes[cls.name]) !== 'automatic' || !state.cycle) return;
-  const reservations: string[][] = [];
+  // Only a trial that tests a higher level holds its accounts, on any route position.
+  const holders: { class: string; routeIndex: number; trial: Trial; paused: boolean; members: string[] }[] = [];
   for (const other of config.classes) {
     const owner = file.classes[other.name];
     if (!owner) continue;
     for (const [i, route] of entries(owner)) {
       if (route !== state && trialMode(route.mode) && route.trial && !route.trial.closed &&
-          now < deadline(route.trial, now) && primaryKey(config, other, i) === route.route) reservations.push(members(config, other, i));
+          raisesLevel(route.trial.saved, route.trial.candidate) &&
+          now < deadline(route.trial, now) && primaryKey(config, other, i) === route.route) {
+        holders.push({ class: other.name, routeIndex: i, trial: route.trial, paused: !!route.paused, members: members(config, other, i) });
+      }
     }
   }
   const ids = members(config, cls, index);
@@ -753,12 +757,26 @@ function schedule(file: AdaptiveFile, config: Config, cls: Class, index: number,
   const saved = route?.effort ?? 'default';
   const checked = state.cycle.context?.versions && !eligibility.versions && eligibility.ok
     ? { ...eligibility, ok: false, reason: 'version_unknown' as const } : eligibility;
-  return plan(state.cycle, saved, checked, state.trial, !!state.applied, state.paused?.code,
-    occupied(ids, reservations), now, () => evaluateHistory({ className: cls.name,
+  const auto = plan(state.cycle, saved, checked, state.trial, !!state.applied, state.paused?.code,
+    occupied(ids, holders.map(h => h.members)), now, () => evaluateHistory({ className: cls.name,
       binding: { className: cls.name, routeIndex: index, routeKey: state.route },
       accounts: ids.flatMap(id => config.accounts.find(a => a.id === id) ?? []),
       model: eligibility.exactModel ?? '', alias: route?.model, saved, neighbours: eligibility.neighbours,
       runs: runs.values(), records: Object.values(file.evidence), since: now - trialDays * dayMs }).suggested);
+  if (auto.state !== 'queued' || !runsFor) return auto;
+  // The accounts free up only once every overlapping holder closes, so name the one expected last.
+  const blocking = holders.filter(h => occupied(ids, [h.members])).map(h => {
+    const log = runsFor(h.class);
+    const ended = (id: string) => { const run = log.get(id); return run ? Date.parse(run.ended) : undefined; };
+    return { ...h, ...freesUp(h.trial, ended, h.paused) };
+  });
+  const at = (b: { expectedAt?: string; latestAt: string }) => Date.parse(b.expectedAt ?? b.latestAt);
+  const last = blocking.reduce<typeof blocking[number] | undefined>((best, b) => !best || at(b) > at(best) ? b : best, undefined);
+  if (!last) return auto;
+  const blocker: Blocker = { class: last.class, routeIndex: last.routeIndex, pair: [last.trial.saved, last.trial.candidate],
+    complete: last.complete, ...last.expectedAt && { expectedAt: last.expectedAt }, ...last.checkAt && { checkAt: last.checkAt },
+    latestAt: last.latestAt, others: blocking.length - 1 };
+  return { ...auto, blocker };
 }
 
 function automaticNext(auto: Automatic, state: RouteState, saved: string) {
@@ -1349,7 +1367,7 @@ export function availability(snapshot: Snapshot, facts: ReadFacts, file = readAd
       route && savedMode === 'recommend' ? 'recommend' : 'off';
     const standing = configured(file, owner) === 'automatic';
     if (standing) reconcileAutomatic(cls.name, state, file, classRuns(cls.name), now, routeIndex, eligibility);
-    const auto = standing ? schedule(file, config, cls, routeIndex, state, eligibility, now, classRuns(cls.name)) : undefined;
+    const auto = standing ? schedule(file, config, cls, routeIndex, state, eligibility, now, classRuns(cls.name), classRuns) : undefined;
     const trial = state.trial;
     const projected = !!trial && trial !== saved.trial;
     // Stop keeps an invalid comparison closed. Bulk setup must not offer a pair
@@ -1569,7 +1587,7 @@ export function adaptiveView(className: string, context: Context | ReadFacts = {
     const remaining = eligibility.remaining;
     const state = currentClass(file, config, target, eligibility, now, routeIndex);
     reconcileAutomatic(className, state, file, runs, now, routeIndex, eligibility);
-    const automatic = schedule(file, config, target, routeIndex, state, eligibility, now, runs);
+    const automatic = schedule(file, config, target, routeIndex, state, eligibility, now, runs, () => runs);
     const result = trialResult(state, file, runs, className, routeIndex);
     const primary = cls?.routes[routeIndex];
     const provider = !primary ? undefined : 'group' in primary ? 'group'
@@ -1703,7 +1721,7 @@ export async function adaptiveAction(className: string, revision: number, config
       case 'restart': {
         if (!action.confirm || !state.trial?.invalid || configured(file, owner) !== 'experiment' ||
             state.route !== primaryKey(snapshot.config, cls, routeIndex) || state.disabled || owner.source?.kind === 'pending') {
-          throw new AdaptiveConflict('Only an invalid trial can restart.');
+          throw new AdaptiveConflict('Only a trial with no clear difference can restart.');
         }
         enroll(state, cls, eligibility, candidate(action.levels, action.catalogRevision), now, routeIndex);
         break;
@@ -1738,7 +1756,7 @@ export async function adaptiveAction(className: string, revision: number, config
             for (const [i, route] of entries(owner)) retire(file, className, i, route, at, 'experiment');
           }
           const other = candidate(action.levels, action.catalogRevision);
-          if (state.trial?.invalid && !state.disabled) throw new AdaptiveConflict('Use Restart for an invalid trial.');
+          if (state.trial?.invalid && !state.disabled) throw new AdaptiveConflict('Use Restart to retest a pair with no clear difference.');
           if (trialMode(state.mode)) {
             if (state.trial?.candidate !== other) throw new AdaptiveConflict('Stop before changing levels.');
             if (state.mode === 'automatic') {

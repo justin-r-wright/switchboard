@@ -343,7 +343,8 @@ test('pin explains the invalid pair separately from the last winner', async t =>
       if (panel !== card) await openEvidence(page, 'adaptive-results');
       const text = await panel.innerText();
       assert.match(text, /Medium vs High showed no clear difference\./);
-      assert.ok(text.includes('Medium vs High · Invalid · 13 of 20'));
+      assert.ok(text.includes('Medium vs High · No clear difference · Keeping High'));
+      assert.doesNotMatch(text, /Trial invalid|Invalid/);
       assert.doesNotMatch(text, /Too few comparable runs/);
       await capturePin(panel, key, width);
     }
@@ -401,15 +402,30 @@ test('Automatic separates past evidence, live progress, next dispatch and schedu
       assert.ok(await primary.evaluate(n => n.scrollWidth <= n.clientWidth));
       await capture(key);
     };
-    await show('queued', /Waiting for another trial/, { pair: up, reason: 'history' });
+    await show('queued', /Waiting for another trial on this account/, { pair: up, reason: 'history' }, 'high', {}, 'queued-unnamed');
+    // The holder's estimates come from the server; the card drops any that the browser clock has passed.
+    const latestAt = '2099-02-01T12:00:00Z';
+    const blocker = { class: 'copywriter', routeIndex: 0, pair: up, complete: 8, expectedAt: '2099-01-20T12:00:00Z',
+      checkAt: '2099-01-10T12:00:00Z', latestAt, others: 1 };
+    await show('queued', /Waiting for copywriter’s High vs XHigh trial on this account.*Likely done around .+, by .+ at the latest\. Could end around .+ if the levels don’t differ\. 1 more trial also holds this account\./s,
+      { pair: up, reason: 'history', blocker });
+    await show('queued', /Waiting for coding’s route 2 Medium vs High trial on this account.*Likely done around .+, by .+ at the latest\./s,
+      { pair: up, reason: 'history', blocker: { ...blocker, class: 'coding', routeIndex: 1, pair: down, checkAt: undefined, others: 0 } },
+      'high', {}, 'queued-fallback');
+    await show('queued', /Waiting for route 2’s High vs XHigh trial on this account/,
+      { pair: up, reason: 'history', blocker: { ...blocker, class: 'operator', routeIndex: 1, others: 0 } }, 'high', {}, 'queued-route');
+    await show('queued', /Waiting for copywriter’s High vs XHigh trial on this account[\s\S]*Done by .+ at the latest\./,
+      { pair: up, reason: 'history', blocker: { ...blocker, expectedAt: '2026-01-02T00:00:00Z', checkAt: '2026-01-01T00:00:00Z', others: 0 } },
+      'high', {}, 'queued-stale');
+    assert.doesNotMatch(await primary.innerText(), /Likely done|Could end/);
     await show('cooldown', /No winner for Medium vs High.*High vs XHigh.*Next eligible job after/s,
       { previous, pair: up, reason: 'invalid', eligibleAt: at }, 'high', { prior });
     const trial = { ...prior, closed: undefined, invalid: undefined, candidate: 'xhigh', ends: reviewAt,
       pairs: { complete: 8, jobs: 16, incomplete: 0 } };
-    await show('testing', /High vs XHigh.*Medium vs High · Invalid · 13 of 20.*8\/100 pairs/s,
+    await show('testing', /High vs XHigh.*Medium vs High · No clear difference · Keeping High.*8\/100 pairs/s,
       { previous, pair: up, reason: 'invalid' }, 'random', { prior, trial, mode: 'experiment' });
     await press('adaptive-invalid-summary');
-    await primary.getByText(/High produced more output in 13 of 20 pairs. No winner/).waitFor();
+    await primary.getByText(/High produced more output in only 13 of 20 pairs, so the levels didn’t clearly differ\. High stays\./).waitFor();
     assert.match(await primary.locator('.adp-invalid').innerText(), /Median lift \+30% · p = 0\.13 · Required p ≤ 0\.05/);
     await capture('testing-open');
     await openEvidence(page, 'adaptive-history');
@@ -417,7 +433,7 @@ test('Automatic separates past evidence, live progress, next dispatch and schedu
     for (const heading of ['Route history', 'Automatic changes']) {
       await log.getByText(heading).waitFor();
       for (const title of ['Trial started', 'Trial stopped']) assert.equal(await log.getByText(title).count(), 1);
-      assert.match(await log.innerText(), /Trial stopped.*Medium vs High.*No winner.*Trial started/s);
+      assert.match(await log.innerText(), /Trial stopped.*Medium vs High.*Levels showed no clear difference · Kept High.*Trial started/s);
       // Results can redraw while loading. Read the labels and their line counts in one layout.
       const lines = await log.evaluate(section => [...section.querySelectorAll('.event')].map(row =>
         ['.adp-flow:first-child b', '.adp-flow:last-child span'].map(selector => {

@@ -219,3 +219,65 @@ test('a fallback winner waits for a fresh reading above 20% and Undo leaves the 
   assert.equal(f.view().routes[1].next, 'xhigh');
   assert.deepEqual(readAdaptive().classes.coding.trial, file.classes.coding.trial);
 });
+
+// A class whose only route shares the coding fallback's account, saved at Low so Medium is a higher level.
+function holderFixture(t) {
+  const config = adaptiveConfig({ home: 'adaptive-cap', backup: true });
+  config.classes.push({ name: 'holder', routes: [{ account: 'backup', model: config.classes[0].routes[1].model, effort: 'low' }] });
+  const f = fixture(t, config);
+  const holderView = () => adaptiveView('holder', f.read);
+  const pin = (name, routeIndex, levels) => {
+    const v = name === 'holder' ? holderView() : f.view();
+    return adaptiveAction(name, v.revision, v.configRevision, { action: 'policy', routeIndex, policy: 'pin', confirm: true, levels,
+      catalogRevision: v.routes[routeIndex].eligibility.catalogRevision }, f.read);
+  };
+  const holderJob = async taskId => (await runClass('holder', {
+    cwd: process.env.XDG_STATE_HOME, platform: 'multica', prompt: 'fixture', origin: { agentId: 'agent-1', taskId } })).log;
+  return { ...f, holderView, pin, holderJob };
+}
+
+test('a carrying fallback testing a lower level starts behind a higher-level holder', async t => {
+  const f = holderFixture(t);
+  await f.workspace('automatic');
+  await f.pin('holder', 0, ['low', 'medium']);
+  assert.ok((await f.holderJob('hold')).attempts[0].adaptive);
+  assert.equal(f.holderView().automatic.state, 'testing');
+  await f.pin('coding', 1, ['medium', 'low']);
+  assert.equal(f.view().routes[1].automatic.state, 'waiting');
+  assert.equal(f.view().routes[1].automatic.blocker, undefined);
+  const run = await f.job('carried');
+  assert.deepEqual(run.attempts.map(a => [a.routeIndex, a.outcome]), [[0, 'cap'], [1, 'ok']]);
+  const backup = f.view().routes[1];
+  assert.ok(backup.trial && !backup.trial.closed);
+  assert.equal(backup.automatic.state, 'testing');
+});
+
+test('a carrying fallback testing a higher level waits behind another higher-level holder', async t => {
+  const f = holderFixture(t);
+  await f.workspace('automatic');
+  await f.pin('holder', 0, ['low', 'medium']);
+  await f.holderJob('hold');
+  await f.pin('coding', 1, ['medium', 'high']);
+  const queued = f.view().routes[1].automatic;
+  assert.equal(queued.state, 'queued');
+  assert.deepEqual([queued.blocker.class, queued.blocker.routeIndex, queued.blocker.pair], ['holder', 0, ['low', 'medium']]);
+  const run = await f.job('carried');
+  assert.deepEqual(run.attempts.map(a => [a.routeIndex, a.outcome]), [[0, 'cap'], [1, 'ok']]);
+  assert.equal(run.attempts[1].adaptive, undefined);
+  assert.equal(f.view().routes[1].trial, undefined);
+});
+
+test('a fallback trial testing a higher level holds the account for other classes', async t => {
+  const f = holderFixture(t);
+  await f.workspace('automatic');
+  await f.pin('coding', 1, ['medium', 'high']);
+  await f.job('carried');
+  assert.equal(f.view().routes[1].automatic.state, 'testing');
+  await f.pin('holder', 0, ['low', 'medium']);
+  const queued = f.holderView().automatic;
+  assert.equal(queued.state, 'queued');
+  assert.deepEqual([queued.blocker.class, queued.blocker.routeIndex, queued.blocker.pair], ['coding', 1, ['medium', 'high']]);
+  const list = f.list().classes;
+  assert.deepEqual(list.find(c => c.class === 'holder').automatic, queued);
+  assert.deepEqual(list.find(c => c.class === 'coding').routes[1].automatic, f.view().routes[1].automatic);
+});
