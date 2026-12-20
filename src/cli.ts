@@ -32,6 +32,13 @@ async function main(args: string[]) {
     console.log(`switchboard ${version}`);
     return;
   }
+  if (command === 'adaptive' && rest[0] === 'restore') {
+    const { restore } = await import('./adaptive-restore.js');
+    const result = await restore(rest.slice(1));
+    console.log(JSON.stringify(result));
+    if (result.decision === 'conflict') process.exitCode = 1;
+    return;
+  }
   if (command === 'tools') {
     const { runToolsCli } = await import('./tool-cli.js');
     process.exitCode = await runToolsCli(rest);

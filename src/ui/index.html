@@ -13594,7 +13594,7 @@ const adaptive = (() => {
     const detail = {
       version_changed: [provider + ' updated to ' + pause.reportedVersion,
         `${provider} changed from ${previous} to ${pause.reportedVersion} during the trial`,
-        `Go back to ${previous} to resume, or start a new trial.`],
+        `Check the model and levels again, then Resume.`],
       version_unknown: [cli + ' version unknown', unreadableVersion(cli, account), 'Resume once Switchboard can read it.'],
       model: ['Ran a different model', `${provider} ran ${pause.reportedModel ?? 'a different model'} instead of ${trial.model}`],
       signal: ['No token count reported', `${provider} didn’t report ${tokenLabel(trial)} for a job`],
@@ -15175,8 +15175,11 @@ const adaptive = (() => {
     // The same saved position can later hold another provider or a new trial on the same model.
     function originalTrial(detail) {
       const view = detail?.routes[route];
-      if (trial && view && view.class === run.class && view.routeIndex === route && view.trial?.id === trial &&
-          (!attempt?.adaptive?.trial || attempt.adaptive.trial === trial)) return view;
+      if (!trial || !view?.trial || view.class !== run.class || view.routeIndex !== route ||
+          (attempt?.adaptive?.trial && attempt.adaptive.trial !== trial)) return;
+      if (view.trial.id === trial || view.result?.jobs.some(job => job.origin?.trial === trial &&
+          job.origin.pair === attempt?.adaptive?.pair && job.slot === attempt.adaptive.slot &&
+          job.root === (attempt.adaptive.root ?? run.run) && job.runs.includes(run.run))) return view;
     }
     if (run.trial && route !== undefined) {
       box.dataset.trialRun = run.run;

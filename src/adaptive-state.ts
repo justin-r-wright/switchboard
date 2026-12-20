@@ -2,7 +2,7 @@ import { contextChange, freesUp, full, members, occupied, outcome, raisesLevel, 
   type Automatic, type Cycle } from './adaptive-lifecycle.js';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import {
-  attemptFor, category, requestedIssue, evaluateHistory, evaluateTrial, evidenceSources, sizeBand, jobResult, activeEvidence, recentDrop, rerunIndex, trialDays, trialPairs,
+  attemptFor, ownsSlot, category, requestedIssue, evaluateHistory, evaluateTrial, evidenceSources, sizeBand, jobResult, activeEvidence, recentDrop, rerunIndex, trialDays, trialPairs,
   verdicts, type Evidence, type FailureCode, type HistoryResult, type Level, type Trial, type TrialResult,
 } from './adaptive.js';
 import { isLevel, isModel, isVersion, primaryEligibility, primaryKey, scopedCapacity, type Eligibility, type Facts } from './adaptive-policy.js';
@@ -58,7 +58,7 @@ function entries(owner: ClassState): [number, RouteState][] {
   return [[0, owner], ...Object.entries(owner.fallbacks ?? {}).map(([key, state]): [number, RouteState] => [Number(key), state])];
 }
 
-function configured(file: AdaptiveFile, owner?: ClassState): Mode {
+export function configured(file: AdaptiveFile, owner?: ClassState): Mode {
   return !owner || owner.source?.kind === 'follows' ? file.mode ?? 'off' : owner.configuredMode ?? owner.mode;
 }
 
@@ -70,7 +70,7 @@ export type AdaptiveFile = {
   changes?: Change[];
 };
 
-const maxBytes = 16 * 1024 * 1024;
+export const maxBytes = 16 * 1024 * 1024;
 const maxEvidence = 50_000;
 const maxAdoptedRuns = 200;
 const dayMs = 24 * 60 * 60 * 1000;
@@ -141,6 +141,11 @@ function validTrial(trial: unknown): trial is Trial {
   return trial.pairs.every(pair => record(pair) && typeof pair.group === 'string' && Array.isArray(pair.order) &&
     pair.order.length === 2 && pair.order.includes(trial.saved) && pair.order.includes(trial.candidate) &&
     Array.isArray(pair.runs) && pair.runs.length === 2 && pair.runs.every(validRun) &&
+    (pair.cliVersions === undefined || (Array.isArray(pair.cliVersions) && pair.cliVersions.length === 2 &&
+      pair.cliVersions.every((v, i) => v === null || ((pair.runs as unknown[])[i] && isVersion(v))))) &&
+    (pair.origins === undefined || (Array.isArray(pair.origins) && pair.origins.length === 2 &&
+      pair.origins.every((o, i) => o === null || ((pair.runs as unknown[])[i] && record(o) && Object.keys(o).length === 2 &&
+        trialId(o.trial) && o.trial !== trial.id && Number.isInteger(o.pair) && Number(o.pair) >= 0 && Number(o.pair) < trialPairs)))) &&
     (pair.tasks === undefined || (Array.isArray(pair.tasks) && pair.tasks.length === 2 &&
       pair.tasks.every(task => task === null || typeof task === 'string'))));
 }
@@ -231,13 +236,17 @@ export function readAdaptive({ readOnly = true } = {}): AdaptiveFile {
     throw new AdaptiveStateError('Adaptive Thinking state could not be read', { cause: error });
   }
   if (text === undefined) return empty();
+  return parseAdaptive(text, true);
+}
+
+export function parseAdaptive(text: string, upgrade = false): AdaptiveFile {
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch (error) {
     throw new AdaptiveStateError('Adaptive Thinking state is not valid JSON', { cause: error });
   }
   // A v1 route was neither bound to its connection nor proven for this catalog. Upgrade in
   // memory only, preserving feedback and dated results without reactivating old decisions.
-  if (record(parsed) && parsed.version === 1 && record(parsed.classes)) {
+  if (upgrade && record(parsed) && parsed.version === 1 && record(parsed.classes)) {
     for (const state of Object.values(parsed.classes)) {
       if (!record(state)) continue;
       const at = new Date().toISOString();
@@ -294,7 +303,7 @@ export function readAdaptive({ readOnly = true } = {}): AdaptiveFile {
   return parsed as AdaptiveFile;
 }
 
-function saveAdaptive(file: AdaptiveFile) {
+export function saveAdaptive(file: AdaptiveFile) {
   if (Buffer.byteLength(JSON.stringify(file, null, 2)) + 1 > maxBytes) throw new AdaptiveStateError('Adaptive Thinking state is full');
   atomicJson(adaptivePath(), file);
 }
@@ -337,7 +346,7 @@ function pausedTime(trial: Trial, now: number) {
     total + Math.max(0, (interval.end ? Date.parse(interval.end) : Math.min(now, limit)) - Date.parse(interval.start)), 0) ?? 0;
 }
 
-function deadline(trial: Trial, now: number) {
+export function deadline(trial: Trial, now: number) {
   return Math.min(trialCutoff(trial), Date.parse(trial.started) + trialDays * dayMs + pausedTime(trial, now));
 }
 
@@ -523,7 +532,7 @@ export async function reconcileSavedRoutes(config: Config, now = Date.now()): Pr
 
 // ---------- Results ----------
 
-function runIndex(): Map<string, RunLog> {
+export function runIndex(): Map<string, RunLog> {
   return new Map(readRuns(Number.MAX_SAFE_INTEGER, { readOnly: true, logOrder: true }).map(run => [run.run, run]));
 }
 
@@ -553,6 +562,27 @@ function adoptedDrop(state: RouteState, file: AdaptiveFile, result: TrialResult,
 }
 
 // Process each append once under the state lock. Resume must not replay an old mismatch.
+function recordVersions(state: RouteState, runs: Map<string, RunLog>, className: string, routeIndex: number) {
+  let changed = false;
+  for (const trial of [state.trial, state.cycle?.other]) {
+    if (!trial) continue;
+    trial.pairs.forEach((pair, index) => pair.runs.forEach((root, slot) => {
+      if (!root || pair.cliVersions?.[slot]) return;
+      const run = runs.get(root);
+      const a = run && attemptFor(run, { className, routeIndex, routeKey: state.route }, trial);
+      const place = a?.adaptive;
+      const origin = pair.origins?.[slot];
+      if (!a || !isVersion(a.cliVersion) || a.provider !== trial.provider || (a.resolvedModel ?? a.model) !== trial.model ||
+          a.effort !== trial.saved || place?.saved !== trial.saved || place.kind !== 'trial' || place.root ||
+          place.trial !== (origin?.trial ?? trial.id) || place.pair !== (origin?.pair ?? index) ||
+          place.slot !== slot || place.level !== pair.order[slot]) return;
+      (pair.cliVersions ??= [null, null])[slot] = a.cliVersion;
+      changed = true;
+    }));
+  }
+  return changed;
+}
+
 function checkRequestedRuns(state: RouteState, trial: Trial, runs: Map<string, RunLog>, now: number, className: string, routeIndex: number) {
   const cursor = trial.lastCheckedRun;
   let seen = !cursor || !runs.has(cursor);
@@ -563,14 +593,14 @@ function checkRequestedRuns(state: RouteState, trial: Trial, runs: Map<string, R
     }
     const first = attemptFor(run, { className, routeIndex, routeKey: state.route }, trial);
     const slot = first?.adaptive;
-    if (!first || slot?.trial !== trial.id || slot.basis !== 'requested') continue;
+    if (!first || slot?.basis !== 'requested') continue;
     trial.lastCheckedRun = run.run;
-    const issue = first.trialIssue ?? (first.outcome === 'ok' ? requestedIssue(first, trial, slot.level) : undefined);
+    const issue = first.trialIssue ?? (first.outcome === 'ok' ? requestedIssue(first, trial, slot.level, run.run) : undefined);
     const code = first.outcome === 'cap' ? 'cap' : issue;
     if (code && (!state.paused || (code !== 'cap' && capacityPause(state.paused.code)))) {
       pause(state, code, now, undefined, slot.member, first.resetAt);
       Object.assign(state.paused!, { setting: first.setting, reportedVersion: first.reportedVersion,
-        previousVersion: trial.versions?.[(slot.member ?? 1) - 1], level: slot.level,
+        previousVersion: first.cliVersion, level: slot.level,
         reportedModel: first.reportedModel, conflict: first.conflict });
     }
     if (!code && first.outcome === 'ok' && run.outcome === 'ok' && !run.cancelled && !first.handoff && run.attempts.filter(a => a.outcome === 'ok').length === 1) {
@@ -633,10 +663,9 @@ function scope(file: AdaptiveFile, name: string, index: number, state: RouteStat
   const catalog = createHash('sha256').update(JSON.stringify([orders, neighbours, basis])).digest('hex');
   const next = { model, versions, catalog, neighbours };
   const trial = state.trial;
-  const change = cycle.context ? contextChange(cycle.context, next) :
+  const change = contextChange(cycle.context, next) ?? (
     !trial ? undefined : trial.model !== model ? 'model' :
-    trial.versions && versions && JSON.stringify(trial.versions) !== JSON.stringify(versions) ? 'cli' :
-    trial.catalogRevision !== eligibility.catalogRevision ? 'catalog' : undefined;
+    trial.catalogRevision !== eligibility.catalogRevision ? 'catalog' : undefined);
   if (change) {
     const at = new Date(now).toISOString();
     const safety = state.paused;
@@ -651,17 +680,31 @@ function scope(file: AdaptiveFile, name: string, index: number, state: RouteStat
   if (versions || !cycle.context?.versions) cycle.context = next;
 }
 
-function reconcileAutomatic(name: string, state: RouteState, file: AdaptiveFile, runs: Map<string, RunLog>, now: number,
+export function reconcileAutomatic(name: string, state: RouteState, file: AdaptiveFile, runs: Map<string, RunLog>, now: number,
   index: number, eligibility?: Eligibility): boolean {
   const owner = file.classes[name];
+  const migrated = eligibility && normalizeCatalog(state, eligibility);
+  const versions = recordVersions(state, runs, name, index);
   if (configured(file, owner) !== 'automatic' || owner.source?.kind === 'pending') {
-    return reconcileRequested(name, state, file, runs, now, index);
+    return reconcileRequested(name, state, file, runs, now, index) || versions || !!migrated;
   }
   // Primary state also owns its siblings. Only compare this position.
   const snapshot = () => JSON.stringify(state, (k, v) => k === 'fallbacks' ? undefined : v);
   const before = snapshot();
-  const changed = () => before !== snapshot();
+  const changed = () => !!migrated || versions || before !== snapshot();
   const cycle: Cycle = state.cycle ??= { attempts: [], excluded: !!state.undone };
+  if (cycle.queued === 'cli') {
+    delete cycle.queued;
+    const prior = state.prior;
+    if (!cycle.attempts.length && prior?.closed && ['pairs', 'invalid'].includes(prior.closed.reason) &&
+        prior.model === cycle.context?.model && cycle.context.neighbours.includes(prior.candidate) &&
+        prior.closed.at === cycle.lastClose && prior.saved === (state.trial?.saved ?? prior.saved)) {
+      const event = file.changes?.find(c => c.class === name && (c.routeIndex ?? 0) === index &&
+        c.reason === 'trial_stop' && c.at === prior.closed!.at && c.level === prior.candidate);
+      cycle.attempts.push({ id: event?.trial ?? 't_prior', candidate: prior.candidate, at: prior.closed.at,
+        outcome: event?.outcome ?? (prior.invalid ? 'invalid' : 'no_winner') });
+    }
+  }
   if (cycle.excluded || state.disabled || !state.route) return changed();
   if (state.applied?.source === 'manual') {
     // Standing permission still requires a current, qualifying decision.
@@ -674,7 +717,14 @@ function reconcileAutomatic(name: string, state: RouteState, file: AdaptiveFile,
       full(pending) && pending.pairs.some(pair => pair.runs.some(id => id && !runs.has(id)))) delete pending.closed;
   if (eligibility) scope(file, name, index, state, eligibility, runs, now);
   const trial = state.trial;
-  if (!trial) return changed();
+  if (!trial) {
+    if (!cycle.queued && state.prior && cycle.attempts.length && eligibility?.ok &&
+        eligibility.neighbours.every(c => (cycle.pin && cycle.pin !== c) || cycle.attempts.some(a => a.candidate === c))) {
+      cycle.queued = review(cycle, state.prior, false, { className: name, routeIndex: index, routeKey: state.route },
+        runs, Object.values(file.evidence), now);
+    }
+    return changed();
+  }
   if (state.cycle?.other?.basis === 'requested' && state.applied?.level === state.cycle.other.candidate) {
     checkRequestedRuns(state, state.cycle.other, runs, now, name, index);
   }
@@ -881,12 +931,27 @@ function freshCapacity(state: RouteState, facts: Facts, now: number) {
   return at === undefined || (at >= Date.parse(pause.at) && at <= now && now - at < usageCacheMs);
 }
 
+function matchesCatalog(trial: Trial, e: Eligibility) {
+  if (!e.catalogRevision || trial.provider !== e.provider || trial.model !== e.exactModel ||
+      (trial.basis ?? 'confirmed') !== (e.basis ?? 'confirmed') || !e.neighbours.includes(trial.candidate)) return false;
+  if (trial.basis !== 'requested') return trial.catalogRevision === e.catalogRevision;
+  if (!e.versions || trial.versions?.length !== e.versions.length) return false;
+  if (trial.catalogRevision === e.catalogRevision) return true;
+  const legacy = [e.basis, e.provider, e.exactModel, trial.saved, e.rawOrders, e.neighbours, trial.versions];
+  return trial.catalogRevision === createHash('sha256').update(JSON.stringify(legacy)).digest('hex');
+}
+
+function normalizeCatalog(state: RouteState, e: Eligibility) {
+  const { trial, cycle } = state;
+  if (!trial || !e.ok || !matchesCatalog(trial, e) || (cycle?.other && !matchesCatalog(cycle.other, e))) return false;
+  if (trial.catalogRevision === e.catalogRevision) return false;
+  trial.catalogRevision = e.catalogRevision;
+  if (cycle?.other) cycle.other.catalogRevision = e.catalogRevision;
+  return true;
+}
+
 function supported(trial: Trial, eligibility: Eligibility) {
-  return !trial.invalid && (trial.basis ?? 'confirmed') === (eligibility.basis ?? 'confirmed') && eligibility.ok && trial.provider === eligibility.provider && trial.model === eligibility.exactModel &&
-    (trial.basis !== 'requested' || (trial.versions?.length === eligibility.versions?.length &&
-      trial.versions?.every((version, index) => eligibility.versions?.[index] === version) === true)) &&
-    eligibility.neighbours.includes(trial.candidate) &&
-    trial.catalogRevision === eligibility.catalogRevision;
+  return !trial.invalid && eligibility.ok && matchesCatalog(trial, eligibility);
 }
 
 function resumeCapacity(file: AdaptiveFile, name: string, state: RouteState, eligibility: Eligibility,
@@ -951,6 +1016,7 @@ function manualCatalog(config: Config, cls: Class, id: string, routeIndex: numbe
   if (!account) return;
   const raw = readPrivate(catalogPath(config, cls, account, routeIndex), { readOnly: true, maxBytes: 4096 });
   const entry = raw && JSON.parse(raw);
+  if (entry === null) return null;
   if (entry) return [entry];
 }
 
@@ -1007,14 +1073,16 @@ export async function adaptiveDispatch(className: string, input: DispatchInput):
       eligibility = primaryEligibility(config, { ...cls, routes: [{ account: account.id, model: primary.model, effort: primary.effort }] },
         { capacity, catalog: catalog(input.preflight) });
       if (group) {
-        const pinned = previous?.trial;
-        if (automatic || !pinned || capacityPause(previous.paused?.code) || !trialMode(previous.mode) || previous.route !== primaryKey(config, cls, routeIndex)) {
-          eligibility = primaryEligibility(config, cls, { selected: member, members: group.accounts.map(id =>
-            id === account.id ? { catalog: catalog(input.preflight), capacity } : { catalog: manualCatalog(config, cls, id, routeIndex) }) }, undefined, routeIndex);
-        } else if (pinned.basis !== 'requested' || (eligibility.versions && pinned.versions?.[0] === eligibility.versions[0])) {
-          eligibility.catalogRevision = pinned.catalogRevision;
-          eligibility.versions = pinned.versions;
-        }
+        const pinned = !automatic && previous && trialMode(previous.mode) && !capacityPause(previous.paused?.code) &&
+          previous.route === primaryKey(config, cls, routeIndex) && previous.trial;
+        eligibility = primaryEligibility(config, cls, { selected: member, members: group.accounts.map((id, i) => {
+          if (id === account.id) return { catalog: catalog(input.preflight), capacity };
+          const cached = manualCatalog(config, cls, id, routeIndex);
+          if (cached !== undefined || !pinned) return { catalog: cached };
+          // Older manual experiments predate the member cache. Identical orders can
+          // still be proven by the full enrollment digest, using stored observations.
+          return { catalog: catalog(input.preflight)?.map(entry => ({ ...entry, cliVersion: pinned.versions?.[i] })) };
+        }) }, undefined, routeIndex);
       }
     }
     if (automatic) {
@@ -1066,12 +1134,11 @@ export async function adaptiveDispatch(className: string, input: DispatchInput):
     }
     if (state.paused || (trial.closed && !state.applied)) return;
     if (trial.model !== input.resolved.model || saved !== primary.effort || !supported(trial, eligibility)) {
-      const changed = trial.versions?.findIndex((version, i) => version !== eligibility.versions?.[i]) ?? -1;
       const issue = eligibility.reason === 'override' || eligibility.reason === 'version_unknown' ? eligibility.reason
         : trial.model !== input.resolved.model || eligibility.reason === 'group_models' ? 'model'
-        : changed >= 0 && eligibility.versions ? 'version_changed' : undefined;
+        : undefined;
       const code = capacity.code ?? (trial.basis === 'requested' && issue || 'unsupported');
-      let affected = capacity.code ? member : group && code === 'version_changed' ? changed + 1 : eligibility.member ?? member;
+      let affected = capacity.code ? member : eligibility.member ?? member;
       let reportedModel = input.resolved.model;
       if (code === 'model' && group && input.groupChecks) {
         // Enrollment compares members to the first. During a trial the first can drift too.
@@ -1086,9 +1153,6 @@ export async function adaptiveDispatch(className: string, input: DispatchInput):
         }
       }
       pause(state, code, now, capacity.code ? capacity.remaining : undefined, affected, capacity.resetAt);
-      if (code === 'version_changed') Object.assign(state.paused!, {
-        previousVersion: trial.versions![changed], reportedVersion: eligibility.versions![changed],
-      });
       if (code === 'override') state.paused!.setting = eligibility.setting;
       if (code === 'model' && isModel(reportedModel) && reportedModel !== trial.model) {
         state.paused!.reportedModel = reportedModel;
@@ -1112,12 +1176,14 @@ export async function adaptiveDispatch(className: string, input: DispatchInput):
       for (const run of runs.values()) {
         if (run.class !== className || run.outcome !== 'ok' || taskKey(run) !== task) continue;
         const completed = attemptFor(run);
-        if (completed?.adaptive?.kind === 'trial' && completed.adaptive.trial !== trial.id) return;
+        if (completed?.adaptive?.kind === 'trial' && !ownsSlot(trial, completed, run.run)) return;
       }
       for (const [index, pair] of trial.pairs.entries()) {
         const slot = pair.tasks?.indexOf(task) ?? -1;
         if (slot !== -1 && pair.runs[slot]) {
-          return { ...binding, kind: 'trial', level: pair.order[slot], saved, trial: trial.id, pair: index, slot: slot as 0 | 1,
+          const origin = pair.origins?.[slot];
+          if (origin && member && !pair.group.endsWith('|' + member)) return;
+          return { ...binding, kind: 'trial', level: pair.order[slot], saved, trial: origin?.trial ?? trial.id, pair: origin?.pair ?? index, slot: slot as 0 | 1,
             root: pair.runs[slot]! };
         }
       }
@@ -1140,16 +1206,16 @@ export async function adaptiveDispatch(className: string, input: DispatchInput):
 }
 
 // The log is the completion order. A delayed writer may find a later pair already present.
-export async function adaptiveAppended(name: string, attempt: RouteLog, now = Date.now()) {
+export async function adaptiveAppended(name: string, attempt: RouteLog, now = Date.now(), run = '') {
   const slot = attempt.adaptive;
-  if (slot?.basis !== 'requested' && quickMode(name) !== 'automatic') return;
+  if (!slot && quickMode(name) !== 'automatic') return;
   await updateAdaptive(file => {
     const owner = file.classes[name];
     const routeIndex = attempt.routeIndex ?? 0;
     const state = routeAt(owner, routeIndex);
     if (!state || state.route !== attempt.routeKey) return;
     const trial = state.trial;
-    if (!trial || !trialMode(state.mode) || (slot && trial.id !== slot.trial && state.cycle?.other?.id !== slot.trial)) return;
+    if (!trial || !trialMode(state.mode) || (slot && !ownsSlot(trial, attempt, run) && state.cycle?.other?.id !== slot.trial)) return;
     const runs = runIndex();
     if (reconcileAutomatic(name, state, file, runs, now, routeIndex)) owner.revision++;
   });
@@ -1321,8 +1387,15 @@ export async function enrollWaiting(facts: ReadFacts) {
           }
           continue;
         }
-        if (trialMode(prior?.mode) && prior?.route === primaryKey(snapshot.config, cls, index)) continue;
         const eligibility = primaryEligibility(snapshot.config, cls, facts(snapshot, cls, index), undefined, index);
+        if (prior && trialMode(prior.mode) && prior.route === primaryKey(snapshot.config, cls, index)) {
+          const recorded = recordVersions(prior, runs, cls.name, index);
+          if (normalizeCatalog(prior, eligibility) || recorded) {
+            file.classes[cls.name].revision++;
+            changed = true;
+          }
+          continue;
+        }
         if (!eligibility.ok) continue;
         const state = currentClass(file, snapshot.config, cls, eligibility, Date.now(), index);
         if (state.mode !== 'experiment' || state.trial?.closed) continue;
@@ -1685,6 +1758,7 @@ export async function adaptiveAction(className: string, revision: number, config
     const state = savedRoute(file, snapshot.config, cls, now, routeIndex);
     const eligibility = primaryEligibility(snapshot.config, cls, facts, state.paused?.member, routeIndex);
     const remaining = eligibility.remaining;
+    normalizeCatalog(state, eligibility);
     reconcileAutomatic(className, state, file, runs, now, routeIndex);
     const at = new Date(now).toISOString();
     const result = trialResult(state, file, runs, className, routeIndex);
@@ -1905,7 +1979,7 @@ export async function recordEvidence(input: EvidenceInput, now = Date.now(), fac
           continue;
         }
         const attempt = attemptFor(subject, { className: run.class, routeIndex, routeKey: state.route }, trial);
-        if (!attempt || attempt.outcome !== 'ok' || (attempt.adaptive?.trial !== trial.id && !state.applied?.runs?.includes(subject.run))) continue;
+        if (!attempt || attempt.outcome !== 'ok' || (!ownsSlot(trial, attempt, subject.run) && !state.applied?.runs?.includes(subject.run))) continue;
         if (reconcileRequested(run.class, state, file, runs, now, routeIndex)) owner.revision++;
       }
     }

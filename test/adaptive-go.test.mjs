@@ -179,6 +179,8 @@ for (const major of [1, 2]) {
       assert.equal(log.attempts.length, 1);
       const [a] = log.attempts;
       assert.equal(a.adaptive.pair, 99);
+      assert.equal(a.cliVersion, major === 1 ? '1.19.5' : '2.5.1');
+      assert.equal(readAdaptive().classes.coding.trial.pairs[99].cliVersions[i], a.cliVersion);
       assert.deepEqual([a.modelRan, a.effortRan, a.modelConfirmed, a.effortConfirmed], [model, f.sent().at(-1).variant, true, true]);
     }
     const sent = f.sent().slice(count);

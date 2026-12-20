@@ -549,6 +549,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
   } catch (error) {
     return { ...attempt, ...(error instanceof ProviderError ? error.failure : failed('OpenCode version check failed')) };
   }
+  attempt.reportedVersion = version.cliVersion;
   const { major } = version;
   const server = startGoServer(account, major, { cwd: job.cwd, signal: job.signal }, job.mcpServers);
   const { process, request } = server;

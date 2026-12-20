@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { adaptiveAction, adaptivePath, adaptiveView, availability, finishStop, readAdaptive, recheckCapacity, recordEvidence,
@@ -88,10 +88,14 @@ test('an individual opt-in reaches a grouped fallback after a preflight cap and 
   assert.equal(first.attempts[1].adaptive.basis, 'requested');
   assert.equal(f.view().trial.pairs.jobs, 0);
   assert.equal(f.view().routes[1].trial.signalKind, 'output');
+  writeFileSync(join(process.env.XDG_CONFIG_HOME, 'switchboard', 'first', 'cli-version'), '2.1.353');
+  const upgraded = await f.job('upgrade');
+  assert.equal(upgraded.trial, first.trial);
+  assert.deepEqual(readAdaptive().classes.coding.fallbacks[1].trial.pairs[0].cliVersions, ['2.1.348', '2.1.353']);
   setupOpus(process.env.XDG_CONFIG_HOME, { turnUsage: { thinking_tokens: 20 } });
   await f.job('second');
   assert.equal(f.view().routes[1].paused.code, 'signal_changed');
-  assert.equal(f.view().routes[1].result.separation.complete, 0);
+  assert.equal(f.view().routes[1].result.separation.complete, 1);
   assert.equal(f.view().paused.code, 'cap');
 });
 

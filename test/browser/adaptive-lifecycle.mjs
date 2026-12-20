@@ -207,15 +207,24 @@ test('Automatic keeps the winner separate from the remaining comparison and its 
     await page.locator('#adaptive-include').waitFor();
     await checkLogs('undo', 'You chose Undo');
     restore();
-    now += 90 * 86400000;
-    await dispatch();
-    await checkLogs('age', '90 days since the last test');
-    restore();
+    await open();
+    const beforeVersion = await primary.innerText();
     now += 86400000; // Let the server's cached catalog expire before changing the CLI.
     writeFileSync(join(home, 'switchboard', 'first', 'cli-version'), '2.1.349');
     assert.ok((await get('models?account=first')).some(model => model.cliVersion === '2.1.349'));
     await get('doctor');
+    await open();
+    assert.equal(await primary.innerText(), beforeVersion);
+    assert.doesNotMatch(await primary.innerText(), /CLI version changed/);
+    assert.deepEqual(readAdaptive().changes, settled.changes);
+    settled.changes.unshift({ ...settled.changes.find(e => e.reason === 'winner'), reason: 'cli' });
+    restore();
     await checkLogs('version', 'CLI version changed');
+    settled.changes.shift();
+    restore();
+    now += 90 * 86400000;
+    await dispatch();
+    await checkLogs('age', '90 days since the last test');
     assert.deepEqual(errors, []);
   });
 });
@@ -486,7 +495,7 @@ test('Automatic separates past evidence, live progress, next dispatch and schedu
     await show('unavailable', /Pinned pair unavailable.*Change or unpin it/s,
       { reason: 'unsupported', pinned: up }, 'high', {}, 'unsupported-pin');
     assert.ok(await page.locator('#adaptive-unpin').isEnabled());
-    await show('waiting', /CLI version changed/, { reason: 'cli', pair: up }, 'random', {}, 'retest');
+    await show('waiting', /90 days since the last test/, { reason: 'age', pair: up }, 'random', {}, 'retest');
     await show('inconclusive', /No clear winner.*Keeping High/s, { previous, reviewAt }, 'high', { prior });
     await show('settled', /Keeping High/, { previous: { pair: up, outcome: 'held' }, reviewAt }, 'high', {}, 'hold');
     await show('settled', /XHigh won/, { previous: { pair: up, outcome: 'winner' }, reviewAt }, 'xhigh',

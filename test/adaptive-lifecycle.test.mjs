@@ -201,7 +201,7 @@ function complete(f, options) {
   return enrollWaiting(() => f.check);
 }
 
-for (const source of ['class', 'bulk', 'v2']) test(source + ' Automatic moves past 13/20, retires a winner on CLI change and settles', async t => {
+for (const source of ['class', 'bulk', 'v2']) test(source + ' Automatic moves past 13/20, keeps a winner across CLI updates and settles', async t => {
   const config = adaptiveConfig({ effort: 'high' });
   config.accounts[0].provider = 'claude';
   config.classes.length = 1;
@@ -238,11 +238,11 @@ for (const source of ['class', 'bulk', 'v2']) test(source + ' Automatic moves pa
   assert.equal(view().automatic.state, 'settled');
   check.catalog[0].cliVersion = '1.0.1';
   await enrollWaiting(() => check);
-  assert.equal(view().next, 'high');
-  assert.equal(view().automatic.reason, 'cli');
-  assert.equal(view().changes[0].reason, 'cli');
-  assert.deepEqual(view().automatic.pair, ['high', 'xhigh']);
-  check.now += day;
+  assert.equal(view().next, 'xhigh');
+  assert.equal(view().automatic.state, 'settled');
+  assert.equal((await dispatch()).kind, 'automatic');
+  check.now += 90 * day;
+  assert.equal(view().automatic.reason, 'age');
   await dispatch();
   await complete(f);
   check.now += day;
@@ -460,7 +460,8 @@ test('thresholds and tie breaking use complete windows and semantic changes', ()
   const changed = { model: 'new', versions: ['1.0.1'], catalog: 'two' };
   assert.equal(contextChange(base, { ...base }), undefined);
   assert.equal(contextChange(base, changed), 'model');
-  assert.equal(contextChange(base, { ...changed, model: base.model }), 'cli');
+  assert.equal(contextChange(base, { ...changed, model: base.model }), 'catalog');
+  assert.equal(contextChange(base, { ...base, versions: changed.versions }), undefined);
   assert.equal(contextChange(base, { ...base, catalog: 'two' }), 'catalog');
 });
 
@@ -483,6 +484,9 @@ test('confirmed hold, two winners, incomplete feedback and timeouts keep indepen
   assert.equal(view().next, 'xhigh');
   check.catalog[0].cliVersion = '1.0.1';
   check.now += day;
+  assert.equal((await dispatch()).level, 'xhigh');
+  assert.equal(view().automatic.state, 'settled');
+  check.now += 89 * day;
   await dispatch();
   await complete(f, { savings: 14 });
   assert.equal(view().automatic.previous.outcome, 'held');
@@ -594,4 +598,80 @@ test('a missing CLI reading waits, labels do not retire an open trial, and chang
   assert.equal(f.view().automatic.reason, 'catalog');
   assert.equal(f.view().trial, undefined);
   assert.equal(f.view().changes.filter(e => e.reason === 'trial_stop').length, 1);
+});
+
+test('a legacy CLI reset remembers the completed neighbour but leaves untouched routes eligible', async t => {
+  const f = fixture(t);
+  await f.act(opt);
+  const original = await f.dispatch();
+  await complete(f, { savings: 0 });
+  const file = readAdaptive();
+  const state = file.classes.coding;
+  state.prior = { ...state.trial, pairs: undefined };
+  delete state.trial;
+  state.mode = 'recommend';
+  state.cycle.queued = 'cli';
+  state.cycle.attempts = [];
+  state.fallbacks[1].cycle.queued = 'cli';
+  writeState(f.dir, f.runs, file);
+  f.check.now += day;
+  await enrollWaiting(() => f.check);
+  assert.equal(readAdaptive().classes.coding.cycle.attempts[0].id, original.trial);
+  assert.deepEqual(f.view().automatic.pair, ['high', 'xhigh']);
+  assert.equal(f.view().routes[1].automatic.reason, 'lower');
+  await f.dispatch();
+  assert.equal(readAdaptive().classes.coding.trial.candidate, 'xhigh');
+  assert.equal(readAdaptive().classes.coding.cycle.attempts.length, 1);
+});
+
+test('legacy CLI queue cannot reset an applied result and age still triggers after reload', async t => {
+  const f = fixture(t, adaptiveConfig());
+  await f.act(opt);
+  await f.dispatch();
+  await complete(f);
+  const file = readAdaptive();
+  const state = file.classes.coding;
+  state.cycle.queued = 'cli';
+  writeState(f.dir, f.runs, file);
+  f.check.now += day;
+  assert.equal((await f.dispatch()).kind, 'automatic');
+  assert.equal(readAdaptive().classes.coding.trial.id, state.trial.id);
+  assert.deepEqual(readAdaptive().classes.coding.cycle.attempts, state.cycle.attempts);
+  f.check.now += 89 * day;
+  assert.equal(f.view().automatic.reason, 'age');
+});
+
+for (const context of [true, false]) test('requested legacy digest migration with context ' + context, async t => {
+  const { createHash } = await import('node:crypto');
+  const config = adaptiveConfig({ effort: 'high' });
+  config.accounts[0].provider = 'claude';
+  const f = fixture(t, config);
+  f.check.catalog[0].comparison.confirmable = false;
+  await f.act(opt);
+  const first = await f.dispatch();
+  await complete(f, { pairs: 20, wins: 13 });
+  f.check.now += day;
+  const second = await f.dispatch();
+  const file = readAdaptive();
+  const { trial, cycle } = file.classes.coding;
+  const e = f.view().eligibility;
+  const digest = createHash('sha256').update(JSON.stringify([e.basis, e.provider, e.exactModel, trial.saved,
+    [f.check.catalog[0].comparison.ordered], e.neighbours, trial.versions])).digest('hex');
+  trial.catalogRevision = cycle.other.catalogRevision = digest;
+  if (!context) delete cycle.context;
+  cycle.reason = 'cli';
+  writeState(f.dir, f.runs, file);
+  f.check.catalog[0].cliVersion = '1.1.0';
+  await enrollWaiting(() => f.check);
+  const after = readAdaptive().classes.coding;
+  assert.equal(after.trial.catalogRevision, e.catalogRevision);
+  assert.equal(after.cycle.other.catalogRevision, e.catalogRevision);
+  assert.equal(after.cycle.other.id, first.trial);
+  assert.equal(f.view().automatic.reason, 'auto');
+  assert.equal((await f.dispatch()).trial, second.trial);
+  trial.catalogRevision = cycle.other.catalogRevision = 'f'.repeat(64);
+  writeState(f.dir, f.runs, file);
+  await enrollWaiting(() => f.check);
+  assert.equal(f.view().automatic.reason, 'catalog');
+  assert.equal(f.view().trial, undefined);
 });

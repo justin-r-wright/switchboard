@@ -61,7 +61,7 @@ export type Facts = MemberFacts & { members?: MemberFacts[]; selected?: number }
 type Reason = 'no_route' | 'group' | Provider | 'unchecked' | 'failed' | 'default' | 'ultra' | 'persistent' |
   'version_unknown' | 'group_models' | 'group_levels' | 'override' | 'unranked' | 'singleton' | 'unconfirmed' | 'unsupported' | Capacity['code'];
 export type Eligibility = Capacity & { checks?: CatalogCheck[]; ok: boolean; reason?: Reason; neighbours: string[]; catalogRevision?: string;
-  orders?: string[][]; ordered?: string[]; setting?: string; basis?: Basis; versions?: string[]; member?: number; provider?: Provider; exactModel?: string };
+  rawOrders?: string[][]; orders?: string[][]; ordered?: string[]; setting?: string; basis?: Basis; versions?: string[]; member?: number; provider?: Provider; exactModel?: string };
 
 export function primaryEligibility(config: Config, cls: Class, facts: Facts, pausedMember?: number, routeIndex = 0): Eligibility {
   const checks = (facts.members ?? [facts]).flatMap(member => member.check ?? []);
@@ -122,8 +122,9 @@ function evaluatePrimary(config: Config, cls: Class, facts: Facts, pausedMember?
       versions.push(entry.cliVersion);
     }
   }
+  const rawOrders = entries.map(entry => entry.comparison!.ordered);
   const catalogRevision = digest(requested
-    ? [basis, provider, exactModel, saved, entries.map(entry => entry.comparison!.ordered), choices, versions]
+    ? [basis, provider, exactModel, saved, rawOrders, choices]
     : provider === 'codex' ? [route.model, entries[0].comparison!.ordered, confirmable, choices]
     : [provider, exactModel, entries.map(entry => entry.comparison!.ordered), confirmable, choices]);
   const capacity = group ? members[(pausedMember ?? facts.selected ?? 1) - 1]?.capacity : facts.capacity;
@@ -132,7 +133,7 @@ function evaluatePrimary(config: Config, cls: Class, facts: Facts, pausedMember?
   return { ...capacity, member: group ? pausedMember ?? facts.selected ?? 1 : undefined, basis,
     orders: entries.map(entry => entry.comparison!.ordered.filter(level => isLevel(level) &&
       entry.efforts.includes(level) && !['default', 'ultra', 'persistent'].includes(level))),
-    ...(requested ? { versions, ordered: entries[0].comparison!.ordered } :
+    ...(requested ? { versions, rawOrders, ordered: entries[0].comparison!.ordered } :
       entries.every(entry => isVersion(entry.cliVersion)) ? { versions: entries.map(entry => entry.cliVersion!) } : {}),
     ok: !reason, reason, neighbours: choices, catalogRevision, provider, exactModel };
 }
