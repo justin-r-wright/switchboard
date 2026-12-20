@@ -358,10 +358,17 @@ test('Adaptive Thinking decisions across edits, tab changes and account checks',
     }
     // Recheck the same account without a page reload. Zero is a real reading.
     save(adaptiveConfig({ home: 'codex-cap-recheck' }));
+    const day = 86400000;
+    const now = Math.floor(Date.now() / 1000) * 1000;
+    const cutoff = now + 2 * day;
+    const reset = now + 7 * day;
+    const date = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', month: 'short', day: 'numeric' });
+    const warning = 'Trial ends ' + date.format(cutoff) + ' · Codex resets ' + date.format(reset);
     seedTrial(stateHome, {
       pairs: 99,
       closed: false,
-      classState: { paused: { code: 'low_capacity', at: new Date().toISOString(), remaining: 10 } },
+      start: now - 58 * day,
+      classState: { paused: { code: 'low_capacity', at: new Date(now - 31 * day).toISOString(), remaining: 10 } },
     });
     const meter = (remaining, resetsAt) =>
       writeFileSync(
@@ -375,9 +382,18 @@ test('Adaptive Thinking decisions across edits, tab changes and account checks',
         }),
         { mode: 0o600 },
       );
-    meter(10);
+    meter(10, reset / 1000);
     const page = await cleanPage();
-    for (const [remaining, resetsAt] of [[10], [21], [undefined], [0], [0, 2147483647], [20], [95]]) {
+    await page.locator('#availability-0').getByText(warning).waitFor({ state: 'attached' });
+    await analytics(page);
+    const card = results(page).locator('section').first();
+    await ready(card, '30 days of active time · 31d paused for usage, not counted · Ends by day 60');
+    await card.getByText(warning).waitFor();
+    assert.ok(await card.evaluate(node => node.scrollWidth <= node.clientWidth));
+    if (process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) {
+      await page.screenshot({ fullPage: true, path: join(process.env.SWITCHBOARD_BROWSER_SCREENSHOTS, 'cutoff-' + width + '.png') });
+    }
+    for (const [remaining, resetsAt] of [[10], [21], [undefined], [0], [0, cutoff / 1000], [20], [95]]) {
       if (remaining !== 10) {
         meter(remaining, resetsAt);
         await page.locator('#tab-accounts').click();
@@ -422,9 +438,10 @@ test('Adaptive Thinking decisions across edits, tab changes and account checks',
         notes.every((n) =>
           remaining === undefined
             ? /hasn.t reported|unknown|unavailable|not reported/i.test(n) && !/has (?:10|0)% left/.test(n)
-            : remaining === 0 ? n.includes('Codex hit its usage limit. You can resume ' +
-              (resetsAt ? 'after it resets Mon, Jan 18, 2038, 7:14 PM PST.' : 'once it reports more than 20%.'))
-            : n.includes(remaining + '% left'),
+            : remaining > 20 ? n.includes(remaining + '% left · resumes at the next check')
+            : remaining === 10 ? n.includes('Codex 10% left') && n.includes(warning)
+            : n.includes('Paused · Codex ' + remaining + '% left · resumes after it’s above 20%' +
+              (resetsAt ? ' (resets ' + date.format(cutoff) + ')' : '')),
         ),
         { api: current.resume, old: current.paused.remaining, notes },
       );

@@ -4,6 +4,13 @@ import { usage } from './cli-usage.js';
 
 const version = '0.1.0';
 
+// Some agent hosts hand child processes an empty SSL_CERT_FILE. Node builds that use the system
+// OpenSSL (Homebrew's) then trust no certificates, so every HTTPS request fails. Treat an empty
+// path as unset before anything opens a TLS connection.
+for (const name of ['SSL_CERT_FILE', 'SSL_CERT_DIR']) {
+  if (process.env[name] === '') delete process.env[name];
+}
+
 function parsePort(value: string): number {
   if (!/^[1-9]\d*$/.test(value)) {
     throw new Error('Invalid --port value: expected an integer between 1 and 65535');
@@ -48,6 +55,11 @@ async function main(args: string[]) {
       port = parsePort(flags[1]);
     } else if (flags.length) {
       throw new Error(usage);
+    }
+    if (!stop) {
+      // The settings server outlives the shell or agent session that starts it, so drop that session's variables.
+      const { useServerEnvironment } = await import('./server-env.js');
+      useServerEnvironment();
     }
     const { startUi, stopUi } = await import('./ui/server.js');
     if (stop) await stopUi(port);
