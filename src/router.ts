@@ -206,7 +206,7 @@ export async function runClass(className: string, job: Job, hooks: Hooks = {}): 
         uncertainActions: job.omitContent ? undefined : attempt.uncertainActions?.map(hashSessionEchoes),
       })) });
       for (const attempt of log.attempts) {
-        if (attempt.adaptive || (attempt.outcome === 'ok' && attempt.routeKey && !attempt.adaptiveExcluded)) await adaptiveAppended(log.class, attempt).catch(() => {});
+        if (attempt.adaptive || (attempt.outcome === 'ok' && attempt.routeKey && !attempt.adaptiveExcluded)) await adaptiveAppended(log.class, attempt, Date.now(), log.run).catch(() => {});
       }
       retireCheckpoint(checkpoint);
     } finally {
@@ -554,7 +554,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     attempt.started = new Date().toISOString();
     try {
       result = await adapter.run(account, runRoute, {
-        ...job, prompt, requiredHostTools, requestedVersion: attempt.cliVersion,
+        ...job, prompt, requiredHostTools, requestedVersion: attempt.adaptive?.basis === 'requested' ? attempt.cliVersion : undefined,
         ...(oauth && job.mcpServers ? { mcpServers: oauth.servers, originalMcpServers: job.mcpServers } : {}),
       },
         report, observeSession, preflight.binding);
@@ -606,7 +606,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       attempt.effortConfirmed = false;
       delete attempt.effortRan;
       if (!attempt.modelConfirmed) delete attempt.modelRan;
-    }
+    } else if (attempt.adaptive) attempt.cliVersion = result.reportedVersion;
     if (failure?.outcome === 'cap') {
       await recordCap(account.id, failure.capScope ?? capScope(account, resolved), attempt.reason, failure.resetAt);
     }

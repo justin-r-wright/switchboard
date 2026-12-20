@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { isLevel } from './adaptive-policy.js';
+import { isLevel, isVersion } from './adaptive-policy.js';
 import type { Basis, Provider, Signal, TrialIssue } from './types.js';
 import type { RouteLog, RunLog } from './state.js';
 
@@ -26,10 +26,14 @@ export type Evidence = {
   at: string;
 };
 
+type Origin = { trial: string; pair: number };
+
 export type Pair = {
   group: string;
   order: [Level, Level];
   runs: [string | null, string | null];
+  cliVersions?: [string | null, string | null];
+  origins?: [Origin | null, Origin | null];
   /** `platform:task` of the job that took each slot, so a rerun of that task reuses the level. */
   tasks?: [string | null, string | null];
 };
@@ -90,6 +94,7 @@ const points = (value: number) => Math.round(value * 10000) / 100;
 export type Category = 'eligible' | 'pending' | 'cancelled' | 'error' | 'review' | 'quota' | 'fallback' | 'mismatch' | 'ambiguous';
 export type JobResult = {
   root: string;
+  origin?: Origin;
   level: Level;
   group: string;
   pair: number;
@@ -156,15 +161,32 @@ export type Binding = { className: string; routeIndex: number; routeKey?: string
 
 // A reservation can fail before another route succeeds. Select by saved position and
 // fingerprint first, then check the trial. Only old, single-attempt primaries lack both.
+// A merged trial owns individual historical slots, never the entire old trial.
+export function ownsSlot(trial: Trial, attempt: RouteLog, run: string) {
+  const a = attempt.adaptive;
+  if (!a) return false;
+  if (a.trial === trial.id) return true;
+  if (a.kind !== 'trial' || a.slot === undefined) return false;
+  const slot = a.slot;
+  return trial.pairs.some(pair => {
+    const origin = pair.origins?.[slot];
+    return origin && origin.trial === a.trial && origin.pair === a.pair &&
+      pair.runs[slot] === (a.root ?? run) && pair.order[slot] === a.level && a.saved === trial.saved &&
+      attempt.provider === trial.provider && (attempt.resolvedModel ?? attempt.model) === trial.model &&
+      (a.basis ?? 'confirmed') === (trial.basis ?? 'confirmed') &&
+      (trial.basis !== 'requested' || (a.member === undefined ? !/\|\d+$/.test(pair.group) : pair.group.endsWith('|' + a.member)));
+  });
+}
+
 export function attemptFor(run: RunLog, binding?: Binding, trial?: Trial): RouteLog | undefined {
   if (binding && run.class !== binding.className) return;
   const matches = run.attempts.filter(attempt => {
     if (attempt.routeIndex === undefined && attempt.routeKey === undefined) {
-      return run.attempts.length === 1 && !binding?.routeIndex;
+      return run.attempts.length === 1 && !binding?.routeIndex && (!trial || ownsSlot(trial, attempt, run.run));
     }
     if (attempt.routeIndex === undefined || !Number.isSafeInteger(attempt.routeIndex) || attempt.routeIndex < 0 || !attempt.routeKey ||
         (binding && (binding.routeIndex !== attempt.routeIndex || binding.routeKey !== attempt.routeKey))) return false;
-    return trial ? attempt.adaptive?.trial === trial.id : attempt.outcome === 'ok';
+    return trial ? ownsSlot(trial, attempt, run.run) : attempt.outcome === 'ok';
   });
   return matches.length === 1 ? matches[0] : undefined;
 }
@@ -182,14 +204,15 @@ function runSeconds(run?: RunLog, attempt = run && attemptFor(run)): number | un
   return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
 }
 
-export function requestedIssue(first: RouteLog, trial: Trial, level: Level): TrialIssue | undefined {
+export function requestedIssue(first: RouteLog, trial: Trial, level: Level, run = ''): TrialIssue | undefined {
   if (first.trialIssue) return first.trialIssue;
   const slot = first.adaptive;
-  if (slot?.basis !== 'requested' || trial.basis !== 'requested' || slot.trial !== trial.id ||
+  if (slot?.basis !== 'requested' || trial.basis !== 'requested' || !ownsSlot(trial, first, run) ||
       first.provider !== trial.provider || (first.provider !== 'claude' && first.provider !== 'agy') ||
       first.effortConfirmed !== false || first.effortRan !== undefined || first.effortRequested !== level ||
       slot.level !== level || first.effort !== trial.saved) return 'contradiction';
-  if (!first.cliVersion || first.cliVersion !== trial.versions?.[(slot.member ?? 1) - 1]) return first.cliVersion ? 'version_changed' : 'version_unknown';
+  if (!isVersion(first.cliVersion)) return 'version_unknown';
+  if (!trial.versions?.[(slot.member ?? 1) - 1]) return 'contradiction';
   if (first.modelConfirmed !== true || first.modelRan !== trial.model ||
       (first.resolvedModel ?? first.model) !== trial.model) return 'model';
   const signal = first.signal;
@@ -206,7 +229,7 @@ export function category(run: RunLog | undefined, level: Level, trial?: Trial, b
   if (!first) return run.attempts.length > 1 ? 'fallback' : 'error';
   if (first.quotaSkipped || first.outcome === 'cap') return 'quota';
   if (!completed(run, first)) return run.attempts.length > 1 ? 'fallback' : 'error';
-  if (trial?.basis === 'requested') return requestedIssue(first, trial, level) ? 'mismatch' : 'eligible';
+  if (trial?.basis === 'requested') return requestedIssue(first, trial, level, run.run) ? 'mismatch' : 'eligible';
   if (first.adaptive?.basis === 'requested' || first.adaptive?.level !== level || first.effortRan !== level || first.effortConfirmed !== true ||
       first.modelConfirmed !== true || first.modelRan !== (first.resolvedModel ?? first.model)) return 'mismatch';
   return 'eligible';
@@ -257,7 +280,7 @@ export function rerunIndex(runs: Iterable<RunLog>, binding?: Binding, trial?: Tr
 }
 
 export function jobResult(root: string, level: Level, runs: Map<string, RunLog>, reruns: Map<string, RunLog[]>,
-  evidence: ReturnType<typeof activeEvidence>, place: Pick<JobResult, 'group' | 'pair' | 'slot'>,
+  evidence: ReturnType<typeof activeEvidence>, place: Pick<JobResult, 'group' | 'pair' | 'slot' | 'origin'>,
   classify: (run: RunLog | undefined, level: Level) => Category = category,
   select: (run: RunLog) => RouteLog | undefined = attemptFor): JobResult {
   const first = runs.get(root);
@@ -429,7 +452,7 @@ function separationFor(trial: Trial, jobs: JobResult[], runs: Map<string, RunLog
     if (!job || job.category !== 'eligible' || category(run, job.level, trial, binding) !== 'eligible') continue;
     const first = attemptFor(run, binding, trial)!;
     const slot = first.adaptive!;
-    if (slot.kind !== 'trial' || slot.root || slot.pair !== job.pair || slot.slot !== job.slot) continue;
+    if (slot.kind !== 'trial' || slot.root || slot.pair !== (trial.pairs[job.pair].origins?.[job.slot]?.pair ?? job.pair) || slot.slot !== job.slot) continue;
     const other = samples.get(job.pair);
     if (!other) {
       samples.set(job.pair, first);
@@ -458,13 +481,14 @@ export function evaluateTrial(trial: Trial, runs: Map<string, RunLog>, records: 
   const jobs: JobResult[] = [];
   trial.pairs.forEach((pair, index) => {
     pair.runs.forEach((root, slot) => {
+      const origin = pair.origins?.[slot];
       if (root) jobs.push(jobResult(root, pair.order[slot], runs, reruns, evidence,
-        { group: pair.group, pair: index, slot: slot as 0 | 1 }, (run, level) => {
+        { group: pair.group, pair: index, slot: slot as 0 | 1, ...(origin && { origin }) }, (run, level) => {
           const result = category(run, level, trial, binding);
           const attempt = run && select(run);
           return result === 'eligible' && (attempt?.provider !== trial.provider || attempt.modelRan !== trial.model ||
-            attempt.adaptive?.trial !== trial.id || attempt.adaptive.kind !== 'trial' ||
-            (attempt.routeIndex !== undefined && (attempt.adaptive.pair !== index || attempt.adaptive.slot !== slot ||
+            attempt.adaptive?.trial !== (origin?.trial ?? trial.id) || attempt.adaptive.kind !== 'trial' ||
+            (attempt.routeIndex !== undefined && (attempt.adaptive.pair !== (origin?.pair ?? index) || attempt.adaptive.slot !== slot ||
               attempt.effort !== trial.saved || attempt.adaptive.saved !== trial.saved ||
               (attempt.adaptive.root ?? run!.run) !== root))) ? 'mismatch' : result;
         }, select));

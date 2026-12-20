@@ -1304,6 +1304,8 @@ test('waiting, edited and new classes join at healthy preflight without enrollin
   assert.deepEqual(readFileSync(adaptivePath()), before);
   await f.job();
   const first = lastRun().attempts[0].adaptive.trial;
+  assert.equal(lastRun().attempts[0].cliVersion, '0.177.4');
+  assert.deepEqual(readAdaptive().classes.coding.trial.pairs[0].cliVersions, ['0.177.4', null]);
   assert.equal(f.view().trial.id, first);
   config.classes[0].routes[0].effort = 'medium';
   config.classes.push({ name: 'draft-16', routes: config.classes[0].routes });

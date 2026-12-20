@@ -164,7 +164,7 @@ After all allowed comparisons, **Settled** means a winner qualified or the saved
 
 | Reason | When Switchboard re-tests |
 | --- | --- |
-| Model, CLI, catalog | A successful compatible check changes the exact model, a member’s installed version, usable ordered levels, shared neighbours or evidence basis. The old decision retires immediately. Labels and refresh dates do not count. |
+| Model or catalog | A successful check changes the exact model, usable ordered levels, shared neighbours or evidence basis. The old decision retires immediately. Labels and refresh dates do not count. |
 | First-pass decline | The latest 10 evaluated winner jobs fall at least 10 percentage points below the saved trial rate. Switchboard reverts immediately. For a retained saved level, compare the latest 10 evaluated jobs with the preceding 20. |
 | Workload mix | Total variation between the last 20 completed eligible jobs and the preceding 20 reaches 25%. This is half the sum of absolute share changes across platform, agent, size and member combinations. |
 | Age | 90 full days after the last comparison closed, even with sparse traffic. |
@@ -204,7 +204,7 @@ For **OpenCode Go**, Switchboard compares only neighbouring reasoning variants l
 
 ### Unconfirmed trials
 
-Claude and agy can compare **requested** levels in Experiment and Automatic. Switchboard pins the exact model, ordered neighbours, evidence basis and each account’s CLI version in saved order. Each successful root turn must accept the flag and identify the exact model. A missing or changed version, local effort override, rejected flag, inconsistent report, wrong model or missing or changed signal pauses the trial. Restore the original conditions before Resume or explicitly start a fresh trial. Confirmed trials (including Codex and Go) still require independent evidence of execution. A provider that supports confirmation uses it for new trials. Evidence from different bases never mixes.
+Claude and agy can compare **requested** levels in Experiment and Automatic. Switchboard pins the exact model, ordered neighbours, evidence basis and accounts in saved order. Each successful root turn must accept the flag and identify the exact model. A missing version, a version change between preflight and execution, local effort override, rejected flag, inconsistent report, wrong model or missing or changed signal pauses the trial. Restore the original conditions before Resume or explicitly start a fresh trial. Confirmed trials (including Codex and Go) still require independent evidence of execution. A provider that supports confirmation uses it for new trials. Evidence from different bases never mixes.
 
 Use the final root result’s current-turn `usage.thinking_tokens`, a nonnegative safe integer. Only Claude may use `usage.output_tokens` when the separate count is absent. Pin the first valid signal kind. Output length is a proxy that can reflect verbosity. Even a passing test cannot confirm executed effort.
 
@@ -226,7 +226,19 @@ Mark each finished run in **Runs**: **Worked**, **Needed fixes** (link and accep
 
 A cap, missing or low capacity, a changed model list, lost confirmation or a 10-point first-pass decline after 10 evaluated jobs per level pauses a trial. A job missing the evidence required by its trial is excluded without retry. The saved level applies while paused. Usage pauses resume automatically for both Custom classes and classes following All classes. Switchboard checks when routing next reaches the paused route. While Settings is running, it also checks at the reported reset and every 15 minutes. For Antigravity, scheduled checks use only fresh readings already available in Settings. Other pauses wait for you to choose **Resume**. You can also resume a usage pause yourself.
 
-Both kinds of resume require the original route, pair and any pinned CLI versions, plus a fresh successful check of the same connection showing more than 20% remaining in every applicable account and model window. A failed or stale check invalidates an older reading. A reset time alone cannot resume a trial.
+CLI updates alone preserve active trials, applied winners, settled results and their schedules. Each pair records the checked CLI version for each root job (the executing server or version check for confirmed jobs). Unknown historical versions stay empty. Retries keep the original version. If the executable changes during launch, Switchboard refuses that attempt. After a fresh compatible check you can Resume without downgrading.
+
+### Recover a trial stopped by a CLI update
+
+Preview a single primary from an explicitly named private v2 backup in the state directory.
+
+```sh
+switchboard adaptive restore --backup adaptive.json.bak-example --class coding --json
+```
+
+Add `--apply` to write. The backup must be an owner-only regular file (0600), at most 16 MiB. Preview and apply use local records only. A matching Automatic CLI stop, unchanged route and comparison, unexpired trial and matching root logs are required. A compatible Automatic successor keeps its slots and receives the old pairs with their original log coordinates. The original start and actual capacity pauses count toward the 30 active day and 60 calendar day limits. Conflicts, including more than 100 combined pairs, exit nonzero. The report includes pair and job counts and, on a write, a private rollback filename. Repeating an included import leaves state unchanged. Dispatch still requires fresh checks.
+
+Both kinds of resume require the original route, pair and compatible catalog, plus a fresh successful check of the same connection showing more than 20% remaining in every applicable account and model window. A failed or stale check invalidates an older reading. A reset time alone cannot resume a trial.
 
 A later correction that disqualifies the winner withdraws the suggestion. A level you applied by hand keeps running, with a warning and **Undo**. Automatic pauses and goes back to the saved level. **Undo** restores the saved level and excludes that route from Automatic until you include it again. **Stop & revert** goes back to the saved level and turns the class Off. Changing, moving or removing a route ends that position’s trial and discards its applied level. Unchanged siblings keep their progress. A class following All classes inherits the default for the changed position. Custom Automatic keeps its policy but discards the edited binding’s trials and pin. An edited Custom Experiment stays Off even if you restore the old route.
 

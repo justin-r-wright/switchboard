@@ -455,13 +455,11 @@ test('requested Manual inherits only a common checked catalog and rechecks the s
   const id = readAdaptive().classes.coding.trial.id;
   const path = join(absoluteAccount(f.config.accounts[0]).home, 'cli-version');
   writeFileSync(path, '2.1.348');
-  assert.equal((await f.job()).attempts[0].adaptive, undefined);
+  assert.equal((await f.job()).attempts[0].adaptive.trial, id);
   f.members[0].catalog = await provider.listModels(absoluteAccount(f.config.accounts[0]));
-  assert.equal(f.view().automatic.reason, 'cli');
-  assert.equal(f.view().automatic.state, 'cooldown');
-  assert.equal(f.view().trial, undefined);
-  assert.equal(f.view().changes[0].trial, id);
-  await assert.rejects(f.act({ action: 'resume' }), AdaptiveConflict);
+  assert.equal(f.view().automatic.state, 'testing');
+  assert.equal(f.view().result.separation.complete, 1);
+  assert.deepEqual(readAdaptive().classes.coding.trial.pairs[0].cliVersions, [f.members[1].catalog[0].cliVersion, '2.1.348']);
   assert.ok(f.sent().every(r => r.mode === 'first'));
 });
 
@@ -539,7 +537,7 @@ test('requested group passes 100 pairs, applies manually or automatically and re
   }
 });
 
-test('a recovered Claude meter cannot resume across a pinned CLI version change', async t => {
+test('a recovered Claude meter resumes across a compatible CLI version change', async t => {
   const f = await requested(t);
   await f.start();
   f.setup(0, { windows: { five_hour: { utilization: 93 } } });
@@ -547,7 +545,27 @@ test('a recovered Claude meter cannot resume across a pinned CLI version change'
   assert.equal(f.view().paused.code, 'low_capacity');
   f.setup(0, { windows: { five_hour: { utilization: 10 } } });
   writeFileSync(join(absoluteAccount(f.config.accounts[0]).home, 'cli-version'), '2.1.348');
-  assert.equal((await f.job()).attempts[0].adaptive, undefined);
-  assert.equal(f.view().paused.code, 'low_capacity');
-  assert.equal(f.view().changes, undefined);
+  assert.equal((await f.job()).attempts[0].adaptive.basis, 'requested');
+  assert.equal(f.view().paused, undefined);
+  assert.equal(f.view().changes[0].reason, 'resumed');
+});
+
+test('a mid-launch upgrade refuses once and Resume permits the new checked version', async t => {
+  const f = await requested(t);
+  const { trial } = await f.start();
+  const account = absoluteAccount(f.config.accounts[0]);
+  adapters.claude = { ...provider, async run(...args) {
+    writeFileSync(join(account.home, 'cli-version'), '2.1.353');
+    return provider.run(...args);
+  } };
+  const refused = await f.job();
+  assert.equal(refused.attempts.length, 1);
+  assert.equal(refused.attempts[0].trialIssue, 'version_changed');
+  assert.equal(f.view().paused.code, 'version_changed');
+  f.members[0].catalog = await provider.listModels(account);
+  await f.act({ action: 'resume' });
+  const next = await f.job();
+  assert.equal(next.attempts[0].adaptive.trial, trial.id);
+  assert.equal(next.attempts[0].cliVersion, '2.1.353');
+  assert.equal(f.sent().length, 1);
 });

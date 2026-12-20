@@ -382,8 +382,11 @@ test('requested agy zero ties stay pending at 19 and concurrent completions perm
   }
   writeState(process.env.XDG_STATE_HOME, runs, file);
   assert.deepEqual(view().result.separation, { status: 'pending', complete: 19, wins: 0, nonTies: 0, medianLift: 0, p: 1 });
+  writeFileSync(join(f.account.home, 'cli-version'), '1.5.31');
   await Promise.all([f.job(), f.job()]);
   assert.equal(readAdaptive().classes.coding.trial.invalid.complete, 20);
+  assert.deepEqual(readAdaptive().classes.coding.trial.pairs[19].cliVersions, ['1.5.31', '1.5.31']);
+  writeFileSync(join(f.account.home, 'cli-version'), '1.5.32');
   assert.equal(view().trial.invalidReason, 'no_separation');
   assert.equal(view().suggested, null);
   assert.equal(view().resume, undefined);

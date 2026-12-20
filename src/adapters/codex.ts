@@ -369,6 +369,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
   const attempt: Attempt = { outcome: 'ok', reason: 'completed', sideEffects: 'none', uncertainActions: [] };
   try {
     return await withServer(account, job, false, async (server, pointer) => {
+      attempt.reportedVersion = server.cliVersion;
       // Re-check on the actual app-server instance that will start the turn.
       const authIssue = await subscriptionIssue(server);
       if (authIssue) return { ...attempt, ...failed(authIssue, { alarm: true }) };

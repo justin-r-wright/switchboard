@@ -1,5 +1,5 @@
 import { activeEvidence, attemptFor, combine, completed, trialPairs, type Binding, type Evidence, type Trial, type TrialResult } from './adaptive.js';
-import type { Eligibility } from './adaptive-policy.js';
+import { isVersion, type Eligibility } from './adaptive-policy.js';
 import type { RunLog } from './state.js';
 import type { Class, Config } from './types.js';
 
@@ -95,7 +95,6 @@ export function occupied(accounts: string[], reservations: string[][]) {
 export function contextChange(old: Cycle['context'], next: NonNullable<Cycle['context']>): Trigger | undefined {
   if (!old) return;
   if (old.model !== next.model) return 'model';
-  if (old.versions && next.versions && JSON.stringify(old.versions) !== JSON.stringify(next.versions)) return 'cli';
   if (old.catalog !== next.catalog) return 'catalog';
 }
 
@@ -130,7 +129,7 @@ export function fell(worked: boolean[]) {
     2 * worked.slice(-10).filter(Boolean).length >= 2;
 }
 
-export function review(cycle: Cycle, trial: Trial, applied: boolean, binding: Binding, runs: Map<string, RunLog>,
+export function review(cycle: Cycle, trial: Pick<Trial, 'provider' | 'model' | 'basis' | 'saved'>, applied: boolean, binding: Binding, runs: Map<string, RunLog>,
   records: Evidence[], now: number): Trigger | undefined {
   if (!cycle.lastClose) return;
   const since = Date.parse(cycle.lastClose);
@@ -154,7 +153,7 @@ export function review(cycle: Cycle, trial: Trial, applied: boolean, binding: Bi
     const level = trial.basis === 'requested' ? a.effortRequested : a.effortConfirmed ? a.effortRan : undefined;
     if (!level || level !== (a.adaptive?.level ?? trial.saved) || a.effort !== trial.saved ||
         (a.adaptive && (a.adaptive.basis ?? 'confirmed') !== (trial.basis ?? 'confirmed')) ||
-        (trial.basis === 'requested' && (!a.cliVersion || !trial.versions?.includes(a.cliVersion)))) continue;
+        (trial.basis === 'requested' && !isVersion(a.cliVersion))) continue;
     buckets.push(JSON.stringify([run.platform, run.origin?.agentId, run.size, a.account]));
     if (applied || level !== trial.saved) continue;
     const { verdict } = combine(evidence.verdicts.get(run.run) ?? []);
@@ -167,7 +166,8 @@ export function review(cycle: Cycle, trial: Trial, applied: boolean, binding: Bi
 
 export function plan(cycle: Cycle, saved: string, eligibility: Eligibility, trial: Trial | undefined,
   applied: boolean, pause: string | undefined, busy: boolean, now: number, history: () => string | null): Automatic {
-  const { pin, excluded, attempts, queued, preferred, lastClose } = cycle;
+  const { pin, excluded, attempts, preferred, lastClose } = cycle;
+  const queued = cycle.queued === 'cli' ? undefined : cycle.queued;
   const pair = (level: string): Pair => [saved, level];
   // A pin changes future choices, never the identity of the last completed trial.
   const previous = attempts.at(-1);
@@ -188,7 +188,7 @@ export function plan(cycle: Cycle, saved: string, eligibility: Eligibility, tria
   // A win can leave a different neighbour to compare against the saved level.
   const followUp = prior === 'winner' && candidate ? 'remaining' :
     prior === 'held' || prior === 'invalid' || prior === 'winner' ? prior : 'no_winner';
-  const reason = active ? cycle.reason ?? 'only' : queued ?? (pin ? 'pin' : winner ? 'winner' : suggested ? 'history' :
+  const reason = active ? (cycle.reason === 'cli' ? 'auto' : cycle.reason ?? 'only') : queued ?? (pin ? 'pin' : winner ? 'winner' : suggested ? 'history' :
     prior ? followUp : choices.length > 1 ? 'lower' : 'only');
   const view = { ...base, reason, pair: candidate ? pair(candidate) : undefined, nextPair: next ? pair(next) : undefined };
   if (pause || !eligibility.ok || !choices.length) {
