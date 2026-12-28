@@ -5,7 +5,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpat
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
-import { describePanel, expandRoutes, loadConfig, object, orderedRoutes } from '../config.js';
+import { describeTeam, expandRoutes, loadConfig, object, orderedRoutes } from '../config.js';
 import { memberName } from '../fusion.js';
 import { beginBrowserTurn, runInBrowserTurn } from '../adapters/browser-cleanup.js';
 import { readHostMcpConfig } from '../adapters/claude-policy.js';
@@ -29,6 +29,9 @@ const providerLabels = { claude: 'Claude Code', codex: 'Codex', 'opencode-go': '
 const contextLimit = 64 * 1024;
 const taskContextDiscriminator = 'multica-daemon-task';
 const runFile = promisify(execFile);
+// Multica agents deliver their own work. In a reviewed run that waits until the review is back.
+const holdDelivery = 'Don\'t post final comments, open or merge pull requests, or change the issue\'s status or assignee yet. ' +
+  'List those steps at the end. You\'ll be asked to do them after the review.';
 
 type FileStats = Stats | BigIntStats;
 
@@ -214,7 +217,7 @@ function answerModelList(requestId: string) {
     const accounts = Object.fromEntries(config?.accounts.map(({ id, provider }) => [id, providerLabels[provider]]) ?? []);
     const models = config?.classes.map(cls => {
       const { name } = cls;
-      const routeLabel = describePanel(cls) ?? expandRoutes(config, { ...cls, routes: orderedRoutes(cls) }).map(({ account, model }) => `${accounts[account]} ${model}`).join(' → ');
+      const routeLabel = describeTeam(cls) ?? expandRoutes(config, { ...cls, routes: orderedRoutes(cls) }).map(({ account, model }) => `${accounts[account]} ${model}`).join(' → ');
       return { value: name, resolvedModel: name, displayName: `${name} — ${routeLabel}`, supportsEffort: false };
     }) ?? [];
     response = { subtype: 'success', response: { models } };
@@ -335,6 +338,7 @@ async function main() {
         prompt, cwd, platform: 'multica', origin,
         ...hostMcp(mcpConfig, cwd),
         claudeArgs, claudeInput: message, resume: previous, signal, effortOverride,
+        holdDelivery,
         background: issueId ? () => issueBackground(process.env.MULTICA_CLI_PATH, issueId, signal) : undefined,
       }, {
         event(event, attempt) {
@@ -384,7 +388,7 @@ async function main() {
             assistant({ type: 'tool_use', id, name: fusionTitle(event), input: {} }, event.model);
           } else if (event.type === 'progress') {
             // Multica stops a run that goes quiet.
-            log(`${memberName(event.member)}: ${fusionText(event)}`);
+            log(`${memberName(event.member, event.role)}: ${fusionText(event)}`);
           } else {
             toolResult(members.get(event.member)!, fusionText(event), event.outcome !== 'ok');
           }

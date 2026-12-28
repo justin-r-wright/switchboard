@@ -130,6 +130,12 @@ export type Job = {
   background?: () => Promise<string | undefined>;
   /** The prompt holds text that must stay out of logs. A provider error can quote any part of it, so its wording is dropped. */
   privatePrompt?: boolean;
+  /** Asks the lead to leave delivery steps for after a review. An ordering request, not a permission limit. */
+  holdDelivery?: string;
+  /** The lead's second turn in a reviewed run. It starts on the route that finished the first one. */
+  fusionPass?: 'finish';
+  /** Replaces `prompt` on a route that can't resume the lead's conversation. */
+  freshPrompt?: string;
   /** The host asked for a specific thinking level. Adaptive Thinking leaves such jobs alone. */
   effortOverride?: true;
   requestedVersion?: string;

@@ -156,7 +156,7 @@ async function main(args: string[]) {
         console.log(`  class tools: ${tools.class.join(', ')}${details.length ? ` (${details.join('; ')})` : ''}`);
       }
       for (const attempt of run.attempts) {
-        console.log(`  ${attempt.provider}/${attempt.account}/${attempt.modelRan ?? attempt.model} ${attempt.effortRan ?? attempt.effort ?? 'default'} — ${attempt.outcome}: ${attempt.reason}${attempt.resetAt ? ` (resets ${attempt.resetAt})` : ''}${attempt.handoff ? ' [hand-off]' : ''}`);
+        console.log(`  ${attempt.provider}/${attempt.account}/${attempt.modelRan ?? attempt.model} ${attempt.effortRan ?? attempt.effort ?? 'default'} — ${attempt.outcome}: ${attempt.reason}${attempt.resetAt ? ` (resets ${attempt.resetAt})` : ''}${attempt.handoff ? ' [hand-off]' : ''}${attempt.fusionPass ? ' [after review]' : ''}`);
         if (attempt.hostTools?.unavailable?.length) {
           const tools = attempt.hostTools.unavailable.map(tool => `${tool.name} (${tool.cause})${tool.required ? ' [required]' : ''}`);
           console.log(`    host tools unavailable: ${tools.join(', ')}`);
