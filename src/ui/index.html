@@ -2471,6 +2471,21 @@ dialog.sheet::backdrop{background:rgb(0 0 0 / 45%)}
 .fus-open.opening{display:grid;grid-template-rows:1fr;animation:route-open var(--dur) var(--ease)}
 .fus-open.opening>*{min-height:0;animation:fus-clip var(--dur)}
 @keyframes fus-clip{from,to{overflow:hidden}}
+/* Review: work goes out to the reviewer and problems come back */
+.loop{grid-template-columns:minmax(0,1.15fr) 92px minmax(0,1fr)}
+.loop .seat.lead{grid-template-areas:"role st" "who who" "perk perk"}
+.loop .lead .perks{justify-self:start}
+.loop .seat:not(.lead){align-content:center}
+.loop-cords{position:relative;display:grid;align-content:center;gap:var(--s4);font-size:var(--fs-1);color:var(--muted);text-align:center}
+.lc{position:relative;display:block;padding-bottom:7px;line-height:14px}
+.lc.back{padding:7px 0 0}
+.lc::before{content:"";position:absolute;inset-inline:0;bottom:0;height:2px;background:var(--cord)}
+.lc.back::before{bottom:auto;top:0}
+.lc::after{content:"";position:absolute;z-index:1;bottom:-3.5px;right:-5px;width:9px;height:9px;box-sizing:border-box;border-radius:50%;border:2px solid var(--cord);background:var(--surface)}
+.lc.back::after{bottom:auto;top:-3.5px;right:auto;left:-5px}
+.lc i{position:absolute;bottom:-2px;right:9px;width:6px;height:6px;box-sizing:border-box;border:solid var(--cord);border-width:2px 2px 0 0;rotate:45deg}
+.lc.back i{bottom:auto;top:-2px;right:auto;left:9px;rotate:-135deg}
+.loop-cords.off .lc::before{background:repeating-linear-gradient(90deg,var(--cord) 0 4px,transparent 4px 8px)}
 /* One seat editor under the diagram */
 .seat-edit{margin-top:var(--s3);border-color:color-mix(in srgb,var(--accent) 45%,var(--line));box-shadow:var(--shadow-1)}
 .seat-edit>h3{display:flex;align-items:center;gap:var(--s2);padding:var(--s3) var(--s4) 0;font-size:var(--fs-3)}
@@ -2518,7 +2533,9 @@ dialog.sheet::backdrop{background:rgb(0 0 0 / 45%)}
 .tstrip .pair:has(.at){gap:6px}
 .tstrip .at+.w,.tstrip .pair:has(.at)+.w{margin-left:5px;width:11px}
 .tstrip .w{position:relative;flex:none;width:14px;height:2px;background:var(--control-line);margin:0 1px}
+.tstrip .w.two{height:8px;background:linear-gradient(var(--control-line),var(--control-line)) 0 0/100% 2px no-repeat,linear-gradient(var(--control-line),var(--control-line)) 0 100%/100% 2px no-repeat}
 .tstrip .w.off{--dash:repeating-linear-gradient(90deg,var(--control-line) 0 2px,transparent 2px 4px);background:var(--dash)}
+.tstrip .w.two.off{background:var(--dash) 0 0/100% 2px no-repeat,var(--dash) 0 100%/100% 2px no-repeat}
 .tstrip .pv.big{width:24px;height:24px}
 .tstrip .ghost{opacity:.5;outline:1px dashed var(--muted);outline-offset:1px}
 .ranon{display:grid;gap:4px;min-width:0}
@@ -2564,16 +2581,30 @@ dialog.sheet::backdrop{background:rgb(0 0 0 / 45%)}
   .seat .say{white-space:normal;overflow-wrap:anywhere}
   .seat .say>b{display:block}
   .seat .say .d1{display:none}
-  .seat.lead{grid-template-areas:"role" "who" "st" "perk";padding:var(--s3)}
-  .seat.lead .who{grid-template-columns:24px minmax(0,1fr)}
+  .seat.lead,.loop .seat.lead{grid-template-areas:"role" "who" "st" "perk";padding:var(--s3)}
+  .seat.lead .who,.loop .seat .who{grid-template-columns:24px minmax(0,1fr)}
+  .loop{grid-template-columns:minmax(0,1fr)}
+  .loop .seat:not(.lead){margin-left:var(--s4)}
+  .loop-cords{height:44px;grid-template-columns:1fr 1fr;gap:0;align-content:stretch;padding-left:var(--s4)}
+  .lc,.lc.back{padding:0;display:flex;align-items:center}
+  .lc{padding-left:calc(25% + 10px)}
+  .lc.back{padding-left:calc(50% + 10px)}
+  .lc i,.lc.back i{top:auto;bottom:8px;left:calc(25% - 2px);right:auto;rotate:135deg}
+  .lc.back i{left:calc(50% - 2px);bottom:auto;top:8px;rotate:-45deg}
+  .lc::before,.lc.back::before{inset:0 auto 0 25%;width:2px;height:auto}
+  .lc.back::before{left:50%}
+  .lc::after{right:auto;left:calc(25% - 3.5px);bottom:-5px}
+  .lc.back::after{left:calc(50% - 3.5px);top:-5px}
+  .loop-cords.off .lc::before{background:repeating-linear-gradient(var(--cord) 0 4px,transparent 4px 8px)}
 }
 /* The smallest phones: the account icon needs the eye's place, and Read-only is already said above */
 @container fus (max-width:268px){.members .seat .say{font-size:var(--fs-2)} .members .seat .role .gly{display:none}}
 @media (max-width:359px){.summary{grid-template-columns:18px 24px minmax(0,1fr);column-gap:var(--s1)}}
-/* Wider than a phone, a seat has room to put status beside the name again for the lead */
+/* Wider than a phone, a seat has room to put status beside the name again for the lead and reviewer */
 @container fus (min-width:380px) and (max-width:660px){
-  .seat.lead{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"role st" "who who" "perk perk"}
-  .seat.lead .st{justify-self:end}
+  .seat.lead,.loop .seat.lead,.loop .seat{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"role st" "who who" "perk perk"}
+  .loop .seat:not(.lead){grid-template-areas:"role st" "who who"}
+  .seat.lead .st,.loop .seat .st{justify-self:end}
 }
 @media (max-width:640px){
   .fus{margin-top:calc(-1 * var(--s4));padding:var(--s4) 0 var(--s2) 28px}
@@ -2704,7 +2735,7 @@ let claudeRunChecks = new Map(), claudeRunCheckTimer, claudeRunCheckPending = fa
 const signInFeedback = new Map();
 let discovery;
 let statusGeneration = 0, statuses = [], groupRouteStatuses = new Map();
-// Account status by Fusion seat, and the last team of a class whose Fusion was switched off before saving.
+// Account status by Fusion seat, and each class's last Panel and Review teams, so switching back before saving restores them.
 let seatStatuses = new WeakMap();
 const keptTeams = new WeakMap();
 let errors = new Map(), triedSave = false, saveError, saving = false;
@@ -2933,8 +2964,11 @@ function routeAccount(route) { return accountById(groupByName(route.group)?.acco
 function groupProvider(group) { return accountById(group.accounts[0])?.provider; }
 // A class's routes, then its Fusion seats. Both name accounts and groups.
 function routesAndSeats(cls) { return [...cls.routes, ...teamSeats(cls.fusion).map(entry => entry.seat)]; }
-// Also a team that was just switched off, because switching back restores it.
-function renamableRoutes(cls) { return cls.fusion ? routesAndSeats(cls) : [...cls.routes, ...teamSeats(keptTeams.get(cls)).map(entry => entry.seat)]; }
+// Also teams that were just switched off, because switching back restores them. Two teams can share a lead.
+function renamableRoutes(cls) {
+  const kept = keptTeams.get(cls);
+  return [...new Set([...routesAndSeats(cls), ...[kept?.panel, kept?.review].flatMap(teamSeats).map(entry => entry.seat)])];
+}
 function groupClasses(group) { return draft.classes.filter(cls => routesAndSeats(cls).some(route => route.group === group.name)); }
 function sameOrder(a, b) { return a.length === b.length && a.every((value, index) => value === b[index]); }
 function groupTile(group, small = false) {
@@ -4824,7 +4858,7 @@ function accountStep(route, account, prefix, path, routeStatus, advises = false)
     candidates.length > 0 && el('div', { role: 'group', 'aria-labelledby': id + '-accounts' },
       el('p', { class: 'lbl route-group', id: id + '-accounts' }, 'Your accounts'), options),
     barredOptions.length > 0 && el('div', { role: 'group', 'aria-labelledby': id + '-barred' },
-      el('p', { class: 'lbl route-group', id: id + '-barred' }, 'Can’t be a member'), barredOptions)) : null;
+      el('p', { class: 'lbl route-group', id: id + '-barred' }, prefix === 'fusion-reviewer' ? 'Can’t review' : 'Can’t be a member'), barredOptions)) : null;
   const found = routeDiscovery(route, prefix, advises);
   const firstAdd = found.querySelector('.discovered button');
   const find = !accountList && !firstAdd && discovery?.results && findButton('Find accounts', {});
@@ -5055,26 +5089,33 @@ function nextRoute(cls) {
   return statuses.findIndex((status, index) => status.state === 'ready' && !isLead(cls, cls.routes[index]));
 }
 
-function prefillPanel(cls) {
+function prefillTeam(cls, mode, lead) {
   const seat = route => route ? structuredClone(route) : { account: '', model: '', effort: null };
   const provider = route => routeAccount(route)?.provider;
   const usable = cls.routes.filter(route => provider(route) && !barredReasons[provider(route)]);
-  return { mode: 'panel', lead: seat(cls.routes[0]),
-    members: [seat(usable[0]), seat(usable.find(route => provider(route) !== provider(usable[0])))] };
+  lead ??= seat(cls.routes[0]);
+  if (mode === 'review') return { mode, lead, reviewer: seat(usable.find(route => provider(route) !== provider(lead)) ?? usable[0]) };
+  return { mode, lead, members: [seat(usable[0]), seat(usable.find(route => provider(route) !== provider(usable[0])))] };
 }
 
-function setFusion(cls, on) {
+/** `mode` is `off`, `panel` or `review`. */
+function setFusion(cls, mode) {
   const wasSaved = saved.classes.find(item => item.name === classOrigins.get(cls))?.fusion;
-  if (cls.fusion) keptTeams.set(cls, cls.fusion);
-  const kept = keptTeams.get(cls);
+  const kept = keptTeams.get(cls) ?? {};
+  if (cls.fusion) {
+    kept[cls.fusion.mode] = cls.fusion;
+    kept.lead = cls.fusion.lead;
+    keptTeams.set(cls, kept);
+  }
   // Assigning undefined keeps the key's place, so switching off and back leaves a saved class unchanged.
-  cls.fusion = on ? kept?.mode === 'panel' ? kept : prefillPanel(cls) : undefined;
+  cls.fusion = mode === 'off' ? undefined : kept[mode] ?? prefillTeam(cls, mode, kept.lead);
+  if (cls.fusion && kept.lead) cls.fusion.lead = kept.lead;
   openRoute = undefined;
-  changed(on ? 'fusion-panel' : 'fusion-off');
-  if (!on) return announce(wasSaved ? 'Fusion off. Save to remove the team.' : 'Fusion off.');
+  changed('fusion-' + mode);
+  if (mode === 'off') return announce(wasSaved ? 'Fusion off. Save to remove the team.' : 'Fusion off.');
   byId('fusion-diagram').classList.add('opening');
   const missing = teamSeats(cls.fusion).find(({ seat }) => !seatFilled(seat));
-  announce('Panel on.' + (missing ? ` Choose ${routeAccount(missing.seat) ? 'a model' : 'an account'} for ${missing.label}.`
+  announce(`${fusionModes[mode]} on.` + (missing ? ` Choose ${routeAccount(missing.seat) ? 'a model' : 'an account'} for ${missing.label}.`
     : isDirty() ? ' Save to keep it.' : ''));
 }
 
@@ -5093,10 +5134,10 @@ function seatOut(seat) {
   return Boolean(state && !['ready', 'unchecked'].includes(state));
 }
 
-function seatNote(cls, { seat, advises }) {
+function seatNote(cls, { key, seat, advises }) {
   if (!seatFilled(seat) || !seatOut(seat)) return;
   const when = seatStatuses.get(seat).resetAt ? 'until then' : 'for now';
-  if (advises) return 'Skipped ' + when;
+  if (advises) return (key === 'reviewer' ? 'No review ' : 'Skipped ') + when;
   const route = nextRoute(cls);
   return route < 0 ? 'No backup is ready' : `Route ${route + 1} leads ${when}`;
 }
@@ -5142,6 +5183,16 @@ function seatCard(cls, entry, classPath) {
 }
 
 function teamDiagram(cls, classPath) {
+  if (cls.fusion.mode === 'review') {
+    const [lead, reviewer] = teamSeats(cls.fusion);
+    const out = !seatFilled(reviewer.seat) || seatOut(reviewer.seat);
+    return el('div', { class: 'team loop', id: 'fusion-team', role: 'group',
+      'aria-label': 'Team. The lead works, the reviewer checks, then the lead fixes problems once.' },
+    seatCard(cls, lead, classPath),
+    el('div', { class: 'loop-cords' + (out ? ' off' : ''), 'aria-hidden': 'true' },
+      el('span', { class: 'lc' }, 'Work', el('i')), el('span', { class: 'lc back' }, 'Problems', el('i'))),
+    seatCard(cls, reviewer, classPath));
+  }
   const [a, b, lead] = teamSeats(cls.fusion);
   const [offA, offB] = [a, b].map(({ seat }) => !seatFilled(seat) || seatOut(seat));
   const answers = 2 - offA - offB;
@@ -5158,9 +5209,8 @@ function teamDiagram(cls, classPath) {
 function fusionLine(cls) {
   const { fusion } = cls;
   if (!fusion && !cls.routes.length) return ['Add a route first.'];
-  if (fusion?.mode === 'review') return ['Review isn’t available in this build, so the lead works alone.'];
   if (draft.accounts.every(account => barredReasons[account.provider])) {
-    return ['Panel needs a Claude or Codex account for its members. ', button('Add one in Accounts', () => {
+    return ['Panel and Review need a Claude or Codex account. ', button('Add one in Accounts', () => {
       activate(byId('tab-accounts'));
       (byId('add-account') ?? byId('find-accounts-empty') ?? byId('tab-accounts')).focus();
     }, { id: 'fusion-accounts', class: 'insight-link' })];
@@ -5169,6 +5219,7 @@ function fusionLine(cls) {
     return [saved.classes.find(item => item.name === classOrigins.get(cls))?.fusion
       ? 'One model runs each request. Saving removes this team.' : 'One model runs each request, using the routes above.'];
   }
+  if (fusion.mode === 'review') return ['The lead does the work, a reviewer checks it, and the lead fixes problems once.'];
   if (fusion.members.every(seatOut)) return ['Both members are out, so the lead works alone for now.'];
   return ['Two models answer separately. The lead compares them, then does the job.'];
 }
@@ -5176,7 +5227,7 @@ function fusionLine(cls) {
 /** Redraws what account status and tool changes affect, leaving an open editor and its fields alone. */
 function refreshTeam(cls) {
   const old = byId('fusion-team');
-  if (!old || cls.fusion?.mode !== 'panel') return;
+  if (!old || !cls.fusion) return;
   const focused = old.contains(document.activeElement) && document.activeElement.id;
   old.replaceWith(teamDiagram(cls, `classes[${draft.classes.indexOf(cls)}]`));
   byId('fusion-line').replaceChildren(...fusionLine(cls));
@@ -5234,25 +5285,27 @@ document.addEventListener('keydown', event => {
 
 function fusionSection(cls, classPath) {
   const { fusion } = cls;
-  const panelOn = fusion?.mode === 'panel';
+  const review = fusion?.mode === 'review';
   const blocked = !fusion && (!cls.routes.length || draft.accounts.every(account => barredReasons[account.provider]));
   const choice = (value, text, checked) => el('label', {}, el('input', { type: 'radio', id: 'fusion-' + value, name: 'fusion-mode', checked,
-    disabled: value !== 'off' && blocked, onchange: () => setFusion(cls, value !== 'off') }), glyph(value), text);
+    disabled: value !== 'off' && blocked, onchange: () => setFusion(cls, value) }), glyph(value), text);
   const open = teamSeats(fusion).find(({ seat }) => seat === openRoute);
   return el('section', { class: 'fus' + (cls.routes.length ? '' : ' nohead'), id: 'fusion', 'aria-labelledby': 'fusion-heading' },
     el('div', { class: 'fus-head' }, el('h2', { id: 'fusion-heading' }, 'Fusion'),
       el('div', { class: 'seg modes', role: 'radiogroup', 'aria-labelledby': 'fusion-heading', 'aria-describedby': 'fusion-line' },
-        choice('off', 'Off', !fusion), choice('panel', 'Panel', panelOn)),
-      panelOn && el('div', { class: 'facts-row' },
-        hint('fusion-turns', el('span', { class: 'pips', 'aria-hidden': 'true' }, [1, 2, 3].map(() => el('i'))), '3 turns',
-          'Each member takes a turn, then the lead. That uses more allowance and takes longer than one model.'),
+        choice('off', 'Off', !fusion), choice('panel', 'Panel', fusion?.mode === 'panel'), choice('review', 'Review', review)),
+      fusion && el('div', { class: 'facts-row' },
+        hint('fusion-turns', el('span', { class: 'pips', 'aria-hidden': 'true' }, [1, 2, 3].map(turn => el('i', { class: review && turn === 3 ? 'may' : undefined }))),
+          review ? '2–3 turns' : '3 turns', review
+            ? 'The lead works, the reviewer checks, and the lead fixes what it found. That uses more allowance and takes longer. In Multica it’s always 3, because the last turn posts the result.'
+            : 'Each member takes a turn, then the lead. That uses more allowance and takes longer than one model.'),
         hint('fusion-first', glyph('chat'), el('span', {}, 'First message', el('span', { class: 'only' }, ' only')),
           'The team runs on the first message of a conversation. Later messages go to the lead alone. Start a new chat to use the team again.'),
         hint('fusion-read', glyph('eye'), 'Read-only',
-          'Members can read files and search the web. Only the lead can change files or use this class’s tools.'))),
+          (review ? 'The reviewer' : 'Members') + ' can read files and search the web. Only the lead can change files or use this class’s tools.'))),
     el('p', { class: 'fus-line', id: 'fusion-line' }, fusionLine(cls)),
-    panelOn && el('div', { class: 'fus-open', id: 'fusion-diagram' }, el('div', {}, teamDiagram(cls, classPath))),
-    panelOn && (open ? seatEditor(open, classPath) : el('div', { id: 'seat-editor', hidden: true })));
+    fusion && el('div', { class: 'fus-open', id: 'fusion-diagram' }, el('div', {}, teamDiagram(cls, classPath))),
+    fusion && (open ? seatEditor(open, classPath) : el('div', { id: 'seat-editor', hidden: true })));
 }
 
 function teamStrip(cls, index) {
@@ -5260,9 +5313,10 @@ function teamStrip(cls, index) {
     const group = groupByName(seat.group);
     return (group ? groupTile(group, true) : tile(routeAccount(seat)?.provider, true, true)) ?? el('span', { class: 'pv sm' });
   });
-  const lead = cls.fusion.mode === 'review' ? tiles.shift() : tiles.pop();
-  return el('span', { class: 'strip', id: `class-strip-${index}`, 'aria-hidden': 'true' },
-    el('span', { class: 'tstrip' }, el('span', { class: 'pair' }, tiles), el('span', { class: 'w' }), lead));
+  const strip = parts => el('span', { class: 'strip', id: `class-strip-${index}`, 'aria-hidden': 'true' }, el('span', { class: 'tstrip' }, parts));
+  if (cls.fusion.mode === 'review') return strip([tiles[0], el('span', { class: 'w two' }), tiles[1]]);
+  const lead = tiles.pop();
+  return strip([el('span', { class: 'pair' }, tiles), el('span', { class: 'w' }), lead]);
 }
 
 // ---------- Fusion runs ----------
@@ -5281,18 +5335,37 @@ function teamTokens(attempts) {
 function teammates(run) {
   const members = run.fusion.members.map((member, index) => {
     const last = member.attempts.at(-1);
-    const [text, tone] = teamOutcomes[member.outcome] ?? teamOutcomes.other;
+    // A reviewer that finished says what it found, in neutral grey.
+    const [text, tone] = member.role === 'reviewer' && member.outcome === 'ok' ? [member.reason, 'tag']
+      : teamOutcomes[member.outcome] ?? teamOutcomes.other;
     return { label: memberLabel(member.role, index), member, last, attempts: member.attempts, text, tone, outcome: member.outcome,
-      reason: attemptReason(last?.reason === member.reason ? last : undefined, true, member.reason), started: member.started, ended: member.ended };
+      reason: attemptReason(last?.reason === member.reason ? last : undefined, true, member.reason), spans: [member] };
   });
-  const leads = run.attempts.filter(attempt => !attempt.fusion).map((attempt, index) => {
+  const leads = [];
+  for (const [index, attempt] of run.attempts.filter(attempt => !attempt.fusion).entries()) {
+    const before = leads.at(-1);
+    // The turn after a review belongs to whoever did the work, so both share a row.
+    const again = attempt.fusionPass && before?.outcome === 'ok' && !before.last.fusionPass && ['account', 'model', 'effort'].every(key => before.last[key] === attempt[key]);
     const outcome = run.cancelled && attempt.outcome === 'other' ? 'cancelled' : attempt.outcome;
     const [text, tone] = outcome === 'ok' ? ['Completed', 'ok'] : teamOutcomes[outcome] ?? teamOutcomes.other;
-    const lead = !(attempt.routeIndex ?? index);
-    return { label: lead ? 'Lead' : 'Backup', lead, last: attempt, attempts: [attempt], text, tone, outcome,
-      reason: attemptReason(attempt, true), started: attempt.started, ended: attempt.ended };
-  });
+    const lead = again ? before.lead : !(attempt.routeIndex ?? index);
+    const attempts = again ? [before.last, attempt] : [attempt];
+    // A turn that capped before it started doesn't report a model. The first pass did.
+    const last = again && !attempt.modelRan ? { ...attempt, modelRan: before.last.modelRan, effortRan: before.last.effortRan } : attempt;
+    const row = { label: lead ? 'Lead' : 'Backup', lead, last, attempts, text, tone, outcome,
+      reason: attemptReason(attempt, true), spans: attempts, reviewed: again };
+    if (again) leads[leads.length - 1] = row;
+    else leads.push(row);
+  }
   return { members, leads };
+}
+
+// In the order they worked. A review comes after the first pass, and before a backup that finished for the lead.
+function teamOrder(run, members, leads) {
+  if (run.fusion.mode !== 'review') return [...members, ...leads];
+  const later = leads.findIndex(lead => lead.attempts[0].fusionPass);
+  const at = later < 0 ? leads.length : later;
+  return [...leads.slice(0, at), ...members, ...leads.slice(at)];
 }
 
 function teamPath(run) {
@@ -5306,9 +5379,13 @@ function teamPath(run) {
   // The strip may only break before a failover arrow, so a team always stays on one line.
   const units = leads.map((lead, index) => [index ? el('span', { class: 'ar' }, '→') : null, badge(lead, true)]);
   if (!units.length) units.push([]);
-  if (members.length) units[0].unshift(el('span', { class: 'pair' }, members.map(member => badge(member))),
+  if (run.fusion.mode === 'review') {
+    // The reviewer sits beside whoever did the first pass. A backup that finished later follows it.
+    const worker = leads.findIndex(lead => !lead.attempts[0].fusionPass && lead.attempts[0].outcome === 'ok');
+    if (members.length) units[Math.max(worker, 0)].push(el('span', { class: 'w two' + (members[0].outcome === 'ok' ? '' : ' off') }), badge(members[0]));
+  } else if (members.length) units[0].unshift(el('span', { class: 'pair' }, members.map(member => badge(member))),
     el('span', { class: 'w' + (members.some(member => member.outcome === 'ok') ? '' : ' off') }));
-  const spoken = [...members, ...leads].map(({ label, text }) => `${label} ${text.toLowerCase()}`).join(', ');
+  const spoken = teamOrder(run, members, leads).map(({ label, text }) => `${label} ${text.toLowerCase()}`).join(', ');
   return el('span', { class: 'path', role: 'img', 'aria-label': spoken },
     el('span', { class: 'tstrip' }, units.map(unit => el('span', { class: 'unit' }, unit))));
 }
@@ -5326,16 +5403,17 @@ function teamBlock(run, events = []) {
   const heading = `run-${run.run}-team`;
   const total = teamTokens([...members, ...leads].flatMap(({ attempts }) => attempts));
   const tokens = value => compactCount.format(value).toLowerCase();
-  const row = ({ label, lead, member, last, attempts, text, tone, reason, started, ended }) => {
-    const span = [Date.parse(started), Date.parse(ended)];
-    const timed = span.every(Number.isFinite);
+  const row = ({ label, lead, member, last, attempts, text, tone, reason, spans }) => {
+    const times = spans.map(({ started, ended }) => [Date.parse(started), Date.parse(ended)]).filter(span => span.every(Number.isFinite));
+    const timed = times.length > 0;
+
     const used = teamTokens(attempts);
     const who = last ? `${last.account} · ${last.modelRan ?? last.model} · ${last.effortRan ?? last.effort ?? 'Default'}` : 'Not started';
     return el('li', { class: 'tmr' + (lead ? ' ld' : '') + (['warn', 'risk'].includes(tone) ? ' out' : '') },
       el('span', { class: 'nd', 'aria-hidden': 'true' }), el('span', { class: 'rl' }, label),
       el('span', { class: 'row wh' }, tile(last?.provider, true, true), trunc(who)),
-      el('span', { class: 'track' }, overlapTrack(timed && frame.end > frame.start ? [span] : [], frame)),
-      el('span', { class: 'num tm' }, el('span', { class: 'sr-only' }, 'Time '), timed ? duration({ started, ended }) : '—'),
+      el('span', { class: 'track' }, overlapTrack(frame.end > frame.start ? times : [], frame)),
+      el('span', { class: 'num tm' }, el('span', { class: 'sr-only' }, 'Time '), timed ? durationText(times.reduce((sum, [start, end]) => sum + end - start, 0)) : '—'),
       el('span', { class: 'num tk', title: used === undefined ? 'No tokens reported' : `${used.toLocaleString('en-US')} tokens` },
         used === undefined ? '—' : tokens(used), el('span', { class: 'sr-only' }, ' tokens')),
       el('span', { class: 'oc' }, chip(text, tone, member?.outcome === 'ok' ? '' : reason)));
@@ -5354,7 +5432,7 @@ function teamBlock(run, events = []) {
   return el('section', { class: 'tmb', 'aria-labelledby': heading },
     el('div', { class: 'tmb-h' }, el('h3', { id: heading }, 'Team'), runTag(run),
       total !== undefined && el('span', { class: 'sum' }, tokens(total) + ' tokens')),
-    el('ul', { class: 'tmrs', role: 'list' }, [...members, ...leads].map(row)),
+    el('ul', { class: 'tmrs', role: 'list' }, teamOrder(run, members, leads).map(row)),
     answers.length > 0 && el('div', { class: 'ansbox' }, answers));
 }
 
@@ -6336,8 +6414,10 @@ function setupPage() {
     ]);
 }
 
-function duration(run) {
-  const seconds = Math.max(0, Math.round((Date.parse(run.ended) - Date.parse(run.started)) / 1000));
+function duration(run) { return durationText(Date.parse(run.ended) - Date.parse(run.started)); }
+
+function durationText(ms) {
+  const seconds = Math.max(0, Math.round(ms / 1000));
   if (!Number.isFinite(seconds)) return '—';
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
 }
@@ -6443,7 +6523,7 @@ function runsPage() {
     const matching = runs.filter(run =>
       (!runFilters.class || runFilters.class === run.class) &&
       (!runFilters.agent || runFilters.agent === agentKey(run)) &&
-      (!runFilters.failover || run.attempts.length > 1));
+      (!runFilters.failover || run.attempts.filter(attempt => !attempt.fusionPass).length > 1));
     const counts = { all: matching.length, ok: 0, failed: 0, review: 0 };
     for (const run of matching) counts[run.outcome]++;
     for (const [value, countNode] of resultCounts) countNode.textContent = counts[value];
@@ -6510,7 +6590,7 @@ function attemptExplanation(attempt) {
 }
 
 function runRow(run) {
-  const success = run.outcome === 'ok' && run.attempts.find(attempt => attempt.outcome === 'ok');
+  const success = run.outcome === 'ok' && run.attempts.findLast(attempt => attempt.outcome === 'ok');
   const name = run.origin?.agentName;
   const path = run.fusion ? null : run.attempts.flatMap((attempt, index) => {
     const tag = ({ ok: 'ok', cap: 'cap', skipped: 'skip', outage: 'cap' })[attempt.outcome] ?? 'other';
@@ -7014,7 +7094,7 @@ function reviewPage() {
     historyHeader('Needs review', reviewRuns.length > 0 && el('span', { class: 'badge' }, reviewRuns.length)),
     runError ? banner(runError) : !reviewRuns.length ? el('div', { class: 'card rv' }, '✓ Nothing needs review') :
       el('div', { class: 'stack' }, reviewRuns.map(run => {
-        const uncertain = run.attempts.filter(attempt => attempt.uncertainActions?.length);
+        const uncertain = run.attempts.filter(attempt => attempt.outcome !== 'ok' && attempt.uncertainActions?.length);
         const last = uncertain.at(-1) ?? run.attempts.at(-1);
         const actions = [...new Set(uncertain.flatMap(attempt => attempt.uncertainActions))];
         return el('article', { class: 'card rv' },
@@ -13176,8 +13256,10 @@ function teamNames(run, name) {
   const { members, leads } = teammates(run);
   const ran = leads.filter(({ last }) => executed(last));
   const lead = [...new Set((ran.length ? ran : leads).map(({ last }) => name(last)))].join(' → ');
-  const team = members.filter(({ last }) => last).map(({ last }) => name(last)).join(' + ');
-  return team && lead ? `${team}, led by ${lead}` : team || lead;
+  // A reviewer that capped or failed didn't review anything.
+  const team = members.filter(({ last, member, outcome }) => last && (member.role !== 'reviewer' || outcome === 'ok')).map(({ last }) => name(last)).join(' + ');
+  if (team && lead) return run.fusion.mode === 'review' ? `${lead}, reviewed by ${team}` : `${team}, led by ${lead}`;
+  return team || lead;
 }
 
 function analyticsStats(rows, events, attempts, elapsed) {
@@ -13188,11 +13270,13 @@ function analyticsStats(rows, events, attempts, elapsed) {
     countLabel(events.filter(event => event.kind === 'switch').length, 'provider switch', 'provider switches');
   const coverage = rows.filter(row => row.elapsed !== undefined).length;
   const turns = attempts.filter(attempt => attempt.fusion === 'member').length;
+  const reviews = attempts.filter(attempt => attempt.fusion === 'reviewer').length;
   const result = analytics.provider ? countLabel(successes, 'successful attempt') :
     successes + ' successful · ' + (rows.length - successes) + ' failed or review';
   return el('div', { class: 'card insight-stat-grid' },
     insightStat('Runs · ' + period, rows.length, result),
-    insightStat('Attempts · ' + period, attempts.length, other + (turns ? ' · ' + countLabel(turns, 'member turn') : '')),
+    insightStat('Attempts · ' + period, attempts.length, other + (turns ? ' · ' + countLabel(turns, 'member turn') : '') +
+      (reviews ? ' · ' + countLabel(reviews, 'reviewer turn') : '')),
     insightStat('Elapsed · ' + period, elapsedLabel(coverage ? elapsed : undefined),
       'Peak ' + peakConcurrent(rows) + ' concurrent' + (coverage < rows.length ? ' · partial timing' : '')),
     insightStat('Cap events · ' + period, events.filter(event => event.kind === 'cap').length, 'Reported during runs'));

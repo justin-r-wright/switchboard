@@ -64,11 +64,11 @@ function timelineTokens(run: string): Map<number, RouteLog['tokens']> {
 
 function analyticsAttempt(attempt: RouteLog & { fusion?: FusionMemberLog['role'] }, fallbackTokens?: RouteLog['tokens']) {
   const { provider, account, model, modelRan, outcome, phase, started, ended,
-    effort, effortRan, resetAt, handoff, reason, claudeRefusalKind, claudeSettingsRefusal, fusion } = attempt;
+    effort, effortRan, resetAt, handoff, reason, claudeRefusalKind, claudeSettingsRefusal, fusion, fusionPass } = attempt;
   const tokens = validTokens(attempt.tokens) ?? fallbackTokens;
   return { routeIndex: attempt.routeIndex, provider, account, model, modelRan, outcome, phase, started, ended, tokens,
     trialIssue: attempt.trialIssue, basis: attempt.adaptive?.basis, effortRequested: attempt.effortRequested, signal: attempt.signal,
-    effort, effortRan, resetAt, handoff, reason, claudeRefusalKind, claudeSettingsRefusal, fusion };
+    effort, effortRan, resetAt, handoff, reason, claudeRefusalKind, claudeSettingsRefusal, fusion, fusionPass };
 }
 
 function analyticsRun(run: RunLog) {
