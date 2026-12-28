@@ -168,6 +168,59 @@ export function unverified(repos: Repo[]): boolean {
   return repos.some(repo => repo.unknown === true);
 }
 
+/** Runs Git and keeps at most `limit` bytes of its output, however much it prints. */
+async function capture(cwd: string, args: string[], checkout: string, limit: number) {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  const result = await git(cwd, args, checkout, chunk => {
+    if (bytes < limit) chunks.push(chunk.subarray(0, limit - bytes));
+    bytes += chunk.length;
+  });
+  // A cut can split the last character.
+  const text = Buffer.concat(chunks).toString('utf8').replace(/\ufffd+$/, '');
+  return { text, clipped: bytes > limit, ok: result.status === 'ok' };
+}
+
+/** The commit a repository was on when the run started, or the one it began from if the run checked it out or created it. */
+async function startingPoint(repo: Repo, prior: Repo | undefined, checkout: string): Promise<string | undefined> {
+  if (prior?.head) return prior.head;
+  if (prior?.unknown || (repo.unknown && !repo.head)) return;
+  if (repo.head) {
+    const reflog = await git(repo.cwd, ['log', '--walk-reflogs', '--no-show-signature', '--format=%H %gs', 'HEAD', '--'], checkout);
+    const first = reflog.status === 'ok' ? reflog.stdout.split('\n').at(-1)! : '';
+    if (!first) return;
+    if (!/^\S+ commit \(initial\)/.test(first)) return first.split(' ')[0];
+  }
+  const empty = await git(repo.cwd, ['hash-object', '-t', 'tree', '/dev/null'], checkout);
+  return empty.status === 'ok' ? empty.stdout : undefined;
+}
+
+/**
+ * What changed in each repository since the run started, committed or not, with new files listed by name.
+ * Files that were already edited when the run started are included, because Git can't tell those edits apart.
+ */
+export async function reviewDiff(cwd: string, start: Repo[], current: Repo[], limit: number): Promise<string | undefined> {
+  const parts: string[] = [];
+  let left = limit;
+  for (const repo of current) {
+    const prior = start.find(candidate => candidate.cwd === repo.cwd);
+    if (prior && !repo.unknown && !changed([prior], [repo])) continue;
+    const base = await startingPoint(repo, prior, cwd);
+    const untracked = await capture(repo.cwd, ['ls-files', '--others', '--exclude-standard'], cwd, Math.min(left, 8 * 1024));
+    left -= Buffer.byteLength(untracked.text);
+    const diff = base ? await capture(repo.cwd, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--submodule=short', base, '--'], cwd, left)
+      : { text: '', clipped: false, ok: false };
+    left -= Buffer.byteLength(diff.text);
+    parts.push([`Repository: ${relative(cwd, repo.cwd) || '.'}`,
+      untracked.text && `New files Git isn't tracking yet:\n${untracked.text.trimEnd()}${untracked.clipped ? '\n[Switchboard shortened this list.]' : ''}`,
+      diff.text,
+      diff.clipped ? `[Switchboard shortened these changes to ${limit / 1024} KiB. Read the files for the rest.]`
+        : !diff.ok && '[Git could not list all of the changes here.]',
+    ].filter(Boolean).join('\n'));
+  }
+  return parts.join('\n\n') || undefined;
+}
+
 export async function handoff(
   cwd: string, start: Repo[], current: Repo[], attempt: RouteLog, commands: string[], lastMessage: string,
 ): Promise<string> {
