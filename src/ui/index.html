@@ -2530,6 +2530,7 @@ dialog.sheet::backdrop{background:rgb(0 0 0 / 45%)}
 .tstrip{display:inline-flex;align-items:center}
 .tstrip .unit{display:inline-flex;align-items:center;flex:none}
 @media (min-width:641px){.path .tstrip{flex-wrap:wrap;row-gap:8px;max-width:100%;padding-right:4px} .path:has(.tstrip){min-width:0}}
+.tstrip .ar{margin:0 4px}
 .tstrip .pair{display:inline-flex;gap:3px}
 .tstrip .pair:has(.at){gap:6px}
 .tstrip .at+.w,.tstrip .pair:has(.at)+.w{margin-left:5px;width:11px}
@@ -5387,7 +5388,8 @@ function teamPath(run) {
     const worker = leads.findIndex(lead => !lead.attempts[0].fusionPass && lead.attempts[0].outcome === 'ok');
     if (members.length) units[Math.max(worker, 0)].push(el('span', { class: 'w two' + (members[0].outcome === 'ok' ? '' : ' off') }), badge(members[0]));
   } else if (members.length) units[0].unshift(el('span', { class: 'pair' }, members.map(member => badge(member))),
-    el('span', { class: 'w' + (members.some(member => member.outcome === 'ok') ? '' : ' off') }));
+    // A run cancelled before the lead started has nobody to join.
+    leads.length ? el('span', { class: 'w' + (members.some(member => member.outcome === 'ok') ? '' : ' off') }) : null);
   const spoken = teamOrder(run, members, leads).map(({ label, text }) => `${label} ${text.toLowerCase()}`).join(', ');
   return el('span', { class: 'path', role: 'img', 'aria-label': spoken },
     el('span', { class: 'tstrip' }, units.map(unit => el('span', { class: 'unit' }, unit))));
@@ -5421,9 +5423,13 @@ function teamBlock(run, events = []) {
         used === undefined ? '—' : tokens(used), el('span', { class: 'sr-only' }, ' tokens')),
       el('span', { class: 'oc' }, chip(text, tone, member?.outcome === 'ok' ? '' : reason)));
   };
-  const answers = events.filter(event => event.type === 'fusion_member' && event.answer).map(event => {
+  const finished = events.filter(event => event.type === 'fusion_member' && event.outcome === 'ok');
+  const unsaved = finished.some(event => !event.answer);
+  const answers = finished.filter(event => event.answer).map(event => {
     const label = memberLabel(event.role, event.member - 1);
-    const answer = messageBox(event.answer, `${heading}-answer-${event.member}-full`);
+    // The reviewer's chip already gives its verdict.
+    const text = event.role === 'reviewer' ? event.answer.replace(/\n\W*VERDICT:\W*(CLEAN|PROBLEMS)\W*$/i, '') : event.answer;
+    const answer = messageBox(text, `${heading}-answer-${event.member}-full`);
     answer.id = `${heading}-answer-${event.member}`;
     const control = button(event.role === 'reviewer' ? 'Reviewer’s notes' : `${label}’s answer`, () => {
       setRunDisclosure(control, answer, answer.hidden, true);
@@ -5436,7 +5442,9 @@ function teamBlock(run, events = []) {
     el('div', { class: 'tmb-h' }, el('h3', { id: heading }, 'Team'), runTag(run),
       total !== undefined && el('span', { class: 'sum' }, tokens(total) + ' tokens')),
     el('ul', { class: 'tmrs', role: 'list' }, teamOrder(run, members, leads).map(row)),
-    answers.length > 0 && el('div', { class: 'ansbox' }, answers));
+    finished.length > 0 && el('div', { class: 'ansbox' }, answers, unsaved && el('p', { class: 'muted small' }, run.fusion.mode === 'review'
+      ? 'Reviewer’s notes aren’t saved, because they can quote your changes or the issue.'
+      : 'Members’ answers aren’t saved, because they can quote the issue.')));
 }
 
 async function saveAccountNow(account, focusId) {

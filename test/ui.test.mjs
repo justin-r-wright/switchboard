@@ -5321,7 +5321,13 @@ test('Runs and Analytics show a Fusion run as a team', () => {
   assert.match(row, /Panel.*Partial.*Member B capped/);
   const block = nodeText(evaluate(`teamBlock(${partial}, [{ type: 'fusion_member', member: 1, role: 'member', outcome: 'ok', answer: 'Clear the timer first.' }])`));
   assert.match(block, /Member A.*20s.*Answered.*Member B.*5s.*Capped.*Lead.*40s.*Completed.*Member A’s answer.*Clear the timer first\./s);
-  assert.doesNotMatch(block, /Member B’s answer/);
+  assert.doesNotMatch(block, /Member B’s answer|aren’t saved/);
+  // Someone who finished without a saved answer gets a reason. A capped member, or an expired timeline, doesn't.
+  const team = (item, ...events) => nodeText(evaluate(`teamBlock(${item}, ${JSON.stringify(events.map(event => ({ type: 'fusion_member', member: 1, ...event })))})`));
+  const answered = { role: 'member', outcome: 'ok' };
+  assert.equal(team(partial, answered, { ...answered, member: 2 }).match(/Members’ answers aren’t saved, because they can quote the issue\./g).length, 1);
+  assert.doesNotMatch(team(partial, { role: 'member', outcome: 'cap' }), /aren’t saved/);
+  assert.doesNotMatch(team(partial), /aren’t saved/);
   const names = item => evaluate(`teamNames(${item}, attempt => attempt.model)`);
   assert.equal(names(partial), 'opus + astra, led by opus');
   // An arrow appears only when a backup took over from the lead.
@@ -5336,6 +5342,13 @@ test('Runs and Analytics show a Fusion run as a team', () => {
   const full = review([claude(0, 20), again(claude(30, 60))]);
   assert.match(nodeText(evaluate(`teamBlock(${full}, [{ type: 'fusion_member', member: 1, role: 'reviewer', outcome: 'ok', answer: 'Wrong total.' }])`)),
     /Lead.*50s.*Completed.*Reviewer.*10s.*Found problems.*Reviewer’s notes.*Wrong total\./s);
+  const reviewed = { role: 'reviewer', outcome: 'ok' };
+  assert.match(team(full, reviewed), /Reviewer’s notes aren’t saved, because they can quote your changes or the issue\./);
+  assert.doesNotMatch(team(full, { ...reviewed, outcome: 'timeout' }), /aren’t saved/);
+  const notes = team(full, { ...reviewed, answer: 'Wrong total.\n**VERDICT: PROBLEMS**' });
+  assert.match(notes, /Wrong total\./);
+  assert.doesNotMatch(notes, /VERDICT|aren’t saved/);
+  assert.match(team(full, { ...reviewed, answer: 'Wrong total.\nVERDICT: MOSTLY CLEAN' }), /VERDICT: MOSTLY CLEAN/, 'an unclear verdict stays');
   assert.equal(evaluate(`teamPath(${full}).getAttribute('aria-label')`), 'Lead completed, Reviewer found problems');
   assert.equal(names(full), 'opus, reviewed by astra');
   const backup = review([claude(0, 20), again(claude(30, 40, 'cap')), { ...again(codex(40, 60)), routeIndex: 1 }]);
@@ -5353,6 +5366,15 @@ test('Runs and Analytics show a Fusion run as a team', () => {
     return found;
   };
   const cancel = item => JSON.stringify({ ...JSON.parse(item), outcome: 'failed', cancelled: true });
+  // Members are only joined to a lead that started.
+  const wires = item => {
+    let count = 0;
+    const visit = node => { if (/^w( |$)/.test(node?.className ?? '')) count++; node?.children?.forEach(visit); };
+    visit(evaluate(`teamPath(${item})`));
+    return count;
+  };
+  assert.equal(wires(cancel(run('solo', 'Run cancelled', [member(claude(0, 20)), member(codex(0, 5, 'other'), 'cancelled')], []))), 0);
+  assert.equal(wires(partial), 1);
   assert.deepEqual(badges(cancel(run('solo', 'Run cancelled', [member(claude(0, 20)), member(codex(0, 5, 'other'), 'cancelled')], []))), ['at ok', 'at stop']);
   assert.deepEqual(badges(cancel(run('full', undefined, [member(claude(0, 20)), member(codex(0, 5))], [claude(20, 30, 'other')]))), ['at ok', 'at ok', 'at stop']);
   assert.deepEqual(badges(run('partial', 'Member B failed', [member(claude(0, 20)), member(codex(0, 5, 'other'))], [claude(20, 60)])), ['at ok', 'at other', 'at ok']);
