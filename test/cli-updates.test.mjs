@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { fakeAgySignIn } from './fixtures/agy.mjs';
-import { detectMethod, lookupLatest } from '../dist/cli-versions.js';
+import { brewFailure, detectMethod, lookupLatest, plainTerminalText } from '../dist/cli-versions.js';
 import { saveConfig } from '../dist/config.js';
 import { runClass } from '../dist/router.js';
 import { activeRuns, statePath } from '../dist/state.js';
@@ -107,7 +107,7 @@ test('CLI latest lookup uses bounded official endpoints and the isolated agy upd
   globalThis.fetch = async (url, options) => {
     const [expected, data] = values.shift();
     assert.equal(url, expected);
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     assert.ok(options.signal instanceof AbortSignal);
     return typeof data === 'string' ? new Response(data) : Response.json(data);
   };
@@ -117,7 +117,14 @@ test('CLI latest lookup uses bounded official endpoints and the isolated agy upd
   assert.deepEqual(await lookupLatest({ bin: '/Caskroom/codex/1.0.0/codex', provider: 'codex' }), { method: 'brew-cask', latest: '1.4.4' });
   assert.equal(values.length, 0);
   globalThis.fetch = async () => new Response(' '.repeat(1024 * 1024 + 1));
-  await assert.rejects(lookupLatest({ bin: '/lib/node_modules/codex/index.js', provider: 'codex' }), /exceeded 1 MB/);
+  await assert.rejects(lookupLatest({ bin: '/lib/node_modules/codex/index.js', provider: 'codex' }),
+    { message: 'registry.npmjs.org sent more than 1 MB for the update check. Switchboard may need an update.' });
+  globalThis.fetch = async () => Response.json({ beta: '1.5.0' });
+  await assert.rejects(lookupLatest({ bin: '/lib/node_modules/codex/index.js', provider: 'codex' }),
+    { message: "registry.npmjs.org didn't return a version for the update check. Switchboard may need an update." });
+  globalThis.fetch = async () => new Response('class OpencodeV2 < Formula\nend');
+  await assert.rejects(lookupLatest({ bin: '/Cellar/opencode-v2/2.4.3/bin/opencode', provider: 'opencode-go' }),
+    { message: "raw.githubusercontent.com didn't return a version for the update check. Switchboard may need an update." });
 
   const agy = account('agy', 'agy');
   const tool = { account: agy, bin: '/bin/fixture', provider: 'agy' };
@@ -126,6 +133,98 @@ test('CLI latest lookup uses bounded official endpoints and the isolated agy upd
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'update_status.json'), JSON.stringify({ success: false, message: 'fixture error' }));
   assert.deepEqual(await lookupLatest(tool), { method: 'self', selfStatus: { success: false, message: 'fixture error' } });
+});
+
+test('CLI latest lookup follows same-site redirects, including a moved OpenCode tap', async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const moved = (location, status = 301) => new Response(null, { status, headers: { Location: location } });
+  const routes = new Map([
+    ['https://raw.githubusercontent.com/anomalyco/homebrew-tap/master/opencode-v2.rb',
+      () => moved('https://raw.githubusercontent.com/anomalyco/homebrew-tap-renamed/master/opencode-v2.rb')],
+    ['https://raw.githubusercontent.com/anomalyco/homebrew-tap-renamed/master/opencode-v2.rb',
+      () => new Response('class OpencodeV2 < Formula\n  version "2.6.0"\nend')],
+    ['https://formulae.brew.sh/api/formula/opencode.json', () => moved('/api/formula/opencode-ai.json', 308)],
+    ['https://formulae.brew.sh/api/formula/opencode-ai.json', () => Response.json({ versions: { stable: '1.9.0' } })],
+  ]);
+  const requested = [];
+  globalThis.fetch = async (url, options) => {
+    requested.push(url);
+    assert.equal(options.redirect, 'manual');
+    return routes.get(url)?.() ?? new Response(null, { status: 404 });
+  };
+  assert.deepEqual(await lookupLatest({ bin: '/Cellar/opencode-v2/2.4.3/bin/opencode', provider: 'opencode-go' }), { method: 'brew', latest: '2.6.0' });
+  assert.deepEqual(await lookupLatest({ bin: '/Cellar/opencode/1.0.0/bin/opencode', provider: 'opencode-go' }), { method: 'brew', latest: '1.9.0' });
+  assert.equal(requested.length, 4);
+
+  const opencode = { bin: '/Cellar/opencode/1.0.0/bin/opencode', provider: 'opencode-go' };
+  for (const location of ['https://example.com/opencode.json', 'http://formulae.brew.sh/api/formula/opencode.json']) {
+    routes.set('https://formulae.brew.sh/api/formula/opencode.json', () => moved(location));
+    await assert.rejects(lookupLatest(opencode),
+      { message: "formulae.brew.sh redirected the update check to an address Switchboard won't follow." });
+  }
+  routes.set('https://formulae.brew.sh/api/formula/opencode.json', () => new Response(null, { status: 302 }));
+  await assert.rejects(lookupLatest(opencode), { message: 'formulae.brew.sh sent a redirect without a valid address.' });
+  routes.set('https://formulae.brew.sh/api/formula/opencode.json', () => moved('/api/formula/opencode.json'));
+  await assert.rejects(lookupLatest(opencode), { message: 'formulae.brew.sh redirected the update check too many times.' });
+});
+
+test('CLI latest lookup names the real cause when a check fails', async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const claude = { bin: '/fixture/.local/share/claude/versions/2.1.0', provider: 'claude' };
+  const failWith = cause => { globalThis.fetch = async () => { throw new TypeError('fetch failed', { cause }); }; };
+  const certificate = Object.assign(new Error('unable to get local issuer certificate'), { code: 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY' });
+  failWith(certificate);
+  await assert.rejects(lookupLatest(claude), {
+    message: "Couldn't verify the certificate for registry.npmjs.org (UNABLE_TO_GET_ISSUER_CERT_LOCALLY). " +
+      "Check your proxy and any SSL_CERT_FILE in Switchboard's environment, then restart Switchboard.",
+  });
+  failWith(Object.assign(new Error('getaddrinfo ENOTFOUND registry.npmjs.org'), { code: 'ENOTFOUND' }));
+  await assert.rejects(lookupLatest(claude), { message: "Couldn't find registry.npmjs.org. Check your internet connection." });
+  failWith(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }));
+  await assert.rejects(lookupLatest(claude),
+    { message: "Couldn't connect to registry.npmjs.org (ECONNREFUSED). Check your internet connection or proxy." });
+  failWith(new Error('other side closed'));
+  await assert.rejects(lookupLatest(claude), { message: "Couldn't reach registry.npmjs.org: other side closed. Check your internet connection or proxy." });
+  globalThis.fetch = async () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); };
+  await assert.rejects(lookupLatest(claude), { message: "registry.npmjs.org didn't answer within 5 seconds. Try again later." });
+  globalThis.fetch = async () => new Response('missing', { status: 404 });
+  await assert.rejects(lookupLatest(claude), { message: 'registry.npmjs.org returned HTTP 404. Switchboard may need an update.' });
+  globalThis.fetch = async () => new Response('slow down', { status: 429 });
+  await assert.rejects(lookupLatest(claude), { message: 'registry.npmjs.org returned HTTP 429. Try again later.' });
+  globalThis.fetch = async () => new Response('busy', { status: 503 });
+  await assert.rejects(lookupLatest(claude), { message: 'registry.npmjs.org returned HTTP 503. Try again later.' });
+});
+
+test('CLI versions shows the named cause on the settings card', async t => {
+  const { account } = isolate(t);
+  saveConfig({ version: 1, classes: [], accounts: [account('codex', 'codex')] });
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async (url, options) => {
+    if (String(url).startsWith('http://127.0.0.1:')) return originalFetch(url, options);
+    throw new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' }) });
+  };
+  const { versions } = await serve(t, tool => lookupLatest({ ...tool, bin: '/lib/node_modules/@openai/codex/bin/codex' }));
+  const [codex] = (await versions('POST')).tools;
+  assert.equal(codex.installed, '1.0.0');
+  assert.equal(codex.latest, undefined);
+  assert.equal(codex.error, "Couldn't find registry.npmjs.org. Check your internet connection.");
+});
+
+test('Switchboard treats an empty SSL_CERT_FILE or SSL_CERT_DIR as unset', () => {
+  const cli = new URL('../dist/cli.js', import.meta.url).href;
+  const script = `await import(${JSON.stringify(cli)}); ` +
+    "console.log(JSON.stringify(['SSL_CERT_FILE', 'SSL_CERT_DIR', 'SSL_CERT_KEEP'].map(name => process.env[name] ?? null)))";
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', script, '--', 'switchboard', '--version'], {
+    env: { ...process.env, SSL_CERT_FILE: '', SSL_CERT_DIR: '', SSL_CERT_KEEP: '' }, encoding: 'utf8',
+  });
+  assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), [null, null, '']);
+  const kept = execFileSync(process.execPath, ['--input-type=module', '-e', script, '--', 'switchboard', '--version'], {
+    env: { ...process.env, SSL_CERT_FILE: '/fixture/cert.pem', SSL_CERT_DIR: '/fixture/certs' }, encoding: 'utf8',
+  });
+  assert.deepEqual(JSON.parse(kept.trim().split('\n').at(-1)).slice(0, 2), ['/fixture/cert.pem', '/fixture/certs']);
 });
 
 test('CLI versions deduplicate realpaths, cache lookups and flag only eligible updates', async t => {
@@ -491,4 +590,131 @@ if (process.argv[2] === '--version') {
   assert.ok(childPathEntries.length > 0);
   assert.ok(childPathEntries.every(entry => entry.length > 0 && entry.startsWith('/')));
   assert.deepEqual(childPathEntries, [absDir, join(root, 'bin')]);
+});
+
+const untrustedTapOutput = readFileSync(new URL('./fixtures/opencode-upgrade-untrusted-tap.txt', import.meta.url), 'utf8');
+
+test('CLI update output drops terminal escape codes and spinner redraws from captured clack output', () => {
+  assert.match(untrustedTapOutput, /\x1b\[\?25l/);
+  assert.match(untrustedTapOutput, /\x1b\[\?25h/);
+  const plain = plainTerminalText(untrustedTapOutput);
+  assert.doesNotMatch(plain, /[\x00-\x08\x0b-\x1f\x7f\x9b]|\[\?25[lh]/);
+  assert.deepEqual(plain.split('\n').slice(0, 10), [
+    '┌  Upgrade', '│', '●  Using method: brew', '│', '●  From 2.5.1 → 2.6.4', '│',
+    '■  Upgrade failed', '│', '■  Homebrew could not install OpenCode', '│',
+  ]);
+  assert.match(plain, /│ {2}Command {2}brew upgrade anomalyco\/tap\/opencode-v2\n/);
+  assert.equal(plainTerminalText('a\x1b]8;;https://example.test\x07link\x1b]8;;\x07 b\r\n\x1b[1;31mred\x1b[0m\tx'),
+    'alink b\nred\tx');
+  assert.equal(plainTerminalText('50%\r100%\ndone\r'), '100%\ndone');
+});
+
+test('Homebrew failures name the untrusted tap from brew output and never trust an unsafe name', () => {
+  assert.deepEqual(brewFailure(plainTerminalText(untrustedTapOutput)), {
+    reason: 'Refusing to load formula anomalyco/tap/opencode-v2 from untrusted tap anomalyco/tap. ' +
+      'Run `brew trust --formula anomalyco/tap/opencode-v2` or `brew trust anomalyco/tap` to trust it.',
+    trust: { tap: 'anomalyco/tap', command: 'brew trust anomalyco/tap' },
+  });
+  assert.deepEqual(brewFailure('Error: Refusing to load cask example/tools.v2/thing from untrusted tap example/tools.v2.\n'),
+    { reason: 'Refusing to load cask example/tools.v2/thing from untrusted tap example/tools.v2.',
+      trust: { tap: 'example/tools.v2', command: 'brew trust example/tools.v2' } });
+  assert.deepEqual(brewFailure('Error: Refusing to load formula x/y/z from untrusted tap x/y;touch$IFS/tmp/p.\n'),
+    { reason: 'Refusing to load formula x/y/z from untrusted tap x/y;touch$IFS/tmp/p.' });
+  assert.deepEqual(brewFailure('==> Upgrading 1 outdated package\nError: No such file or directory @ rb_sysopen\n\nmore'),
+    { reason: 'No such file or directory @ rb_sysopen' });
+  assert.deepEqual(brewFailure('Homebrew could not install OpenCode'), {});
+});
+
+function brewInstalledOpenCode(root, tap) {
+  const prefix = join(root, 'homebrew');
+  const bin = join(prefix, 'Cellar', 'opencode-v2', '2.5.1', 'bin', 'opencode');
+  const state = join(root, 'brew-fixture');
+  mkdirSync(join(prefix, 'bin'), { recursive: true });
+  mkdirSync(join(bin, '..'), { recursive: true });
+  mkdirSync(state);
+  const trusted = `const trusted = () => {
+  const home = process.env.XDG_CONFIG_HOME ? join(process.env.XDG_CONFIG_HOME, 'homebrew') : join(process.env.HOME, '.homebrew');
+  return existsSync(join(home, 'trust.json')) && JSON.parse(readFileSync(join(home, 'trust.json'), 'utf8')).trustedtaps?.includes(${JSON.stringify(tap)});
+};`;
+  writeFileSync(bin, `#!/usr/bin/env node
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+${trusted}
+const state = ${JSON.stringify(state)};
+const read = (name, fallback) => existsSync(join(state, name)) ? readFileSync(join(state, name), 'utf8') : fallback;
+if (process.argv[2] === '--version') console.log(read('version', '2.5.1'));
+else if (process.argv[2] === 'upgrade') {
+  appendFileSync(join(state, 'upgrade.jsonl'), JSON.stringify({ XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }) + '\\n');
+  if (!trusted()) {
+    process.stdout.write(read('mode', '') === 'bare'
+      ? '\\x1b[?25l│\\n■  Upgrade failed\\n\\x1b[?25h│\\n■  Homebrew could not install OpenCode\\n'
+      : ${JSON.stringify(untrustedTapOutput.replaceAll('anomalyco/tap', tap))});
+    process.exit(1);
+  }
+  writeFileSync(join(state, 'version'), '2.6.4');
+  console.log('Upgrade complete');
+}
+`, { mode: 0o755 });
+  writeFileSync(join(prefix, 'bin', 'brew'), `#!/usr/bin/env node
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+${trusted}
+appendFileSync(${JSON.stringify(join(state, 'brew.jsonl'))}, JSON.stringify({
+  args: process.argv.slice(2), noAutoUpdate: process.env.HOMEBREW_NO_AUTO_UPDATE,
+}) + '\\n');
+if (process.argv[2] !== 'info' || trusted()) process.exit(0);
+console.error('Error: Refusing to load formula ${tap}/opencode-v2 from untrusted tap ${tap}.');
+console.error('Run \`brew trust --formula ${tap}/opencode-v2\` or \`brew trust ${tap}\` to trust it.');
+process.exit(1);
+`, { mode: 0o755 });
+  const lines = name => existsSync(join(state, name))
+    ? readFileSync(join(state, name), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+  return { bin, state, lines };
+}
+
+function trustTap(tap) {
+  const home = join(process.env.XDG_CONFIG_HOME, 'homebrew');
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, 'trust.json'), JSON.stringify({ trustedtaps: [tap] }));
+}
+
+test('OpenCode update from an untrusted Homebrew tap offers the trust command, and Retry works after trusting', async t => {
+  const { root, account } = isolate(t);
+  const fixture = brewInstalledOpenCode(root, 'example/tools');
+  const go = account('go', 'opencode-go', 'brew', fixture.bin);
+  saveConfig({ version: 1, classes: [], accounts: [go] });
+  const { request, versions } = await serve(t, async () => ({ method: 'brew', latest: '2.6.4' }));
+  assert.equal((await request('cli-update', 'POST', { tool: 'opencode' })).status, 202);
+  const failed = await until(async () => (await versions()).tools[0], row => row.status === 'failed');
+  assert.equal(failed.result.code, 1);
+  assert.deepEqual(failed.result.trust, { tap: 'example/tools', command: 'brew trust example/tools' });
+  assert.match(failed.result.reason, /^Refusing to load formula example\/tools\/opencode-v2 from untrusted tap example\/tools\./);
+  assert.doesNotMatch(failed.result.output, /\x1b|\[\?25[lh]/);
+  assert.match(failed.result.output, /■ {2}Homebrew could not install OpenCode\n│\n│ {2}Error: Refusing to load formula/);
+  // brew's error was in OpenCode's output, so Switchboard didn't run brew at all, and it never runs brew trust.
+  assert.deepEqual(fixture.lines('brew.jsonl'), []);
+  // The update reads your own Homebrew settings, not the OpenCode account's config folder.
+  assert.deepEqual(fixture.lines('upgrade.jsonl'), [{ XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }]);
+
+  trustTap('example/tools');
+  assert.equal((await request('cli-update', 'POST', { tool: 'opencode' })).status, 202);
+  const done = await until(async () => (await versions()).tools[0], row => row.status === 'done');
+  assert.deepEqual([done.result.from, done.result.to, done.result.trust, done.result.reason], ['2.5.1', '2.6.4', undefined, undefined]);
+});
+
+test('A Homebrew update that hides brew\'s error asks brew info, read-only, for the reason', async t => {
+  const { root, account } = isolate(t);
+  const fixture = brewInstalledOpenCode(root, 'example/tools');
+  writeFileSync(join(fixture.state, 'mode'), 'bare');
+  const go = account('go', 'opencode-go', 'brew', fixture.bin);
+  saveConfig({ version: 1, classes: [], accounts: [go] });
+  const { request, versions } = await serve(t, async () => ({ method: 'brew', latest: '2.6.4' }));
+  assert.equal((await request('cli-update', 'POST', { tool: 'opencode' })).status, 202);
+  const failed = await until(async () => (await versions()).tools[0], row => row.status === 'failed');
+  assert.deepEqual(failed.result.trust, { tap: 'example/tools', command: 'brew trust example/tools' });
+  assert.match(failed.result.reason, /from untrusted tap example\/tools\./);
+  assert.equal(failed.result.output, '│\n■  Upgrade failed\n│\n■  Homebrew could not install OpenCode\n\n' +
+    'brew info opencode-v2\nError: Refusing to load formula example/tools/opencode-v2 from untrusted tap example/tools.\n' +
+    'Run `brew trust --formula example/tools/opencode-v2` or `brew trust example/tools` to trust it.');
+  assert.deepEqual(fixture.lines('brew.jsonl'), [{ args: ['info', 'opencode-v2'], noAutoUpdate: '1' }]);
 });
