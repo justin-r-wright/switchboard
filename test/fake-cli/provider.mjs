@@ -259,7 +259,8 @@ if (provider === 'claude') {
     five_hour: { utilization: 10, resets_at: resetsIn(1) },
     model_scoped: [{ display_name: 'Haiku', utilization: 25 }],
   } : undefined;
-  const probe = args.includes('--no-session-persistence');
+  // Fusion's read-only turns aren't saved either, but unlike a probe they pre-approve their tools.
+  const probe = args.includes('--no-session-persistence') && !args.includes('--allowedTools');
   const settingsPath = switchArgs('--settings');
   const settings = settingsPath ? JSON.parse(readFileSync(settingsPath, 'utf8')) : {};
   function readMcpArg() {

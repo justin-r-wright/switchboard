@@ -107,7 +107,7 @@ The lead normally posts its result, opens the pull request and updates the issue
 
 Members and reviewers read the same files the lead can, so what they read goes to their provider. In Review, so do the Git changes, **including any secrets in them**. If the CLI doesn't confirm its read-only limits, Switchboard stops that model and records an alarm.
 
-They can't run the Multica CLI. For a Multica task, Switchboard gives them the issue, its parent and recent comments, up to 64 KiB. That text, and the Git changes given to a reviewer, stay out of Switchboard's logs and timelines. An answer or a Codex error can quote them, so when a model was given either:
+They can't run the Multica CLI. For a Multica task, Switchboard gives them the issue, its parent and recent comments, up to 64 KiB. That text, and the Git changes given to a reviewer, stay out of Switchboard's logs and timelines, and neither CLI saves a member's or reviewer's conversation. An answer or a Codex error can quote them, so when a model was given either:
 
 - Its answer goes to the lead but isn't saved, so it doesn't appear in Runs. For Review, that's any run that changed files in Git. Runs still says whether the reviewer found problems.
 - A Codex failure is recorded without Codex's own error message.

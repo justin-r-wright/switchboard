@@ -188,6 +188,7 @@ body:has(#savebar:not([hidden])) .toast{bottom:72px}
 .at.ok::after{content:"✓";background:var(--ok)}
 .at.cap::after{content:"!";background:var(--warn)}
 .at.other::after{content:"✕";background:var(--risk)}
+.at.stop::after{content:"✕";background:var(--muted)}
 .at.skip{opacity:.45;outline:1px dashed var(--muted);outline-offset:1px}
 .attempts{grid-column:1/-1;margin:var(--s1) 0 var(--s2) 30px;border:1px solid var(--line);border-radius:var(--r1);overflow:hidden}
 .ar2{display:grid;grid-template-columns:22px 150px minmax(170px,1fr) 64px 96px minmax(160px,1.2fr) 90px;gap:var(--s3);align-items:center;padding:6px var(--s3);font-size:var(--fs-1);border-top:1px solid var(--line)}
@@ -5219,6 +5220,8 @@ function fusionLine(cls) {
     return [saved.classes.find(item => item.name === classOrigins.get(cls))?.fusion
       ? 'One model runs each request. Saving removes this team.' : 'One model runs each request, using the routes above.'];
   }
+  // A saved route can still take over. It isn't on the team, and the lead's card names it.
+  if (teamSeats(fusion).every(({ seat }) => seatOut(seat))) return ['The whole team is out for now.'];
   if (fusion.mode === 'review') return ['The lead does the work, a reviewer checks it, and the lead fixes problems once.'];
   if (fusion.members.every(seatOut)) return ['Both members are out, so the lead works alone for now.'];
   return ['Two models answer separately. The lead compares them, then does the job.'];
@@ -5371,7 +5374,7 @@ function teamOrder(run, members, leads) {
 function teamPath(run) {
   const { members, leads } = teammates(run);
   const badge = ({ outcome, last, label, reason }, lead) => {
-    const tone = { ok: 'ok', cap: 'cap', outage: 'cap', skipped: 'cap', timeout: 'cap' }[outcome] ?? 'other';
+    const tone = { ok: 'ok', cap: 'cap', outage: 'cap', skipped: 'cap', timeout: 'cap', cancelled: 'stop' }[outcome] ?? 'other';
     const icon = tile(last?.provider, !lead, true) ?? el('span', { class: 'pv sm' });
     if (lead) icon.classList.add('big');
     return el('span', { class: 'at ' + tone, title: `${label}${last ? ` · ${last.account}` : ''} — ${reason ?? ''}` }, icon);
@@ -6464,6 +6467,11 @@ function openInMultica(run, compact = false) {
     compact ? null : 'Open in Multica ', el('span', { 'aria-hidden': 'true' }, '↗'));
 }
 
+// An attempt after a successful one is the lead's turn after a review, not a failover.
+function hadFailover(run) {
+  return run.attempts.slice(0, -1).some(attempt => attempt.outcome !== 'ok');
+}
+
 function runsPage() {
   const header = historyHeader('Runs', el('span', { class: 'muted small' }, 'last 200'));
   if (runError) return el('div', {}, header, banner(runError));
@@ -6523,7 +6531,7 @@ function runsPage() {
     const matching = runs.filter(run =>
       (!runFilters.class || runFilters.class === run.class) &&
       (!runFilters.agent || runFilters.agent === agentKey(run)) &&
-      (!runFilters.failover || run.attempts.filter(attempt => !attempt.fusionPass).length > 1));
+      (!runFilters.failover || hadFailover(run)));
     const counts = { all: matching.length, ok: 0, failed: 0, review: 0 };
     for (const run of matching) counts[run.outcome]++;
     for (const [value, countNode] of resultCounts) countNode.textContent = counts[value];

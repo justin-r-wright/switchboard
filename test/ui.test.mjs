@@ -5264,6 +5264,48 @@ test('an empty Fusion seat blocks saving, and deleting a group leaves its seat o
   assert.deepEqual(json('go.fusion.members[0]'), { model: 'haiku', effort: 'high', account: 'claude-a' });
 });
 
+test('Panel and Review say when the whole team is out, even if a saved route can take over', () => {
+  const { evaluate, json } = fusionUi();
+  const line = states => {
+    evaluate(`teamSeats(one.fusion).forEach(({ seat }, index) => seatStatuses.set(seat, { state: ${JSON.stringify(states)}[index] }))`);
+    return nodeText(evaluate('fusionLine(one)')[0]);
+  };
+  evaluate('setFusion(one, "panel")');
+  assert.equal(line(['capped', 'ready', 'capped']), 'Two models answer separately. The lead compares them, then does the job.');
+  assert.equal(line(['capped', 'capped', 'ready']), 'Both members are out, so the lead works alone for now.');
+  assert.equal(line(['capped', 'capped', 'unchecked']), 'Both members are out, so the lead works alone for now.');
+  assert.equal(line(['capped', 'capped', 'capped']), 'The whole team is out for now.');
+  // A saved route isn't on the team, so the line stays true. The lead's card names the route that takes over.
+  evaluate(`statuses = ['capped', 'ready', 'capped'].map(state => ({ state }))`);
+  assert.equal(json('nextRoute(one)'), 1);
+  assert.equal(nodeText(evaluate('fusionLine(one)')[0]), 'The whole team is out for now.');
+  assert.match(nodeText(evaluate('teamDiagram(one, "classes[0]")')), /Route 2 leads for now/);
+
+  evaluate('setFusion(one, "review")');
+  assert.match(line(['ready', 'capped']), /^The lead does the work, a reviewer checks it/);
+  assert.match(line(['capped', 'ready']), /^The lead does the work, a reviewer checks it/);
+  assert.equal(line(['capped', 'capped']), 'The whole team is out for now.');
+});
+
+test('Had failover shows a finishing turn that caps and hands off, but not the lead’s routine second turn', () => {
+  const { evaluate } = loadUi();
+  const attempt = (account, outcome, fusionPass) => ({ provider: 'claude', account, outcome, fusionPass });
+  const failedOver = (...attempts) => evaluate(`hadFailover(${JSON.stringify({ attempts })})`);
+  const [worked, finished] = [attempt('lead', 'ok'), attempt('lead', 'ok', 'finish')];
+  const capped = attempt('lead', 'cap', 'finish');
+  // Without Fusion, any second attempt is a failover.
+  assert.equal(failedOver(worked), false);
+  assert.equal(failedOver(attempt('lead', 'cap'), attempt('spare', 'ok')), true);
+  assert.equal(failedOver(attempt('lead', 'skipped'), attempt('spare', 'other')), true);
+  // A review, whether or not the lead could finish the fixes.
+  assert.equal(failedOver(worked, finished), false);
+  assert.equal(failedOver(worked, capped), false);
+  // A backup in the finishing turn, or in the first one.
+  assert.equal(failedOver(worked, capped, attempt('spare', 'ok', 'finish')), true);
+  assert.equal(failedOver(attempt('lead', 'cap'), attempt('spare', 'ok'), attempt('spare', 'ok', 'finish')), true);
+  assert.equal(failedOver(), false);
+});
+
 test('Runs and Analytics show a Fusion run as a team', () => {
   const { evaluate } = loadUi();
   const at = second => new Date(Date.parse('2026-01-01T00:00:00Z') + second * 1000).toISOString();
@@ -5302,4 +5344,16 @@ test('Runs and Analytics show a Fusion run as a team', () => {
   const unreviewed = JSON.parse(review([claude(0, 20)]));
   Object.assign(unreviewed.fusion, { result: 'solo', members: [{ ...reviewer, outcome: 'cap', reason: 'capped' }] });
   assert.equal(names(JSON.stringify(unreviewed)), 'opus', 'a reviewer that capped reviewed nothing');
+
+  // Someone stopped by a cancelled run didn't fail, so their badge is grey like "Stopped" in the open run.
+  const badges = item => {
+    const found = [];
+    const visit = node => { if (/^at /.test(node?.className ?? '')) found.push(node.className); node?.children?.forEach(visit); };
+    visit(evaluate(`teamPath(${item})`));
+    return found;
+  };
+  const cancel = item => JSON.stringify({ ...JSON.parse(item), outcome: 'failed', cancelled: true });
+  assert.deepEqual(badges(cancel(run('solo', 'Run cancelled', [member(claude(0, 20)), member(codex(0, 5, 'other'), 'cancelled')], []))), ['at ok', 'at stop']);
+  assert.deepEqual(badges(cancel(run('full', undefined, [member(claude(0, 20)), member(codex(0, 5))], [claude(20, 30, 'other')]))), ['at ok', 'at ok', 'at stop']);
+  assert.deepEqual(badges(run('partial', 'Member B failed', [member(claude(0, 20)), member(codex(0, 5, 'other'))], [claude(20, 60)])), ['at ok', 'at other', 'at ok']);
 });
