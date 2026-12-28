@@ -1,4 +1,4 @@
-import { duration, type FusionEvent } from '../fusion.js';
+import { duration, memberName, type FusionEvent } from '../fusion.js';
 import { redact, redacted } from '../redact.js';
 
 const truncated = '… [truncated]';
@@ -46,7 +46,7 @@ export function displayOutput(value: unknown, limit = 4096): string {
 }
 
 export function fusionTitle({ member, model, effort }: Extract<FusionEvent, { type: 'start' }>): string {
-  return displayOutput(`Panel member ${member} · ${model} · ${effort ?? 'default'}`, 120);
+  return displayOutput(`${memberName(member)} · ${model} · ${effort ?? 'default'}`, 120);
 }
 
 export function fusionText(event: Exclude<FusionEvent, { type: 'start' }>): string {

@@ -39,6 +39,9 @@ Then do the job yourself and answer as you normally would. Mention the advisers 
 
 const noBackground = '[Switchboard Fusion] The request above refers to an issue, but its text wasn\'t available to you. Say so if that limits your answer.';
 
+/** Letters, because routes use numbers and there a number means order. */
+export const memberName = (member: number) => `Member ${'AB'[member - 1]}`;
+
 export function clipBytes(value: string, limit: number, note: string): string {
   const bytes = Buffer.from(value);
   if (bytes.length <= limit) return value;
@@ -65,7 +68,7 @@ export function fusionLines({ fusion }: Pick<RunLog, 'fusion'>): string[] {
       const route = last ? `${last.provider}/${last.account}/${last.modelRan ?? last.model} ${last.effortRan ?? last.effort ?? 'default'}` : 'not started';
       const tokens = Object.entries(totalCounts(attempts.map(attempt => attempt.tokens ?? {})))
         .map(([key, count]) => `${count} ${names[key as keyof typeof names]}`).join(', ');
-      return `  ${role}${role === 'member' ? ` ${index + 1}` : ''}: ${route} — ${outcome}: ${reason}, ` +
+      return `  ${role === 'member' ? memberName(index + 1) : 'Reviewer'}: ${route} — ${outcome}: ${reason}, ` +
         `${duration(Date.parse(ended) - Date.parse(started))}, ${tokens ? `tokens ${tokens}` : 'no tokens reported'}`;
     })];
 }
@@ -147,7 +150,7 @@ export async function runFusion<R>(input: Input<R>): Promise<R | { message: stri
   }
   const dropped = members.findIndex(({ answer }) => !answer);
   if (dropped === -1) settle('full');
-  else settle('partial', `Member ${dropped + 1} ${shortOutcome[members[dropped].log.outcome]}`);
+  else settle('partial', `${memberName(dropped + 1)} ${shortOutcome[members[dropped].log.outcome]}`);
   // Keep the request first: the Claude adapter forwards image attachments only when the prompt starts with it.
   return lead(`${job.prompt}\n\n${leadInstructions}\n${JSON.stringify(answers)}`);
 }

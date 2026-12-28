@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { describePanel, expandRoutes, loadConfig, object, orderedRoutes } from '../config.js';
+import { memberName } from '../fusion.js';
 import { beginBrowserTurn, runInBrowserTurn } from '../adapters/browser-cleanup.js';
 import { readHostMcpConfig } from '../adapters/claude-policy.js';
 import { gitLookupEnv } from '../adapters/process.js';
@@ -383,7 +384,7 @@ async function main() {
             assistant({ type: 'tool_use', id, name: fusionTitle(event), input: {} }, event.model);
           } else if (event.type === 'progress') {
             // Multica stops a run that goes quiet.
-            log(`Panel member ${event.member}: ${fusionText(event)}`);
+            log(`${memberName(event.member)}: ${fusionText(event)}`);
           } else {
             toolResult(members.get(event.member)!, fusionText(event), event.outcome !== 'ok');
           }

@@ -245,7 +245,7 @@ test('a failed member is left out, and with none left the lead gets the original
   await t.test('one capped', async t => {
     const f = team(t, ['cap', 'fusion-b']);
     const { log } = await f.run();
-    assert.deepEqual([log.outcome, log.fusion.result, log.fusion.reason, outcomes(log)], ['ok', 'partial', 'Member 1 capped', ['cap', 'ok']]);
+    assert.deepEqual([log.outcome, log.fusion.result, log.fusion.reason, outcomes(log)], ['ok', 'partial', 'Member A capped', ['cap', 'ok']]);
     assert.deepEqual(advice(f.leads()[0]).map(({ adviser }) => adviser), [2]);
   });
   await t.test('both failing', async t => {
@@ -271,7 +271,7 @@ test('a member past its time limit is stopped and recorded', async t => {
   const f = team(t, ['fusion-hang', 'fusion-b']);
   const { log } = await f.run();
   assert.deepEqual([log.outcome, log.fusion.result, log.fusion.reason, outcomes(log)],
-    ['ok', 'partial', 'Member 1 timed out', ['timeout', 'ok']]);
+    ['ok', 'partial', 'Member A timed out', ['timeout', 'ok']]);
   assert.equal(log.fusion.members[0].reason, 'No answer within 3s');
   assert.equal(alive(f.members().find(turn => turn.mode === 'fusion-hang').pid), false);
   assert.ok(f.events.some(event => event.type === 'progress' && event.member === 1));
@@ -331,8 +331,8 @@ test('the log, timeline and Analytics show each member, and the background stays
 
   const { stdout } = await start(t, f, cli, ['log', '--last', '1']).closed;
   assert.match(stdout, /Fusion panel: full/);
-  assert.match(stdout, /member 1: claude\/m1\/claude-haiku-example low — ok: completed, \d+s, tokens 100 in, 20 out/);
-  assert.match(stdout, /member 2: codex\/m2\/gpt-6\.2-sol xhigh — ok: completed, \d+s, tokens 200 in, 40 out/);
+  assert.match(stdout, /Member A: claude\/m1\/claude-haiku-example low — ok: completed, \d+s, tokens 100 in, 20 out/);
+  assert.match(stdout, /Member B: codex\/m2\/gpt-6\.2-sol xhigh — ok: completed, \d+s, tokens 200 in, 40 out/);
 
   // A host that asks for no content keeps the answers out as well.
   const { log } = await f.run({ omitContent: true, background: async () => { throw new Error('unreadable'); } });
@@ -386,13 +386,13 @@ test('ACP shows each member, runs a follow-up on the lead alone and resumes its 
   assert.match(JSON.stringify(opened), /Panel: gpt-6\.2-sol \+ haiku, led by haiku/);
   assert.equal((await host.ask(sessionId, prompt)).stopReason, 'end_turn');
   const calls = host.updates('tool_call');
-  assert.deepEqual(calls.map(call => call.title).sort(), ['Panel member 1 · gpt-6.2-sol · xhigh', 'Panel member 2 · haiku · low']);
+  assert.deepEqual(calls.map(call => call.title).sort(), ['Member A · gpt-6.2-sol · xhigh', 'Member B · haiku · low']);
   const seen = member => host.updates('tool_call_update')
-    .filter(update => update.toolCallId === calls.find(call => call.title.startsWith(`Panel member ${member}`)).toolCallId)
+    .filter(update => update.toolCallId === calls.find(call => call.title.startsWith(`Member ${member}`)).toolCallId)
     .map(update => [update.status, update.content[0].content.text]);
-  assert.deepEqual(seen(1)[0], ['in_progress', 'Still working · 0s']);
-  assert.match(seen(1).at(-1).join(' '), /^completed Answered in \d+s$/);
-  assert.match(seen(2).at(-1).join(' '), /^failed No answer: .+[^.]\. Continuing without it\.$/);
+  assert.deepEqual(seen('A')[0], ['in_progress', 'Still working · 0s']);
+  assert.match(seen('A').at(-1).join(' '), /^completed Answered in \d+s$/);
+  assert.match(seen('B').at(-1).join(' '), /^failed No answer: .+[^.]\. Continuing without it\.$/);
 
   assert.equal((await host.ask(sessionId, 'follow-up')).stopReason, 'end_turn');
   assert.equal(host.updates('tool_call').length, 2);
@@ -462,13 +462,13 @@ test('the Claude shim shows members, gives them the issue text once and runs --r
   const lines = await say(prompt);
   const blocks = type => lines.flatMap(line => line.message?.content ?? []).filter(block => block.type === type);
   const uses = blocks('tool_use');
-  assert.deepEqual(uses.map(block => block.name).sort(), ['Panel member 1 · gpt-6.2-sol · xhigh', 'Panel member 2 · haiku · low']);
+  assert.deepEqual(uses.map(block => block.name).sort(), ['Member A · gpt-6.2-sol · xhigh', 'Member B · haiku · low']);
   const results = uses.sort((a, b) => a.name.localeCompare(b.name)).map(use => blocks('tool_result').filter(result => result.tool_use_id === use.id));
   assert.deepEqual(results.map(list => list.length), [1, 1]);
   assert.match(results[0][0].content, /^Answered in \d+s$/);
   assert.match(results[1][0].content, /^No answer: .+ Continuing without it\.$/);
   assert.deepEqual(results.map(([result]) => result.is_error), [false, true]);
-  assert.ok(lines.some(line => line.type === 'log' && line.log.message === 'Panel member 1: Still working · 0s'));
+  assert.ok(lines.some(line => line.type === 'log' && line.log.message === 'Member A: Still working · 0s'));
   assert.equal(lines.filter(line => line.type === 'system' && line.subtype === 'init').length, 1);
 
   const [member] = f.members();
