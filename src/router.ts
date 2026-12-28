@@ -233,17 +233,20 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     return { message: key ? keySignInAgain(missingClassSignIn.name)
       : `${missingClassSignIn.name} needs you to sign in in Switchboard → Connect apps` };
   }
-  if (!job.noTools) {
+  if (!job.noTools && !job.readOnly) {
     const initialAuth = await recordMcpServers(job.hostMcpServers ?? job.mcpServers ?? [], job.platform);
     const missingSignIn = applyMcpSignIns(job.mcpServers ?? [], initialAuth, requiredHostTools).withheld.find(tool => tool.required);
     if (missingSignIn) return { message: signInAgain(missingSignIn.name, missingSignIn.auth) };
   }
+  const adaptive = !job.readOnly;
   const configuredAccounts = new Map(config.accounts.map(account => [account.id, absoluteAccount(account)]));
   const accounts = new Map([...configuredAccounts].map(([id, account]) =>
-    [id, { ...account, bin: resolveExecutable(account.bin ?? defaultBins[account.provider], job.cwd), checkout: job.cwd }]));
+    [id, { ...account, bin: resolveExecutable(account.bin ?? defaultBins[account.provider], job.cwd),
+      checkout: job.cwd, readOnly: job.readOnly }]));
   const countedRefusals = new Set<string>();
-  const start = await snapshot(job.cwd);
-  const gitCwd = await insideWorktree(job.cwd);
+  // A read-only run changes nothing. Edits seen in the folder meanwhile belong to someone else.
+  const start = job.readOnly ? [] : await snapshot(job.cwd);
+  const gitCwd = !job.readOnly && await insideWorktree(job.cwd);
   let previous = start;
   let continuation: string | undefined;
   let pendingHandoff = false;
@@ -395,7 +398,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       if (restriction.state === 'capped') {
         attempt.quotaSkipped = true;
         attempt.resetAt = restriction.cap.resetAt;
-        if (index === 0) await adaptivePrimaryRefused(selected.name).catch(() => {});
+        if (adaptive && index === 0) await adaptivePrimaryRefused(selected.name).catch(() => {});
       }
       finish();
       continue;
@@ -431,9 +434,9 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       });
       if (preflight.kind === 'cap') {
         await recordCap(account.id, preflight.capScope ?? capScope(account, route), attempt.reason, preflight.resetAt);
-        if (index === 0) await adaptivePrimaryRefused(selected.name).catch(() => {});
+        if (adaptive && index === 0) await adaptivePrimaryRefused(selected.name).catch(() => {});
       }
-      if (index === 0 && slot === 0 && !group && preflight.kind !== 'cap' && adaptiveCandidate(job)) {
+      if (adaptive && index === 0 && slot === 0 && !group && preflight.kind !== 'cap' && adaptiveCandidate(job)) {
         await adaptivePrimaryRefused(selected.name, 'unsupported').catch(() => {});
       }
       await recordProviderBlock(config, account, { ...preflight, reason: attempt.reason });
@@ -453,7 +456,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       attempt.reason = blockedModel.reason;
       attempt.quotaSkipped = true;
       attempt.resetAt = blockedModel.resetAt;
-      if (index === 0) await adaptivePrimaryRefused(selected.name).catch(() => {});
+      if (adaptive && index === 0) await adaptivePrimaryRefused(selected.name).catch(() => {});
       finish();
       continue;
     }
@@ -465,7 +468,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     // Adaptive Thinking may change only the thinking level of a direct primary. A state that can't be read
     // or written leaves the saved route unchanged.
     let runRoute = resolved;
-    if (index === 0 && slot === 0 && !group && !continuation && !readContext.length && adaptiveCandidate(job)) {
+    if (adaptive && index === 0 && slot === 0 && !group && !continuation && !readContext.length && adaptiveCandidate(job)) {
       const slot = await adaptiveDispatch(selected.name, {
         account: configuredAccounts.get(account.id)!, route, resolved, preflight, job, run: log.run,
       }).catch(() => undefined);
@@ -507,7 +510,9 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
         ? { ...incoming, source: 'class' as const } : incoming;
       timeline.report(index, event);
       if (event.type === 'tool') {
-        const { effect, action } = sideEffect(event.tool, selected.safeCommands, multicaCli);
+        const classified = sideEffect(event.tool, selected.safeCommands, multicaCli);
+        const effect = job.readOnly ? 'none' : classified.effect;
+        const { action } = classified;
         if (effect === 'none' && event.tool.output !== undefined) {
           if (readContext.length === 8) readContext.shift();
           readContext.push({ action: redact(action).slice(0, 350), output: event.tool.output });
@@ -531,7 +536,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       report({ type: 'host_tool_unavailable', ...tool, cause: 'sign-in required' });
     }
     let result: Attempt;
-    checkpointRoute(checkpoint, account.provider, runRoute);
+    if (!job.readOnly) checkpointRoute(checkpoint, account.provider, runRoute);
     attempt.started = new Date().toISOString();
     try {
       result = await adapter.run(account, runRoute, {
@@ -551,9 +556,10 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     attempt.tokens = reportedTokens(result.usage);
     const failure = result.outcome === 'ok' ? undefined : result;
     const actions = [...uncertainActions];
+    if (job.readOnly) result = { ...result, sideEffects: 'none', uncertainActions: [] };
     if (result.sideEffects === 'uncertain' || result.uncertainActions.length) actions.push('Unverified provider execution');
     if (result.sideEffects === 'local') local = true;
-    const current = failure ? await snapshot(job.cwd) : previous;
+    const current = failure && !job.readOnly ? await snapshot(job.cwd) : previous;
     if (changed(previous, current)) local = true;
     const started = Boolean(result.providerSession) || result.usage?.promptBytes !== undefined;
     if (failure && (local || started) && (unverified(previous) || unverified(current))) {

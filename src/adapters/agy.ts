@@ -167,6 +167,7 @@ async function prepareAgyContext(account: Account, job: Job) {
 async function run(account: Account, route: Route, job: Job, emit: (event: NormEvent) => void,
   observeSession?: (id: string) => void): Promise<Attempt> {
   const attempt: Attempt = { outcome: 'ok', reason: 'completed', sideEffects: 'none', uncertainActions: [] };
+  if (job.readOnly) return { ...attempt, ...failed('Antigravity can’t be held to read-only') };
   const guard = optIn(account);
   if (guard) return { ...attempt, ...failed(guard) };
   let model: Record<string, unknown>;

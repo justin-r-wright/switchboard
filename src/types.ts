@@ -108,6 +108,8 @@ export type Job = {
   signal?: AbortSignal;
   runId?: string;
   noTools?: true;
+  /** A Fusion member or reviewer. The adapter must hold the provider to read-only or refuse to start. */
+  readOnly?: true;
   omitContent?: true;
   claudeArgs?: string[];
   claudeInput?: Record<string, unknown>;
