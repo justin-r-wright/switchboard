@@ -15,6 +15,11 @@ export type Account = {
 export type Route = { account: string; model: string; effort: string | null };
 export type Group = { name: string; accounts: string[]; mode?: 'manual' | 'auto' };
 export type GroupRoute = { group: string; model: string; effort: string | null };
+export type Seat = Route | GroupRoute;
+/** One lead does the work. Members and the reviewer are held to read-only. */
+export type Fusion =
+  | { mode: 'panel'; lead: Seat; members: [Seat, Seat] }
+  | { mode: 'review'; lead: Seat; reviewer: Seat };
 export type ToolServer =
   | { name: string; type: 'http'; url: string }
   | { name: string; type: 'stdio'; command: string; args?: string[]; cwd?: string };
@@ -27,7 +32,9 @@ export type Class = {
   safeCommands?: string[];
   requiredHostTools?: string[];
   tools?: ToolRef[];
-  routes: (Route | GroupRoute)[];
+  routes: Seat[];
+  /** Absent means Off. */
+  fusion?: Fusion;
 };
 export type Config = {
   version: 1; accounts: Account[]; classes: Class[]; groups?: Group[];
@@ -105,6 +112,8 @@ export type Job = {
   signal?: AbortSignal;
   runId?: string;
   noTools?: true;
+  /** A Fusion member or reviewer. The adapter must hold the provider to read-only or refuse to start. */
+  readOnly?: true;
   omitContent?: true;
   claudeArgs?: string[];
   claudeInput?: Record<string, unknown>;
@@ -117,6 +126,10 @@ export type Job = {
   hostMcpSkipped?: string[];
   requiredHostTools?: string[];
   resume?: Session;
+  /** Reads what the prompt only points to, for Fusion members that can't fetch it themselves. Never logged. */
+  background?: () => Promise<string | undefined>;
+  /** The prompt holds text that must stay out of logs. A provider error can quote any part of it, so its wording is dropped. */
+  privatePrompt?: boolean;
   /** The host asked for a specific thinking level. Adaptive Thinking leaves such jobs alone. */
   effortOverride?: true;
   requestedVersion?: string;

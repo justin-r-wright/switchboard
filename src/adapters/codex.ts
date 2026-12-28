@@ -21,16 +21,20 @@ import { date, failed, json, latestReset, preflightError, records, resumeId, str
 type Fields = Record<string, unknown>;
 type Notify = (method: string, params: Fields) => void;
 type RpcErrorHandler = (error: Fields, method: string) => void;
-type ServerJob = Pick<Job, 'cwd' | 'signal' | 'platform' | 'mcpServers'>;
+type ServerJob = Pick<Job, 'cwd' | 'signal' | 'platform' | 'mcpServers' | 'readOnly'>;
 
 const codexCopiedFiles = ['config.toml', 'config.json', 'instructions.md', 'AGENTS.md'] as const;
 // The 1 s default is short for remote servers; 8 s stays under the default 10 s server timeout.
 const optionalMcpStartupGraceMs = 8000;
+// These features start tools and servers outside Codex's sandbox, even with an empty home.
+const readOnlyDisabled = ['apps', 'plugins', 'remote_plugin', 'hooks', 'memories', 'goals',
+  'browser_use', 'browser_use_external', 'computer_use', 'image_generation'];
 
 async function prepareCodexHome(
   accountHome: string, job: ServerJob | undefined, probe: boolean,
 ) {
   const cwd = job?.cwd ?? process.cwd();
+  const readOnly = job?.readOnly === true;
   const multicaTurn = !probe && job?.platform === 'multica';
   let accountExists = false;
   let missingAccountHome = false;
@@ -40,6 +44,7 @@ async function prepareCodexHome(
     missingAccountHome = (error as NodeJS.ErrnoException).code === 'ENOENT';
   }
   if (!accountExists) {
+    if (readOnly) throw new ProviderError(failed('Codex account home is unavailable for a read-only turn'));
     if (multicaTurn) throw new ProviderError(failed('Codex account home is unavailable for an isolated Multica turn'));
     return { missingAccountHome };
   }
@@ -59,6 +64,10 @@ async function prepareCodexHome(
     try {
       if ((await stat(authSrc)).isFile()) await symlink(authSrc, join(overlay, 'auth.json'));
     } catch { /* auth.json missing or unreadable */ }
+
+    // A read-only turn gets the sign-in and nothing else: account config, skills and saved
+    // conversations can all add tools or wider permissions.
+    if (readOnly) return { home: overlay, cleanup, pointer: multicaTurn ? await taskContextPointer(cwd) : undefined };
 
     if (!probe) {
       const sessionsKey = createHash('sha256').update(accountHome).digest('hex').slice(0, 16);
@@ -125,6 +134,7 @@ async function withServer<T>(
     const process = launch(account, [
       'app-server', '--listen', 'stdio://', '-c', 'model_provider="openai"',
       '-c', 'service_tier="default"', '--disable', 'fast_mode', '-c', shellPolicy,
+      ...(job?.readOnly ? readOnlyDisabled.flatMap(feature => ['--disable', feature]) : []),
       ...(!probe && job?.mcpServers?.length ? ['-c', `mcp_optional_startup_grace_ms=${optionalMcpStartupGraceMs}`] : []),
     ], {
       cwd: job?.cwd, signal: job?.signal, probe, onStderr: observed.observe, stopHelpers: true,
@@ -136,7 +146,29 @@ async function withServer<T>(
       method: string; onError?: RpcErrorHandler; resolve: (fields: Fields) => void; reject: (error: Error) => void;
     }>();
 
+    function decline(id: unknown, method: string) {
+      switch (method) {
+        case 'item/commandExecution/requestApproval':
+        case 'item/fileChange/requestApproval':
+          process.send({ id, result: { decision: 'decline' } });
+          break;
+        case 'execCommandApproval':
+        case 'applyPatchApproval':
+          process.send({ id, result: { decision: 'denied' } });
+          break;
+        case 'item/permissions/requestApproval':
+          process.send({ id, result: { permissions: {}, scope: 'turn' } });
+          break;
+        case 'mcpServer/elicitation/request':
+          process.send({ id, result: { action: 'decline', content: null, _meta: null } });
+          break;
+        default:
+          process.send({ id, error: { code: -32601, message: 'Unsupported request' } });
+      }
+    }
+
     function answer(id: unknown, method: string, params: Fields) {
+      if (job?.readOnly) return decline(id, method);
       switch (method) {
         case 'item/commandExecution/requestApproval':
         case 'item/fileChange/requestApproval':
@@ -364,6 +396,18 @@ function toolResult(item: Fields): Omit<ToolResult, 'id'> {
   return { status, output, timelineOutput, durationMs: typeof item.durationMs === 'number' ? item.durationMs : undefined };
 }
 
+/** Fails closed: Codex must report the sandbox and approval policy it applied, and no tool server may be running. */
+async function confirmReadOnly(server: Server, thread: Fields, threadId: string) {
+  const sandbox = object(thread.sandbox);
+  if (sandbox.type !== 'readOnly' || sandbox.networkAccess !== false || thread.approvalPolicy !== 'never') {
+    throw new ProviderError(failed('Codex did not confirm its read-only sandbox', { alarm: true }));
+  }
+  const servers = await server.request('mcpServerStatus/list', { threadId });
+  if (!Array.isArray(servers.data) || servers.data.length || servers.nextCursor != null) {
+    throw new ProviderError(failed('Codex started a tool server in a read-only turn', { alarm: true }));
+  }
+}
+
 async function run(account: Account, route: Route, job: Job, emit: (event: NormEvent) => void,
   observeSession?: (id: string) => void): Promise<Attempt> {
   const attempt: Attempt = { outcome: 'ok', reason: 'completed', sideEffects: 'none', uncertainActions: [] };
@@ -375,7 +419,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
       if (authIssue) return { ...attempt, ...failed(authIssue, { alarm: true }) };
       const { failure: guard } = codexAllowance(await readLimits(server), route.model);
       if (guard) return { ...attempt, ...guard };
-      const previousThread = resumeId(job, account);
+      const previousThread = job.readOnly ? undefined : resumeId(job, account);
       const usageUpdates = new Map<string, { thread: string; totals: TokenCounts }>();
       function observeThread(params: Fields) {
         const thread = text(params.threadId) ?? text(object(params.thread).id);
@@ -429,7 +473,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
       };
       const params = {
         model: route.model, cwd: job.cwd, modelProvider: 'openai', serviceTier: 'default',
-        persistExtendedHistory: true,
+        ...(job.readOnly ? { sandbox: 'read-only', approvalPolicy: 'never', ephemeral: true } : { persistExtendedHistory: true }),
         config: route.effort !== null || mcpServers ? config : undefined,
       };
       const start = await server.request(
@@ -443,6 +487,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
       if (text(start.modelProvider) && start.modelProvider !== 'openai') {
         throw new ProviderError(failed('Codex selected an unexpected model provider', { alarm: true }));
       }
+      if (job.readOnly) await confirmReadOnly(server, start, threadId);
       attempt.providerSession = threadId;
       attempt.modelRan = text(start.model) ?? route.model;
       attempt.effortRan = text(start.reasoningEffort) ?? route.effort ?? undefined;
@@ -462,6 +507,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
       const redactValue = mcpRedactor(job.originalMcpServers ?? job.mcpServers);
       const turnFailure = (error?: Fields) => codexFailure(error, {
         observedCause: server.observedCause(),
+        omitMessage: job.privatePrompt,
         redactMessage(message) {
           const withoutPrompt = omitPrompt(omitPrompt(message, prompt), job.prompt);
           return redactValue(redactEnvSecrets(withoutPrompt));

@@ -130,7 +130,11 @@ const adaptiveBody = 16 * 1024;
 
 // The settings page never needs a hand-off text or where an API key came from.
 function listedRun(run: RunLog) {
-  return { ...run, attempts: run.attempts.map(({ routeKey: _routeKey, adaptiveExcluded: _excluded, handoffText: _handoffText, apiKeySource: _apiKeySource, ...attempt }) => attempt) };
+  const listed = (attempts: RunLog['attempts']) =>
+    attempts.map(({ routeKey: _routeKey, adaptiveExcluded: _excluded, handoffText: _handoffText, apiKeySource: _apiKeySource, ...attempt }) => attempt);
+  return { ...run, attempts: listed(run.attempts), ...(run.fusion && { fusion: {
+    ...run.fusion, members: run.fusion.members.map(member => ({ ...member, attempts: listed(member.attempts) })),
+  } }) };
 }
 
 function only(input: Record<string, unknown>, keys: string[]) {
@@ -707,7 +711,7 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
           try {
             validated = validateConfig(config);
           } catch (error) {
-            if (!(error instanceof ConfigError) || (!/^(?:toolServers\b|toolSets\b|classes\[\d+\]\.tools\b)/.test(error.path) &&
+            if (!(error instanceof ConfigError) || (!/^(?:toolServers\b|toolSets\b|classes\[\d+\]\.(?:tools|fusion)\b)/.test(error.path) &&
                 !isGroupConfigError(error.path, config))) throw error;
             return json(response, 400, { error: error.message, field: error.path, configPath: configPath() });
           }

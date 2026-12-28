@@ -57,6 +57,22 @@ export type AdaptiveSlot = {
   root?: string;
 };
 
+export type FusionMemberLog = {
+  role: 'member' | 'reviewer';
+  outcome: RouteLog['outcome'] | 'timeout' | 'cancelled';
+  reason: string;
+  started: string;
+  ended: string;
+  attempts: RouteLog[];
+};
+
+export type FusionLog = {
+  mode: 'panel' | 'review';
+  result: 'full' | 'partial' | 'solo';
+  reason?: string;
+  members: FusionMemberLog[];
+};
+
 export type RunLog = {
   run: string;
   class: string;
@@ -69,7 +85,9 @@ export type RunLog = {
   cwd?: string;
   origin?: Origin;
   review?: { reason: 'uncertain_side_effects'; recovery: 'inspect_and_resume' };
+  /** The lead's own attempts. A second entry means failover, so team members are recorded in `fusion`. */
   attempts: RouteLog[];
+  fusion?: FusionLog;
   tools?: RunTools;
   cancelled?: true;
   /** Prompt size band, under or over 4 KiB. A rough difficulty guide for matching comparable runs. */
@@ -81,6 +99,12 @@ export type RunLog = {
   /** The single clean repository's HEAD didn't move, so a checked planning result can bind to this run. */
   unchanged?: true;
 };
+
+/** Every attempt that used a subscription: the lead's, then each team member's. */
+export function allAttempts(run: Pick<RunLog, 'attempts' | 'fusion'>): (RouteLog & { fusion?: FusionMemberLog['role'] })[] {
+  return [...run.attempts, ...(run.fusion?.members ?? []).flatMap(({ role, attempts }) =>
+    attempts.map(attempt => ({ ...attempt, fusion: role })))];
+}
 
 export type Cap = { account: string; scope: string; until: string | null; reason: string; resetAt?: string };
 type StoredCap = Cap & { recordedAt?: number; recheckedAt?: number; recheckedConnection?: string; recheckId?: string };

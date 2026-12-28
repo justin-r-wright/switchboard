@@ -141,6 +141,36 @@ async function waitForRelease(path, timeoutMs = 15_000) {
   }
 }
 
+/** Every string in the issue text a member was given, or in the answers the lead was given, as separate quotes. */
+function quoted(prompt) {
+  const quotes = [];
+  JSON.parse(prompt.split('\n').findLast(line => /^(?:\{"issue"|\[\{"adviser")/.test(line)),
+    (_key, value) => { if (typeof value === 'string') quotes.push(value); return value; });
+  return quotes.join(' / ');
+}
+
+// Records each Fusion turn. A `fusion-barrier` file makes members wait until that many have started.
+async function fusionTurn(readOnly, prompt, details) {
+  const entries = () => existsSync('fusion.jsonl') ? readFileSync('fusion.jsonl', 'utf8').trim().split('\n').map(JSON.parse) : [];
+  const answer = mode === 'fusion-quote' ? quoted(prompt) : `${readOnly ? 'member' : 'lead'} answer from ${process.pid}`;
+  appendFileSync('fusion.jsonl', JSON.stringify({ provider, mode, readOnly, prompt, answer, args, pid: process.pid,
+    multica: Object.keys(process.env).filter(name => name.startsWith('MULTICA_')), ...details }) + '\n');
+  if (!readOnly) return mode === 'fusion-lead-empty' ? '' : answer;
+  if (existsSync('fusion-barrier')) {
+    const deadline = Date.now() + 10_000;
+    while (entries().filter(entry => entry.readOnly).length < Number(readFileSync('fusion-barrier', 'utf8'))) {
+      if (Date.now() > deadline) process.exit(98);
+      await delay(10);
+    }
+  }
+  if (mode === 'fusion-slow') await delay(400);
+  if (mode === 'fusion-approvals') {
+    while (!existsSync('fusion-replies.jsonl') || readFileSync('fusion-replies.jsonl', 'utf8').split('\n').length < 7) await delay(10);
+  }
+  if (mode === 'fusion-hang') await waitForRelease('fusion-release', 30_000);
+  return mode === 'fusion-empty' ? '' : mode === 'fusion-long' ? 'é'.repeat(20_000) : answer;
+}
+
 const contextModes = ['inspect-context', 'inspect-no-add-dir', 'inspect-no-plugin'];
 const contextRoot = provider === 'codex' ? account : switchArgs('--add-dir');
 
@@ -508,7 +538,9 @@ if (provider === 'claude') {
       const session_id = switchArgs('--resume', mode === 'usage-private'
         ? '69f0a838-ed0b-47a9-b370-4f10e48eae53' : 'claude-provider-session');
       const apiKeySource = mode === 'api-key' ? 'environment' : 'none';
-      const tools = mode === 'unlisted-cap' ? ['Read', 'Write'] : ['Bash', 'Read', 'Write'];
+      const held = switchArgs('--tools');
+      const tools = held ? held.split(',') : mode === 'unlisted-cap' ? ['Read', 'Write'] : ['Bash', 'Read', 'Write'];
+      if (mode === 'fusion-bash') tools.push('Bash');
       if (adaptive) {
         const effort = switchArgs('--effort');
         appendFileSync('claude-requests.jsonl', JSON.stringify({ mode, model, effort }) + '\n');
@@ -530,7 +562,20 @@ if (provider === 'claude') {
           modelUsage: { [model]: {}, other: {} } });
         continue;
       }
-      send({ type: 'system', subtype: 'init', session_id, apiKeySource, model, tools, effort: switchArgs('--effort', 'high') });
+      send({ type: 'system', subtype: 'init', session_id, apiKeySource, model, effort: switchArgs('--effort', 'high'),
+        tools: mode === 'fusion-no-tools' ? undefined : tools,
+        mcp_servers: mode === 'fusion-servers' ? [{ name: 'extra', status: 'connected' }] : [],
+        permissionMode: mode === 'fusion-policy' ? 'default' : switchArgs('--permission-mode') });
+      if (mode.startsWith('fusion')) {
+        // These modes must be stopped on what `init` reported, before the turn.
+        if (['fusion-bash', 'fusion-servers', 'fusion-policy', 'fusion-no-tools'].includes(mode)) await delay(5000);
+        const sent = message.message.content;
+        const answer = await fusionTurn(Boolean(held), typeof sent === 'string' ? sent : sent.map(block => block.text ?? '').join(''),
+          { resumed: switchArgs('--resume'), blocks: Array.isArray(sent) ? sent.map(block => block.type) : ['text'], servers: mcpState.servers });
+        if (answer) send({ type: 'assistant', session_id, message: { id: 'msg-ok', model, content: [{ type: 'text', text: answer }] } });
+        send({ type: 'result', is_error: false, subtype: 'success', result: answer, session_id, usage: { input_tokens: 100, output_tokens: 20 } });
+        break;
+      }
       if (mode === 'api-key') break;
       if (mode === 'usage-private') {
         const child = '0d213cbb-950f-472f-b55f-bbd9502eae7a';
@@ -671,7 +716,7 @@ if (provider === 'claude') {
   const capped = mode === 'codex-from-store';
   const signedOut = mode.endsWith('signed-out') || (capped && !existsSync(join(account, 'auth.json')));
   const unknownTurnError = mode === 'turn-unknown-error' || mode === 'turn-unknown-error-with-stderr';
-  let model, resumed, hostMcp;
+  let model, resumed, hostMcp, held;
   const threadId = 'codex-thread';
   const respond = (request, result) => send({ id: request.id, result });
   const notify = (method, params) => send({ method, params: { threadId, ...params } });
@@ -786,8 +831,22 @@ child.unref();`;
         }
         respond(request, { data: [{ model: 'gpt-6.2-sol', displayName: 'Sol', supportedReasoningEfforts: [{ reasoningEffort: 'xhigh' }] }] });
         break;
+      case 'mcpServerStatus/list':
+        respond(request, { data: mode === 'fusion-servers' ? [{ name: 'codex_apps' }] : [], nextCursor: null });
+        break;
       case 'thread/resume':
       case 'thread/start':
+        if (mode.startsWith('fusion')) {
+          held = request.params.sandbox === 'read-only';
+          resumed = request.params.threadId;
+          appendFileSync('fusion-threads.jsonl', JSON.stringify({ mode, method: request.method, params: request.params, args,
+            home: readdirSync(account).sort() }) + '\n');
+          respond(request, { thread: { id: `codex-thread-${process.pid}` }, model: request.params.model, modelProvider: 'openai', reasoningEffort: 'xhigh',
+            approvalPolicy: mode === 'fusion-policy' ? 'on-request' : request.params.approvalPolicy,
+            sandbox: mode === 'fusion-sandbox' ? { type: 'workspaceWrite', networkAccess: false }
+              : held ? { type: 'readOnly', networkAccess: mode === 'fusion-network' } : { type: 'dangerFullAccess' } });
+          break;
+        }
         if (mode === 'diagnostic-replay') {
           const entry = JSON.parse(readFileSync(join(account, 'config.json'), 'utf8'));
           // A first successful turn establishes the session used by the resume fixture.
@@ -840,7 +899,32 @@ child.unref();`;
         if (resumed && mode === 'usage') notify('thread/tokenUsage/updated', { turnId: 't0',
           tokenUsage: { total: { inputTokens: 80, outputTokens: 20, cachedInputTokens: 33 } } });
         break;
+      case undefined:
+        if (mode === 'fusion-approvals') appendFileSync('fusion-replies.jsonl', line + '\n');
+        break;
       case 'turn/start': {
+        if (mode.startsWith('fusion')) {
+          const thread = `codex-thread-${process.pid}`;
+          respond(request, { turn: { id: 't1' } });
+          if (mode === 'fusion-approvals') {
+            for (const [index, method] of ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'execCommandApproval',
+              'applyPatchApproval', 'item/permissions/requestApproval', 'mcpServer/elicitation/request'].entries()) {
+              send({ id: `approval-${index}`, method, params: { permissions: { network: { enabled: true } } } });
+            }
+          }
+          // Keep reading input while a member waits, so approval replies are still seen.
+          void fusionTurn(held, request.params.input[0].text, { resumed }).then(answer => {
+            if (mode === 'fusion-quote-error') {
+              const error = { codexErrorInfo: 'other', message: quoted(request.params.input[0].text) };
+              notify('turn/completed', { threadId: thread, turn: { id: 't1', status: 'failed', error } });
+              return;
+            }
+            notify('thread/tokenUsage/updated', { threadId: thread, turnId: 't1', tokenUsage: { total: { inputTokens: 200, outputTokens: 40 } } });
+            if (answer) notify('item/completed', { threadId: thread, item: { type: 'agentMessage', id: 'm1', text: answer } });
+            notify('turn/completed', { threadId: thread, turn: { id: 't1', status: 'completed' } });
+          });
+          break;
+        }
         if (mode === 'adaptive-rerouted') notify('model/rerouted', { threadId, toModel: model });
         if (mode.startsWith('browser-')) await startBrowser();
         await gateTurn();

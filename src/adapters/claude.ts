@@ -246,6 +246,32 @@ export function claudeTurnArgs(route: Route, policy: ClaudeLaunch, session?: str
   return args;
 }
 
+const readOnlyTools = ['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch'];
+
+// `--tools` removes every other tool, and `dontAsk` denies anything that isn't pre-approved.
+// A read-only turn never resumes, because an earlier conversation could carry wider permissions.
+export function claudeReadOnlyTurnArgs(route: Route, policy: ClaudeLaunch): string[] {
+  const tools = readOnlyTools.join(',');
+  const args = [
+    ...policy.settingsArgs,
+    ...policy.mcpArgs,
+    ...streamArgs,
+    '--permission-mode', 'dontAsk',
+    '--tools', tools,
+    '--allowedTools', tools,
+    '--model', route.model,
+  ];
+  if (route.effort) args.push('--effort', route.effort);
+  args.push(...policy.forwarded);
+  return args;
+}
+
+/** Fails closed: a missing field in the init event is as bad as a wrong one. */
+function heldToReadOnly(init: Record<string, unknown>): boolean {
+  return Array.isArray(init.tools) && init.tools.every(tool => readOnlyTools.includes(tool)) &&
+    Array.isArray(init.mcp_servers) && !init.mcp_servers.length && init.permissionMode === 'dontAsk';
+}
+
 export function claudeNoToolsTurnArgs(route: Route, policy: ClaudeLaunch): string[] {
   const args = [...claudeProbeArgs(policy), '--model', route.model];
   if (route.effort) args.push('--effort', route.effort);
@@ -280,7 +306,8 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
   let sent = false;
   try {
     return await binding.policy.use(job.signal, async policy => {
-      const args = job.noTools ? claudeNoToolsTurnArgs(route, policy) : claudeTurnArgs(route, policy, resumeId(job, account));
+      const args = job.readOnly ? claudeReadOnlyTurnArgs(route, policy)
+        : job.noTools ? claudeNoToolsTurnArgs(route, policy) : claudeTurnArgs(route, policy, resumeId(job, account));
       const process = launch(policy.account, args, {
         cwd: policy.cwd, env: policy.env, signal: job.signal,
       });
@@ -376,6 +403,11 @@ async function runTurn(process: Process, lines: AsyncIterableIterator<string>, p
       apiKeySource = text(event.apiKeySource);
       if (apiKeySource !== 'none') {
         failure = failed('Claude init did not confirm subscription authentication', { alarm: true });
+        process.stop();
+        break;
+      }
+      if (job.readOnly && !heldToReadOnly(event)) {
+        failure = failed('Claude did not confirm read-only limits', { alarm: true });
         process.stop();
         break;
       }

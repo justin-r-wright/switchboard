@@ -569,7 +569,7 @@ export function evaluateHistory({ className, model, alias, accounts, saved, neig
   const ambiguous = new Set<string>();
   const legacyExcluded: string[] = [];
   for (const run of all.values()) {
-    if (run.class !== className || !(Date.parse(run.started) >= since)) continue;
+    if (run.class !== className || !(Date.parse(run.started) >= since) || run.fusion) continue;
     const key = run.origin?.taskId ? `${run.platform}:${run.origin.taskId}` : run.run;
     const first = select(run);
     if (run.trial || run.attempts.some(a => a.adaptive?.kind === 'trial') || !first || first.handoff || first.adaptiveExcluded) {

@@ -40,10 +40,12 @@ function hasAgySignIn(home: string | undefined): boolean {
   }
 }
 
-export function environment(account: Account, overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function environment(account: RunAccount, overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env = gitLookupEnv();
-  for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith('MULTICA_')) env[key] = value;
+  if (!account.readOnly) {
+    for (const [key, value] of Object.entries(process.env)) {
+      if (key.startsWith('MULTICA_')) env[key] = value;
+    }
   }
   env.USER ||= userInfo().username;
   switch (account.provider) {
@@ -129,8 +131,11 @@ export type Exit = {
   spawnError?: string;
 };
 
-/** An account as the router pins it for one run. `checkout` is that run's job directory. Unset means no job. */
-export type RunAccount = Account & { checkout?: string };
+/**
+ * An account as the router pins it for one run. `checkout` is that run's job directory. Unset means no job.
+ * `readOnly` runs get no Multica identity, so they can't act as the agent.
+ */
+export type RunAccount = Account & { checkout?: string; readOnly?: true };
 
 export function launch(account: RunAccount, args: string[], options: Options = {}) {
   // The boundary belongs to the run, not to the call: a probe may run in a private directory or inherit ours.

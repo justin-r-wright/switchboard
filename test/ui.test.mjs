@@ -2182,6 +2182,21 @@ test('Analytics records provider switch when preflight outage skips primary and 
   ]);
 });
 
+test('Analytics counts time that Fusion members share once and never calls them a provider switch', () => {
+  const at = minute => new Date(Date.parse('2026-03-02T10:00:00Z') + minute * 60_000).toISOString();
+  const attempt = (provider, from, to, fusion) => ({ provider, account: provider, model: 'm', outcome: 'ok', reason: 'completed',
+    started: at(from), ended: at(to), fusion });
+  const frame = { from: at(-60), to: at(60), caps: [], runs: [{ run: 'r_fusion', class: 'coding', platform: 'cli', outcome: 'ok',
+    started: at(0), ended: at(10), attempts: [attempt('claude', 5, 10), attempt('claude', 0, 5, 'member'), attempt('claude', 0, 4, 'member'),
+      attempt('codex', 0, 3, 'member')] }] };
+  const { selectedAnalytics, analytics } = loadAnalyticsUi();
+  for (const [provider, minutes, attempts] of [['', 10, 4], ['claude', 10, 3], ['codex', 3, 1]]) {
+    analytics.provider = provider;
+    const { rows, events } = selectedAnalytics(frame);
+    assert.deepEqual([rows[0].elapsed / 60_000, rows[0].attempts.length, events], [minutes, attempts, []], provider || 'all');
+  }
+});
+
 test('Analytics reports token categories and coverage across providers, capped attempts, and retained timelines', async t => {
   const root = isolate(t);
   const agyHome = join(root, 'agy', 'usage-final');
@@ -5153,4 +5168,99 @@ test('Automatic opt-in and route controls require authentication, confirmation a
   assert.equal(await put(pin), 200);
   assert.equal(await put(pin), 409);
   assert.deepEqual((await view()).automatic.pinned, pin.levels);
+});
+
+function fusionUi() {
+  const ui = loadUi({ fetch: () => new Promise(() => {}), timers: { setTimeout: () => 0, clearTimeout: () => {} } });
+  const account = (id, provider) => ({ id, provider, home: `home-${id}` });
+  const config = { version: 1,
+    accounts: [account('claude-a', 'claude'), account('claude-b', 'claude'), account('codex-a', 'codex'), account('go-a', 'opencode-go')],
+    groups: [{ name: 'pool', accounts: ['claude-a', 'claude-b'] }],
+    classes: [
+      { name: 'coding', routes: [{ account: 'claude-a', model: 'haiku', effort: 'high' }, { account: 'claude-b', model: 'haiku', effort: 'high' },
+        { account: 'codex-a', model: 'sol', effort: 'high' }], tools: [{ server: 'github' }] },
+      { name: 'research', routes: [{ account: 'go-a', model: 'opencode-go/glm', effort: 'high' }] },
+      { name: 'empty', routes: [] },
+    ] };
+  ui.evaluate(`acceptConfig({ revision: 'r1', config: ${JSON.stringify(config)} }); checkRoutes = () => {}; updateRouteCard = () => {}; render = () => {};
+    selected = draft.classes[0]; var one = draft.classes[0], go = draft.classes[1];`);
+  return { ...ui, json: code => JSON.parse(ui.evaluate(`JSON.stringify(${code})`) ?? 'null') };
+}
+
+test('turning on Panel fills the team from the routes, and turning it off and on again changes nothing', () => {
+  const { evaluate, json } = fusionUi();
+  evaluate('setFusion(one, true)');
+  assert.deepEqual(json('one.fusion'), { mode: 'panel', lead: { account: 'claude-a', model: 'haiku', effort: 'high' },
+    members: [{ account: 'claude-a', model: 'haiku', effort: 'high' }, { account: 'codex-a', model: 'sol', effort: 'high' }] });
+  // Seats are copies, so editing one never changes a saved route.
+  evaluate('one.fusion.members[0].model = "opus"');
+  assert.equal(json('one.routes[0].model'), 'haiku');
+  evaluate('setFusion(one, false)');
+  assert.equal(json('isDirty()'), false);
+  evaluate('setFusion(one, true)');
+  assert.equal(json('one.fusion.members[0].model'), 'opus');
+
+  // OpenCode Go can lead but can't be a member, so both members wait for a choice.
+  evaluate('setFusion(go, true)');
+  assert.deepEqual(json('[go.fusion.lead.account, go.fusion.members.map(seat => seat.account)]'), ['go-a', ['', '']]);
+  assert.match(nodeText(evaluate('fusionSection(draft.classes[2], "classes[2]")')), /Add a route first\./);
+  evaluate('setFusion(go, false); draft.accounts = draft.accounts.filter(account => account.provider === "opencode-go")');
+  assert.match(nodeText(evaluate('fusionSection(go, "classes[1]")')), /needs? a Claude or Codex account/);
+});
+
+test('one route or the lead is Next, and the lead is not tried twice', () => {
+  const { evaluate, json } = fusionUi();
+  evaluate('setFusion(one, true)');
+  const next = (lead, ...routes) => {
+    evaluate(`statuses = ${JSON.stringify(routes.map(state => ({ state })))}; if (one.fusion) seatStatuses.set(one.fusion.lead, { state: '${lead}' })`);
+    return json('nextRoute(one)');
+  };
+  assert.deepEqual(json('one.routes.map(route => isLead(one, route))'), [true, false, false]);
+  assert.equal(next('ready', 'ready', 'ready', 'ready'), -1);
+  assert.equal(next('capped', 'capped', 'ready', 'ready'), 1);
+  assert.equal(next('capped', 'capped', 'capped', 'ready'), 2);
+  assert.equal(next('capped', 'capped', 'capped', 'capped'), -1);
+  // The same account at another level is a real backup.
+  evaluate('one.routes[0].effort = "low"');
+  assert.equal(next('capped', 'ready', 'ready', 'ready'), 0);
+  evaluate('one.fusion = undefined');
+  assert.equal(next('ready', 'ready', 'ready', 'ready'), 0);
+});
+
+test('an empty Fusion seat blocks saving, and deleting a group leaves its seat on the group’s first account', () => {
+  const { evaluate, json } = fusionUi();
+  evaluate('setFusion(go, true); validateDraft()');
+  assert.deepEqual(json('[...errors.keys()].filter(key => key.includes("fusion"))').map(key => key.replace(/\.(account|group)$/, '')),
+    ['classes[1].fusion.members[0]', 'classes[1].fusion.members[1]']);
+  evaluate('go.fusion.members = [{ group: "pool", model: "haiku", effort: "high" }, { account: "codex-a", model: "", effort: null }]; validateDraft()');
+  assert.deepEqual(json('[...errors.keys()].filter(key => key.includes("fusion"))'), ['classes[1].fusion.members[1].model']);
+  assert.deepEqual(json('groupClasses(draft.groups[0]).map(cls => cls.name)'), ['research']);
+  evaluate(`var told; confirmDelete = (_title, message, _trigger, remove) => { told = [message].flat(9).filter(Boolean).join(''); remove(); };
+    deleteGroup(draft.groups[0], groupClasses(draft.groups[0]), ['claude-b', 'claude-a'])`);
+  assert.match(evaluate('told'), /Fusion uses claude-a in its place\./);
+  assert.deepEqual(json('go.fusion.members[0]'), { model: 'haiku', effort: 'high', account: 'claude-a' });
+});
+
+test('Runs and Analytics show a Fusion run as a team', () => {
+  const { evaluate } = loadUi();
+  const at = second => new Date(Date.parse('2026-01-01T00:00:00Z') + second * 1000).toISOString();
+  const attempt = (provider, model, from, to, outcome = 'ok') => ({ provider, account: provider + '-a', model, effort: 'high', outcome,
+    reason: outcome, started: at(from), ended: at(to), tokens: { input: 1000, output: 100 } });
+  const claude = (from, to, outcome) => attempt('claude', 'opus', from, to, outcome);
+  const codex = (from, to, outcome) => attempt('codex', 'astra', from, to, outcome);
+  const member = (item, outcome = item.outcome) => ({ role: 'member', outcome, reason: outcome, started: item.started, ended: item.ended, attempts: [item] });
+  const run = (result, reason, members, attempts) => JSON.stringify({ run: 'r_team', class: 'coding', outcome: 'ok', started: at(0), ended: at(60),
+    attempts, fusion: { mode: 'panel', result, reason, members } });
+  const partial = run('partial', 'Member B capped', [member(claude(0, 20)), member(codex(0, 5, 'cap'))], [claude(20, 60)]);
+  const row = nodeText(evaluate(`runRow(${partial})`));
+  assert.match(row, /Panel.*Partial.*Member B capped/);
+  const block = nodeText(evaluate(`teamBlock(${partial}, [{ type: 'fusion_member', member: 1, role: 'member', outcome: 'ok', answer: 'Clear the timer first.' }])`));
+  assert.match(block, /Member A.*20s.*Answered.*Member B.*5s.*Capped.*Lead.*40s.*Completed.*Member A’s answer.*Clear the timer first\./s);
+  assert.doesNotMatch(block, /Member B’s answer/);
+  const names = item => evaluate(`teamNames(${item}, attempt => attempt.model)`);
+  assert.equal(names(partial), 'opus + astra, led by opus');
+  // An arrow appears only when a backup took over from the lead.
+  assert.equal(names(run('full', undefined, [member(claude(0, 20)), member(codex(0, 5))], [claude(20, 30, 'cap'), codex(30, 60)])),
+    'opus + astra, led by opus → astra');
+  assert.equal(names(run('solo', 'Follow-up message', [], [claude(0, 60)])), 'opus');
 });

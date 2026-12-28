@@ -541,6 +541,7 @@ async function runV2(account: Account, route: Route, job: Job, emit: (event: Nor
 async function run(account: Account, route: Route, job: Job, emit: (event: NormEvent) => void,
   observeSession?: (id: string) => void): Promise<Attempt> {
   const attempt = { outcome: 'ok', reason: 'completed', sideEffects: 'none', uncertainActions: [] } as Attempt;
+  if (job.readOnly) return { ...attempt, ...failed('OpenCode Go isn’t confirmed to stay read-only') };
   const guard = optIn(account);
   if (guard || !goModel.test(route.model)) return { ...attempt, ...failed(guard ?? 'OpenCode Go subscription model required') };
   let version: GoVersion;

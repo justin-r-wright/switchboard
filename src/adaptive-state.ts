@@ -1921,8 +1921,12 @@ export type EvidenceInput = Omit<Evidence, 'at'>;
 
 /** Record one judgment. Exact replays change nothing, older revisions are refused, and Automatic re-checks at once. */
 export async function recordEvidence(input: EvidenceInput, now = Date.now(), facts?: ReadFacts): Promise<{ changed: boolean }> {
-  const run = runIndex().get(input.run);
+  const index = runIndex();
+  const run = index.get(input.run);
   if (!run) throw new AdaptiveInvalid('Unknown run');
+  if (run.fusion || (input.rootRun && index.get(input.rootRun)?.fusion)) {
+    throw new AdaptiveInvalid('Fusion runs don’t count toward Adaptive Thinking');
+  }
   if (input.id === 'fix') {
     if (input.source !== 'user' || input.verdict !== null || input.changeSha !== undefined) throw new AdaptiveInvalid('Invalid fix link');
   } else if (input.id === 'first-pass') {

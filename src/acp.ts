@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { createInterface } from 'node:readline';
-import { loadConfig, object } from './config.js';
+import { describePanel, loadConfig, object, orderedRoutes } from './config.js';
 import { outdatedGatewayBuild } from './gateway.js';
 import { registerAcpHost } from './host-builds.js';
 import { parseMcpServers, type McpServer } from './mcp.js';
 import { createStreamRedactor, redact } from './redact.js';
 import { runClass, runSignal } from './router.js';
-import { displayInput, displayOutput } from './shim/display.js';
+import { displayInput, displayOutput, fusionText, fusionTitle } from './shim/display.js';
+import { allAttempts } from './state.js';
 import type { Class, NormEvent, Session, ToolEvent } from './types.js';
 
 type JsonRpcId = string | number | null;
@@ -56,10 +57,13 @@ function isJsonRpcId(value: unknown): value is JsonRpcId {
 }
 
 function describeClass(cls: Class): string {
-  const first = cls.routes[0];
+  const panel = describePanel(cls);
+  if (panel) return panel;
+  const routes = orderedRoutes(cls);
+  const first = routes[0];
   const base = first.effort ? `${first.model} (${first.effort})` : first.model;
-  if (cls.routes.length <= 1) return base;
-  const extra = cls.routes.length - 1;
+  if (routes.length <= 1) return base;
+  const extra = routes.length - 1;
   return `${base}, +${extra} fallback${extra === 1 ? '' : 's'}`;
 }
 
@@ -162,6 +166,7 @@ export async function serveAcp(fixedClass?: string): Promise<void> {
     let textTimer: NodeJS.Timeout | undefined;
     let sentAnyText = false;
     const noticed = new Set<string>();
+    const members = new Map<number, string>();
 
     function emitText(chunk: string): void {
       if (!chunk) return;
@@ -291,6 +296,21 @@ export async function serveAcp(fixedClass?: string): Promise<void> {
             content: [{ type: 'content', content: { type: 'text', text: preview ? `${description}\n${preview}` : description } }],
           });
         },
+        fusion(event) {
+          if (event.type === 'start') {
+            const toolCallId = `call_${randomUUID()}`;
+            members.set(event.member, toolCallId);
+            sendUpdate(sessionId, { sessionUpdate: 'tool_call', toolCallId, title: fusionTitle(event), kind: 'other',
+              status: 'in_progress', rawInput: {} });
+            return;
+          }
+          sendUpdate(sessionId, {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: members.get(event.member),
+            status: event.type === 'progress' ? 'in_progress' : event.outcome === 'ok' ? 'completed' : 'failed',
+            content: [{ type: 'content', content: { type: 'text', text: fusionText(event) } }],
+          });
+        },
         complete() {
           flushText();
           closeOpenTools();
@@ -299,7 +319,7 @@ export async function serveAcp(fixedClass?: string): Promise<void> {
 
       flushText();
       closeOpenTools();
-      for (const attempt of outcome.log.attempts.filter(attempt => attempt.alarm)) {
+      for (const attempt of allAttempts(outcome.log).filter(attempt => attempt.alarm)) {
         console.error(`Switchboard alarm (${attempt.provider}/${attempt.account}): ${attempt.reason}`);
       }
       if (outcome.session) session.resume = outcome.session;
