@@ -122,6 +122,8 @@ export type Job = {
   hostMcpSkipped?: string[];
   requiredHostTools?: string[];
   resume?: Session;
+  /** Reads what the prompt only points to, for Fusion members that can't fetch it themselves. Never logged. */
+  background?: () => Promise<string | undefined>;
   /** The host asked for a specific thinking level. Adaptive Thinking leaves such jobs alone. */
   effortOverride?: true;
 };

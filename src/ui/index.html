@@ -12266,6 +12266,17 @@ function clippedInterval(start, end, frame) {
   return Number.isFinite(from) && Number.isFinite(to) && to >= from ? [from, to] : undefined;
 }
 
+// Fusion members work at the same time. Count shared minutes once.
+function mergedIntervals(intervals) {
+  const merged = [];
+  for (const [start, end] of [...intervals].sort((a, b) => a[0] - b[0])) {
+    const last = merged.at(-1);
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
+  }
+  return merged;
+}
+
 function selectedAnalytics(frame) {
   const scoped = Boolean(analytics.provider);
   // One membership rule for every card. A calendar range owns each run that started in it, whole: every
@@ -12281,7 +12292,7 @@ function selectedAnalytics(frame) {
       interval: clippedInterval(attempt.started, attempt.ended, bounds) ??
         (!attempt.started && !attempt.ended && used.length === 1 ? whole : undefined),
     })).filter(({ interval }) => !analytics.capRun || interval && interval[0] < interval[1]);
-    const intervals = scoped ? matchingAttempts.flatMap(({ interval }) => interval ? [interval] : []) : whole ? [whole] : [];
+    const intervals = scoped ? mergedIntervals(matchingAttempts.flatMap(({ interval }) => interval ? [interval] : [])) : whole ? [whole] : [];
     const elapsed = intervals.length ? intervals.reduce((sum, [start, end]) => sum + end - start, 0) : undefined;
     if ((!scoped && (!analytics.capRun || overlaps)) || matchingAttempts.length) {
       rows.push({ run, elapsed, intervals, attempts: matchingAttempts.map(({ attempt }) => attempt) });
@@ -12294,6 +12305,8 @@ function selectedAnalytics(frame) {
         const boundary = attempt.ended ? 'attempt_end' : attempt.phase === 'preflight' ? 'preflight' : 'run_end';
         events.push({ kind: 'cap', label: providerName(attempt.provider) + ' capped', run, attemptIndex, time, boundary });
       }
+      // Team members run beside the lead, so they never mark a provider switch.
+      if (attempt.fusion) continue;
       if (executed(attempt) && previous && previous.provider !== attempt.provider &&
         (selected || matchesAnalytics(previous, run))) {
         const switched = attempt.started ?? run.ended;

@@ -68,10 +68,11 @@ async function main(args: string[]) {
       throw new Error(usage);
     }
     const { runClass, runSignal } = await import('./router.js');
+    const { allAttempts } = await import('./state.js');
     const result = await runClass(className, {
       cwd: resolve(flags[1] ?? process.cwd()), platform: 'cli', prompt: options[split + 1], signal: runSignal(),
     });
-    for (const attempt of result.log.attempts.filter(attempt => attempt.alarm)) {
+    for (const attempt of allAttempts(result.log).filter(attempt => attempt.alarm)) {
       console.error(`Switchboard alarm (${attempt.provider}/${attempt.account}): ${attempt.reason}`);
     }
     if (result.log.outcome === 'ok') console.log(result.message);
@@ -115,7 +116,7 @@ async function main(args: string[]) {
     return;
   }
   if (command === 'log' && (!options.length || (options.length === 2 && options[0] === '--last' && /^\d+$/.test(options[1])))) {
-    const { readRuns } = await import('./state.js');
+    const [{ readRuns }, { fusionLines }] = await Promise.all([import('./state.js'), import('./fusion.js')]);
     const runs = readRuns(options.length ? Number(options[1]) : undefined);
     if (asJson) console.log(JSON.stringify(runs, null, 2));
     else for (const run of runs) {
@@ -123,6 +124,7 @@ async function main(args: string[]) {
       if (run.build && run.outdatedBy) {
         console.log(`  Outdated Switchboard build ${run.build.slice(0, 8)}; current was ${run.outdatedBy.slice(0, 8)}`);
       }
+      for (const line of fusionLines(run)) console.log(`  ${line}`);
       const tools = run.tools;
       if (tools?.class.length) {
         const details = [

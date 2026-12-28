@@ -830,6 +830,9 @@ export async function recordEvidence(input: EvidenceInput, now = Date.now(), fac
   const runs = runIndex();
   const run = runs.get(input.run);
   if (!run) throw new AdaptiveInvalid('Unknown run');
+  if (run.fusion || (input.rootRun && runs.get(input.rootRun)?.fusion)) {
+    throw new AdaptiveInvalid('Fusion runs don’t count toward Adaptive Thinking');
+  }
   if (input.id === 'fix') {
     if (input.source !== 'user' || input.verdict !== null || input.changeSha !== undefined) throw new AdaptiveInvalid('Invalid fix link');
   } else if (input.id === 'first-pass') {

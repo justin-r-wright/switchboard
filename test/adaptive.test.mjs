@@ -228,6 +228,26 @@ test('Experiment fills the last pair through the router, then closes at 100 pair
   assert.deepEqual(f.efforts().slice(2), ['xhigh', 'high']);
 });
 
+test('a Fusion run leaves the trial and History alone', async t => {
+  const f = isolate(t);
+  seedTrial(f.stateHome, { pairs: 99, closed: false });
+  const config = adaptiveConfig();
+  const before = { trial: readAdaptive().classes.coding.trial, rows: f.view().history.rows };
+  const [lead] = config.classes[0].routes;
+  // Members on this account can't be confirmed read-only, so they drop out and the lead still answers.
+  const fusion = { mode: 'panel', lead, members: [lead, lead] };
+  f.save({ ...config, classes: config.classes.map(cls => cls.name === 'coding' ? { ...cls, fusion } : cls) });
+  await f.job();
+  const run = lastRun();
+  assert.deepEqual([run.outcome, run.fusion.mode, run.trial, run.attempts[0].adaptive], ['ok', 'panel', undefined, undefined]);
+  await assert.rejects(recordEvidence({ run: run.run, source: 'user', id: 'first-pass', revision: 1, verdict: 'worked' }), AdaptiveInvalid);
+  f.save(config);
+  assert.deepEqual(readAdaptive().classes.coding.trial, before.trial);
+  assert.deepEqual(f.view().history.rows, before.rows);
+  await f.job();
+  assert.equal(lastRun().trial, trialId, 'the trial carries on once Fusion is off');
+});
+
 test('concurrent jobs never take more than the last two slots', async t => {
   const f = isolate(t);
   seedTrial(f.stateHome, { pairs: 99, closed: false });

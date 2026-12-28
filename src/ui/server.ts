@@ -129,7 +129,11 @@ const adaptiveBody = 16 * 1024;
 
 // The settings page never needs a hand-off text or where an API key came from.
 function listedRun(run: RunLog) {
-  return { ...run, attempts: run.attempts.map(({ handoffText: _handoffText, apiKeySource: _apiKeySource, ...attempt }) => attempt) };
+  const listed = (attempts: RunLog['attempts']) =>
+    attempts.map(({ handoffText: _handoffText, apiKeySource: _apiKeySource, ...attempt }) => attempt);
+  return { ...run, attempts: listed(run.attempts), ...(run.fusion && { fusion: {
+    ...run.fusion, members: run.fusion.members.map(member => ({ ...member, attempts: listed(member.attempts) })),
+  } }) };
 }
 
 function only(input: Record<string, unknown>, keys: string[]) {

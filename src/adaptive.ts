@@ -411,7 +411,7 @@ export function evaluateHistory({ className, model, accounts, saved, neighbours,
   const missing = new Map<Provider, HistoryResult['unconfirmed'][number]>();
   for (const run of all.values()) {
     const first = run.attempts[0];
-    if (run.class !== className || !(Date.parse(run.started) >= since) || run.trial || !first ||
+    if (run.class !== className || !(Date.parse(run.started) >= since) || run.trial || run.fusion || !first ||
         first.adaptive?.kind === 'trial' || first.model !== model || fixRuns.has(run.run) ||
         !accounts.some(account => account.id === first.account && account.provider === first.provider)) continue;
     const key = run.origin?.taskId ? `${run.platform}:${run.origin.taskId}` : run.run;

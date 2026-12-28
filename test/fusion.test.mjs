@@ -1,11 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describePanel, loadConfig, orderedRoutes, saveConfig, validateClassToolsDraft, validateConfig } from '../dist/config.js';
+import { limits } from '../dist/fusion.js';
 import { runClass } from '../dist/router.js';
+import { readRuns } from '../dist/state.js';
+import { readTimeline } from '../dist/timeline.js';
+import { analyticsHistory } from '../dist/ui/analytics.js';
 
 const bin = provider => fileURLToPath(new URL(`./fake-cli/${provider === 'opencode-go' ? 'opencode' : provider}`, import.meta.url));
 const account = (id, provider = 'claude', home = id) => ({ id, provider, home, bin: bin(provider) });
@@ -178,4 +183,184 @@ test('OpenCode Go and Antigravity refuse a read-only run', async t => {
     assert.equal(result.outcome, 'other');
     assert.match(result.reason, /read-only/);
   }
+});
+
+const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+const prompt = 'fixture prompt';
+const advice = turn => JSON.parse(turn.prompt.split('\n').at(-1));
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const until = async (check, ms = 10_000) => {
+  for (const deadline = Date.now() + ms; !check();) {
+    assert.ok(Date.now() < deadline, 'timed out waiting');
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+};
+const outcomes = log => log.fusion.members.map(member => member.outcome);
+
+/** A Panel class. Each seat's home picks its fake CLI mode. The lead is the last account. */
+function team(t, homes, { providers = [], routes, lead = 'fusion' } = {}) {
+  const accounts = [...homes.map((home, index) => account(`m${index + 1}`, providers[index] ?? 'claude', home)),
+    account('lead', 'claude', lead), account('spare', 'claude', 'fusion-spare')];
+  const seat = id => accounts.find(entry => entry.id === id).provider === 'codex' ? codex(id) : claude(id);
+  const f = fixture(t, accounts, { routes: routes ?? [claude('lead')], fusion: panel(claude('lead'), seat('m1'), seat('m2')) });
+  const events = [];
+  const run = extra => runClass('coding', { prompt, cwd: f.cwd, platform: 'cli', ...extra }, { fusion: event => events.push(event) });
+  return { ...f, events, run, members: () => turns(f).filter(turn => turn.readOnly), leads: () => turns(f).filter(turn => !turn.readOnly) };
+}
+
+test('both members run at once without seeing each other, and the lead gets both answers', async t => {
+  const f = team(t, ['fusion-a', 'fusion-b'], { providers: ['claude', 'codex'] });
+  // Each member waits until both have started, so this passes only when they overlap.
+  writeFileSync(join(f.cwd, 'fusion-barrier'), '2');
+  const { log, message } = await f.run();
+  assert.equal(log.outcome, 'ok');
+  const members = f.members();
+  const [lead] = f.leads();
+  assert.equal(members.length, 2);
+  for (const member of members) {
+    assert.ok(member.prompt.startsWith(`${prompt}\n\n[Switchboard Fusion]`));
+    assert.doesNotMatch(member.prompt, /answer from/);
+  }
+  assert.ok(lead.prompt.startsWith(`${prompt}\n\n[Switchboard Fusion]`));
+  const byProvider = provider => members.find(member => member.provider === provider).answer;
+  assert.deepEqual(advice(lead), [{ adviser: 1, answer: byProvider('claude') }, { adviser: 2, answer: byProvider('codex') }]);
+  assert.equal(message, lead.answer);
+  assert.deepEqual([log.fusion.mode, log.fusion.result, log.fusion.reason, log.attempts.length], ['panel', 'full', undefined, 1]);
+  assert.deepEqual(f.events.map(event => `${event.type} ${event.member}`).sort(), ['end 1', 'end 2', 'start 1', 'start 2']);
+});
+
+test('the same account, model and level twice still gives two members', async t => {
+  const f = fixture(t, [account('fusion')], { routes: [claude('fusion')], fusion: panel(claude('fusion'), claude('fusion'), claude('fusion')) });
+  writeFileSync(join(f.cwd, 'fusion-barrier'), '2');
+  const { log } = await runClass('coding', { prompt, cwd: f.cwd, platform: 'cli' });
+  assert.deepEqual([log.outcome, log.fusion.result, outcomes(log)], ['ok', 'full', ['ok', 'ok']]);
+  const answers = advice(turns(f).at(-1)).map(({ answer }) => answer);
+  assert.equal(new Set(answers).size, 2);
+});
+
+test('a failed member is left out, and with none left the lead gets the original prompt', async t => {
+  await t.test('one capped', async t => {
+    const f = team(t, ['cap', 'fusion-b']);
+    const { log } = await f.run();
+    assert.deepEqual([log.outcome, log.fusion.result, log.fusion.reason, outcomes(log)], ['ok', 'partial', 'Member 1 capped', ['cap', 'ok']]);
+    assert.deepEqual(advice(f.leads()[0]).map(({ adviser }) => adviser), [2]);
+  });
+  await t.test('both failing', async t => {
+    const f = team(t, ['cap', 'fusion-empty']);
+    const { log } = await f.run();
+    assert.deepEqual([log.outcome, log.fusion.result, log.fusion.reason, outcomes(log)],
+      ['ok', 'solo', 'Both members unavailable', ['cap', 'other']]);
+    assert.equal(f.leads()[0].prompt, prompt);
+  });
+});
+
+test('a long answer is shortened on a character boundary', async t => {
+  const f = team(t, ['fusion-long', 'fusion-b']);
+  await f.run();
+  const [{ answer }] = advice(f.leads()[0]);
+  assert.match(answer, /^é{12288}\n\[Switchboard shortened this answer to 24 KiB\.\]$/);
+});
+
+test('a member past its time limit is stopped and recorded', async t => {
+  const saved = { ...limits };
+  t.after(() => Object.assign(limits, saved));
+  Object.assign(limits, { memberMs: 3000, progressMs: 500 });
+  const f = team(t, ['fusion-hang', 'fusion-b']);
+  const { log } = await f.run();
+  assert.deepEqual([log.outcome, log.fusion.result, log.fusion.reason, outcomes(log)],
+    ['ok', 'partial', 'Member 1 timed out', ['timeout', 'ok']]);
+  assert.equal(log.fusion.members[0].reason, 'No answer within 3s');
+  assert.equal(alive(f.members().find(turn => turn.mode === 'fusion-hang').pid), false);
+  assert.ok(f.events.some(event => event.type === 'progress' && event.member === 1));
+});
+
+test('a capped lead moves to the next saved route with both answers', async t => {
+  const f = team(t, ['fusion-a', 'fusion-b'], { lead: 'cap', routes: [claude('lead'), claude('spare')] });
+  const { log } = await f.run();
+  assert.equal(log.outcome, 'ok');
+  assert.deepEqual(log.attempts.map(attempt => [attempt.account, attempt.outcome]), [['lead', 'cap'], ['spare', 'ok']]);
+  assert.equal(log.fusion.result, 'full');
+  const [lead] = f.leads();
+  assert.equal(lead.mode, 'fusion-spare');
+  for (const { answer } of f.members()) assert.ok(lead.prompt.includes(answer));
+});
+
+test('cancelling while members work stops them and never starts the lead', async t => {
+  const f = team(t, ['fusion-hang', 'fusion-hang-2'], { providers: ['claude', 'codex'] });
+  writeFileSync(join(f.cwd, 'fusion-barrier'), '3');
+  const controller = new AbortController();
+  const running = f.run({ signal: controller.signal });
+  await until(() => f.members().length === 2);
+  controller.abort();
+  const { log } = await running;
+  assert.equal(log.outcome, 'failed');
+  assert.equal(log.cancelled, true);
+  assert.deepEqual(log.attempts, []);
+  assert.deepEqual(outcomes(log), ['cancelled', 'cancelled']);
+  assert.equal(f.leads().length, 0);
+  for (const { pid } of f.members()) assert.equal(alive(pid), false);
+  assert.equal(f.events.filter(event => event.type === 'end').length, 2);
+});
+
+test('the log, timeline and Analytics show each member, and the background stays out of them', async t => {
+  const f = team(t, ['fusion-a', 'fusion-b'], { providers: ['claude', 'codex'] });
+  const background = 'private issue text';
+  let reads = 0;
+  await f.run({ background: async () => { reads++; return background; } });
+  assert.equal(reads, 1);
+  for (const member of f.members()) assert.ok(member.prompt.startsWith(`${prompt}\n\n${background}\n\n[Switchboard Fusion]`));
+  assert.ok(!f.leads()[0].prompt.includes(background));
+
+  const [run] = readRuns(1);
+  const timeline = readTimeline(run.run);
+  assert.doesNotMatch(JSON.stringify([run, timeline]), /private issue text/);
+  const events = timeline.events ?? timeline;
+  const recorded = events.filter(event => event.type === 'fusion_member').sort((a, b) => a.member - b.member);
+  assert.deepEqual(recorded.map(({ account, model, outcome }) => [account, model, outcome]),
+    [['m1', 'claude-haiku-example', 'ok'], ['m2', 'gpt-6.2-sol', 'ok']]);
+  assert.ok(recorded.every(event => /^member answer from \d+$/.test(event.answer)));
+  assert.equal(events.find(event => event.type === 'fusion_end').result, 'full');
+
+  const members = analyticsHistory('today').runs[0].attempts.filter(attempt => attempt.fusion);
+  assert.deepEqual(members.map(({ account, model, effort, outcome, tokens }) => [account, model, effort, outcome, tokens.input, tokens.output]),
+    [['m1', 'haiku', 'low', 'ok', 100, 20], ['m2', 'gpt-6.2-sol', 'xhigh', 'ok', 200, 40]]);
+  assert.ok(members.every(({ started, ended }) => Date.parse(ended) >= Date.parse(started)));
+
+  const { stdout } = await start(t, f, cli, ['log', '--last', '1']).closed;
+  assert.match(stdout, /Fusion panel: full/);
+  assert.match(stdout, /member 1: claude\/m1\/claude-haiku-example low — ok: completed, \d+s, tokens 100 in, 20 out/);
+  assert.match(stdout, /member 2: codex\/m2\/gpt-6\.2-sol xhigh — ok: completed, \d+s, tokens 200 in, 40 out/);
+
+  // A host that asks for no content keeps the answers out as well.
+  const { log } = await f.run({ omitContent: true, background: async () => { throw new Error('unreadable'); } });
+  assert.doesNotMatch(JSON.stringify([readRuns(1), readTimeline(log.run)]), /answer from|unreadable/);
+  assert.match(f.members().at(-1).prompt, /its text wasn't available to you/);
+});
+
+/** Starts a built entry point. `shorten` cuts the member limits through a preload. */
+function start(t, f, entry, args, { env = {}, shorten } = {}) {
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('MULTICA_')));
+  const preload = join(f.root, 'limits.mjs');
+  writeFileSync(preload, `import { limits } from ${JSON.stringify(new URL('../dist/fusion.js', import.meta.url).href)};\n` +
+    `Object.assign(limits, ${JSON.stringify(shorten ?? {})});\n`);
+  const child = spawn(process.execPath, ['--import', preload, entry, ...args], { cwd: f.cwd, timeout: 25_000, env: { ...inherited, ...env } });
+  let stdout = '', stderr = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const closed = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', code => resolve({ code, stdout, stderr }));
+  });
+  t.after(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
+  return { child, closed };
+}
+
+test('a class without Fusion launches and logs exactly as before', async t => {
+  const f = team(t, ['fusion-a', 'fusion-b']);
+  const [{ fusion: _fusion, ...plain }] = f.config.classes;
+  saveConfig({ ...f.config, classes: [plain] });
+  const { log } = await f.run({ background: () => assert.fail('background read without a team') });
+  const [turn] = turns(f);
+  assert.deepEqual([turns(f).length, turn.prompt, turn.readOnly, 'fusion' in log, f.events.length], [1, prompt, false, false, 0]);
+  assert.ok(turn.args.includes('bypassPermissions') && !turn.args.includes('--tools'));
 });

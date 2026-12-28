@@ -528,6 +528,8 @@ if (provider === 'claude') {
         mcp_servers: mode === 'fusion-servers' ? [{ name: 'extra', status: 'connected' }] : [],
         permissionMode: mode === 'fusion-policy' ? 'default' : switchArgs('--permission-mode') });
       if (mode.startsWith('fusion')) {
+        // These modes must be stopped on what `init` reported, before the turn.
+        if (['fusion-bash', 'fusion-servers', 'fusion-policy', 'fusion-no-tools'].includes(mode)) await delay(5000);
         const sent = message.message.content;
         const answer = await fusionTurn(Boolean(held), typeof sent === 'string' ? sent : sent.map(block => block.text ?? '').join(''),
           { resumed: switchArgs('--resume'), blocks: Array.isArray(sent) ? sent.map(block => block.type) : ['text'], servers: mcpState.servers });
