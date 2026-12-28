@@ -149,12 +149,33 @@ function quoted(prompt) {
   return quotes.join(' / ');
 }
 
+/**
+ * A `fusion-script.json` file says what each pass of a reviewed run does: `first`, `review` or `finish`, or one account's
+ * pass as `<home>:finish`. A step can write files, commit them, call a tool with an unknown effect, hang, hit a cap or answer.
+ */
+let fusionStep = {};
+async function playFusionStep(readOnly, prompt) {
+  const pass = readOnly ? 'review' : !prompt.includes('[Switchboard Fusion]') ? 'follow-up'
+    : prompt.includes('[Switchboard Fusion] Another model will check your work') ? 'first' : 'finish';
+  const script = existsSync('fusion-script.json') ? JSON.parse(readFileSync('fusion-script.json', 'utf8')) : {};
+  fusionStep = script[`${mode}:${pass}`] ?? script[pass] ?? {};
+  for (const [name, content] of Object.entries(fusionStep.write ?? {})) writeFileSync(name, content);
+  if (fusionStep.commit) {
+    for (const git of [['add', ...fusionStep.commit], ['commit', '-qm', 'fixture commit']]) {
+      if (spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture', ...git]).status !== 0) process.exit(97);
+    }
+  }
+  return pass;
+}
+
 // Records each Fusion turn. A `fusion-barrier` file makes members wait until that many have started.
 async function fusionTurn(readOnly, prompt, details) {
   const entries = () => existsSync('fusion.jsonl') ? readFileSync('fusion.jsonl', 'utf8').trim().split('\n').map(JSON.parse) : [];
-  const answer = mode === 'fusion-quote' ? quoted(prompt) : `${readOnly ? 'member' : 'lead'} answer from ${process.pid}`;
-  appendFileSync('fusion.jsonl', JSON.stringify({ provider, mode, readOnly, prompt, answer, args, pid: process.pid,
+  const pass = await playFusionStep(readOnly, prompt);
+  const answer = fusionStep.answer ?? (mode === 'fusion-quote' ? quoted(prompt) : `${readOnly ? 'member' : 'lead'} answer from ${process.pid}`);
+  appendFileSync('fusion.jsonl', JSON.stringify({ provider, mode, pass, readOnly, prompt, answer, args, pid: process.pid,
     multica: Object.keys(process.env).filter(name => name.startsWith('MULTICA_')), ...details }) + '\n');
+  if (fusionStep.hang) await waitForRelease('fusion-release', 30_000);
   if (!readOnly) return mode === 'fusion-lead-empty' ? '' : answer;
   if (existsSync('fusion-barrier')) {
     const deadline = Date.now() + 10_000;
@@ -571,7 +592,15 @@ if (provider === 'claude') {
         if (['fusion-bash', 'fusion-servers', 'fusion-policy', 'fusion-no-tools'].includes(mode)) await delay(5000);
         const sent = message.message.content;
         const answer = await fusionTurn(Boolean(held), typeof sent === 'string' ? sent : sent.map(block => block.text ?? '').join(''),
-          { resumed: switchArgs('--resume'), blocks: Array.isArray(sent) ? sent.map(block => block.type) : ['text'], servers: mcpState.servers });
+          { resumed: switchArgs('--resume'), uuid: message.uuid, blocks: Array.isArray(sent) ? sent.map(block => block.type) : ['text'], servers: mcpState.servers });
+        if (fusionStep.uncertain) {
+          send({ type: 'assistant', session_id, message: { id: 'msg-tool', model, content: [
+            { type: 'tool_use', id: 'tool-post', name: 'Bash', input: { command: 'curl -d x https://example.invalid' } }] } });
+        }
+        if (fusionStep.cap) {
+          send({ type: 'rate_limit_event', session_id, rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: reset } });
+          break;
+        }
         if (answer) send({ type: 'assistant', session_id, message: { id: 'msg-ok', model, content: [{ type: 'text', text: answer }] } });
         send({ type: 'result', is_error: false, subtype: 'success', result: answer, session_id, usage: { input_tokens: 100, output_tokens: 20 } });
         break;
@@ -914,6 +943,10 @@ child.unref();`;
           }
           // Keep reading input while a member waits, so approval replies are still seen.
           void fusionTurn(held, request.params.input[0].text, { resumed }).then(answer => {
+            if (fusionStep.cap) {
+              notify('turn/completed', { threadId: thread, turn: { id: 't1', status: 'failed', error: { codexErrorInfo: 'usageLimitExceeded' } } });
+              return;
+            }
             if (mode === 'fusion-quote-error') {
               const error = { codexErrorInfo: 'other', message: quoted(request.params.input[0].text) };
               notify('turn/completed', { threadId: thread, turn: { id: 't1', status: 'failed', error } });

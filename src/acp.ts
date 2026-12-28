@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { createInterface } from 'node:readline';
-import { describePanel, loadConfig, object, orderedRoutes } from './config.js';
+import { describeTeam, loadConfig, object, orderedRoutes } from './config.js';
 import { outdatedGatewayBuild } from './gateway.js';
 import { registerAcpHost } from './host-builds.js';
 import { parseMcpServers, type McpServer } from './mcp.js';
@@ -57,8 +57,8 @@ function isJsonRpcId(value: unknown): value is JsonRpcId {
 }
 
 function describeClass(cls: Class): string {
-  const panel = describePanel(cls);
-  if (panel) return panel;
+  const team = describeTeam(cls);
+  if (team) return team;
   const routes = orderedRoutes(cls);
   const first = routes[0];
   const base = first.effort ? `${first.model} (${first.effort})` : first.model;
@@ -165,6 +165,7 @@ export async function serveAcp(fixedClass?: string): Promise<void> {
     let pendingText = '';
     let textTimer: NodeJS.Timeout | undefined;
     let sentAnyText = false;
+    let finalAnswer = false;
     const noticed = new Set<string>();
     const members = new Map<number, string>();
 
@@ -235,7 +236,7 @@ export async function serveAcp(fixedClass?: string): Promise<void> {
         mcpServers: session.mcpServers,
         signal: AbortSignal.any([processSignal, controller.signal]),
       }, {
-        event(event: NormEvent) {
+        event(event: NormEvent, attempt) {
           if (event.type === 'host_tool_unavailable') {
             if (event.source === 'class' && event.cause === 'name conflict') return;
             const key = `${event.source ?? 'host'}:${event.name}`;
@@ -256,6 +257,12 @@ export async function serveAcp(fixedClass?: string): Promise<void> {
           }
           if (event.type === 'claude' || event.type === 'tool_end') return;
           if (event.type === 'text') {
+            // The first pass's answer is already on screen. Start the final one on its own line.
+            if (attempt.fusionPass && !finalAnswer) {
+              finalAnswer = true;
+              flushText();
+              if (sentAnyText) emitText('\n\n');
+            }
             streamText(event.text);
             return;
           }

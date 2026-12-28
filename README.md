@@ -127,7 +127,7 @@ Priority groups rotate across **your own** accounts at your own risk. OpenCode p
 
 ### Fusion
 
-A class can ask two read-only models for advice before the lead does the work. It's off by default and uses more of your subscriptions per run. See [Fusion](./docs/fusion.md) for when to use it and what each model can see.
+A class can use more than one model per job. In **Panel**, two read-only models give advice before the lead does the work. In **Review**, a read-only model checks the lead's work and the lead fixes problems once. Fusion is off by default and uses more of your subscriptions per run. See [Fusion](./docs/fusion.md) for when to use it and what each model can see.
 
 ### CLI updates
 

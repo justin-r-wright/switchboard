@@ -321,8 +321,9 @@ export function orderedRoutes(cls: Class): Seat[] {
 }
 
 /** How a Fusion class reads in a host's model picker. */
-export function describePanel({ fusion }: Class): string | undefined {
-  if (fusion?.mode !== 'panel') return;
+export function describeTeam({ fusion }: Class): string | undefined {
+  if (!fusion) return;
+  if (fusion.mode === 'review') return `Review: ${fusion.lead.model}, reviewed by ${fusion.reviewer.model}`;
   return `Panel: ${fusion.members.map(member => member.model).join(' + ')}, led by ${fusion.lead.model}`;
 }
 

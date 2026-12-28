@@ -39,7 +39,7 @@ class requires the server, the run stops before its first attempt until you sign
 
 ### Fusion
 
-A class can set `fusion` to ask two read-only members before the lead does the work. See [Fusion](./fusion.md).
+A class can set `fusion` to get advice from two read-only members before the lead works, or to have one read-only reviewer check the work afterwards. See [Fusion](./fusion.md).
 
 ### Class tools
 

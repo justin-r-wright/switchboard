@@ -5189,28 +5189,51 @@ function fusionUi() {
 
 test('turning on Panel fills the team from the routes, and turning it off and on again changes nothing', () => {
   const { evaluate, json } = fusionUi();
-  evaluate('setFusion(one, true)');
+  evaluate('setFusion(one, "panel")');
   assert.deepEqual(json('one.fusion'), { mode: 'panel', lead: { account: 'claude-a', model: 'haiku', effort: 'high' },
     members: [{ account: 'claude-a', model: 'haiku', effort: 'high' }, { account: 'codex-a', model: 'sol', effort: 'high' }] });
   // Seats are copies, so editing one never changes a saved route.
   evaluate('one.fusion.members[0].model = "opus"');
   assert.equal(json('one.routes[0].model'), 'haiku');
-  evaluate('setFusion(one, false)');
+  evaluate('setFusion(one, "off")');
   assert.equal(json('isDirty()'), false);
-  evaluate('setFusion(one, true)');
+  evaluate('setFusion(one, "panel")');
   assert.equal(json('one.fusion.members[0].model'), 'opus');
 
   // OpenCode Go can lead but can't be a member, so both members wait for a choice.
-  evaluate('setFusion(go, true)');
+  evaluate('setFusion(go, "panel")');
   assert.deepEqual(json('[go.fusion.lead.account, go.fusion.members.map(seat => seat.account)]'), ['go-a', ['', '']]);
   assert.match(nodeText(evaluate('fusionSection(draft.classes[2], "classes[2]")')), /Add a route first\./);
-  evaluate('setFusion(go, false); draft.accounts = draft.accounts.filter(account => account.provider === "opencode-go")');
+  evaluate('setFusion(go, "off"); draft.accounts = draft.accounts.filter(account => account.provider === "opencode-go")');
   assert.match(nodeText(evaluate('fusionSection(go, "classes[1]")')), /needs? a Claude or Codex account/);
+});
+
+test('turning on Review picks a reviewer from another provider, and switching modes keeps the lead', () => {
+  const { evaluate, json } = fusionUi();
+  evaluate('setFusion(one, "review")');
+  assert.deepEqual(json('one.fusion'), { mode: 'review', lead: { account: 'claude-a', model: 'haiku', effort: 'high' },
+    reviewer: { account: 'codex-a', model: 'sol', effort: 'high' } });
+  evaluate('one.fusion.lead.model = "opus"; one.fusion.reviewer.effort = "low"; setFusion(one, "panel")');
+  assert.deepEqual(json('[one.fusion.mode, one.fusion.lead.model, one.fusion.members.map(seat => seat.account)]'), ['panel', 'opus', ['claude-a', 'codex-a']]);
+  evaluate('one.fusion.lead.effort = "max"; setFusion(one, "off"); setFusion(one, "review")');
+  assert.deepEqual(json('[one.fusion.lead, one.fusion.reviewer.effort]'), [{ account: 'claude-a', model: 'opus', effort: 'max' }, 'low']);
+  assert.deepEqual(json('one.routes[0]'), { account: 'claude-a', model: 'haiku', effort: 'high' });
+
+  // With one provider the reviewer is the first usable route, and with none it waits for a choice.
+  evaluate('one.routes.pop(); one.fusion = undefined; keptTeams.delete(one); setFusion(one, "review"); setFusion(go, "review")');
+  assert.equal(json('one.fusion.reviewer.account'), 'claude-a');
+  assert.deepEqual(json('[go.fusion.lead.account, go.fusion.reviewer.account]'), ['go-a', '']);
+  evaluate('validateDraft()');
+  assert.deepEqual(json('[...errors.keys()].filter(key => key.includes("fusion"))'), ['classes[1].fusion.reviewer.account']);
+  const section = nodeText(evaluate('fusionSection(one, "classes[0]")'));
+  assert.match(section, /2–3 turns.*In Multica it’s always 3.*The reviewer can read files.*a reviewer checks it.*Work.*Problems/s);
+  evaluate(`seatStatuses.set(one.fusion.reviewer, { state: 'capped' })`);
+  assert.match(nodeText(evaluate('teamDiagram(one, "classes[0]")')), /No review for now/);
 });
 
 test('one route or the lead is Next, and the lead is not tried twice', () => {
   const { evaluate, json } = fusionUi();
-  evaluate('setFusion(one, true)');
+  evaluate('setFusion(one, "panel")');
   const next = (lead, ...routes) => {
     evaluate(`statuses = ${JSON.stringify(routes.map(state => ({ state })))}; if (one.fusion) seatStatuses.set(one.fusion.lead, { state: '${lead}' })`);
     return json('nextRoute(one)');
@@ -5229,7 +5252,7 @@ test('one route or the lead is Next, and the lead is not tried twice', () => {
 
 test('an empty Fusion seat blocks saving, and deleting a group leaves its seat on the group’s first account', () => {
   const { evaluate, json } = fusionUi();
-  evaluate('setFusion(go, true); validateDraft()');
+  evaluate('setFusion(go, "panel"); validateDraft()');
   assert.deepEqual(json('[...errors.keys()].filter(key => key.includes("fusion"))').map(key => key.replace(/\.(account|group)$/, '')),
     ['classes[1].fusion.members[0]', 'classes[1].fusion.members[1]']);
   evaluate('go.fusion.members = [{ group: "pool", model: "haiku", effort: "high" }, { account: "codex-a", model: "", effort: null }]; validateDraft()');
@@ -5263,4 +5286,20 @@ test('Runs and Analytics show a Fusion run as a team', () => {
   assert.equal(names(run('full', undefined, [member(claude(0, 20)), member(codex(0, 5))], [claude(20, 30, 'cap'), codex(30, 60)])),
     'opus + astra, led by opus → astra');
   assert.equal(names(run('solo', 'Follow-up message', [], [claude(0, 60)])), 'opus');
+
+  // The lead's two turns share a row, before and after the review.
+  const again = item => ({ ...item, fusionPass: 'finish' });
+  const reviewer = { role: 'reviewer', outcome: 'ok', reason: 'Found problems', started: at(20), ended: at(30), attempts: [codex(20, 30)] };
+  const review = attempts => JSON.stringify({ ...JSON.parse(run('full', undefined, [reviewer], attempts)), fusion: { mode: 'review', result: 'full', members: [reviewer] } });
+  const full = review([claude(0, 20), again(claude(30, 60))]);
+  assert.match(nodeText(evaluate(`teamBlock(${full}, [{ type: 'fusion_member', member: 1, role: 'reviewer', outcome: 'ok', answer: 'Wrong total.' }])`)),
+    /Lead.*50s.*Completed.*Reviewer.*10s.*Found problems.*Reviewer’s notes.*Wrong total\./s);
+  assert.equal(evaluate(`teamPath(${full}).getAttribute('aria-label')`), 'Lead completed, Reviewer found problems');
+  assert.equal(names(full), 'opus, reviewed by astra');
+  const backup = review([claude(0, 20), again(claude(30, 40, 'cap')), { ...again(codex(40, 60)), routeIndex: 1 }]);
+  assert.equal(evaluate(`teamPath(${backup}).getAttribute('aria-label')`), 'Lead capped, Reviewer found problems, Backup completed');
+  assert.match(nodeText(evaluate(`runRow(${backup})`)), /codex-a · astra/, 'Ran on names whoever finished');
+  const unreviewed = JSON.parse(review([claude(0, 20)]));
+  Object.assign(unreviewed.fusion, { result: 'solo', members: [{ ...reviewer, outcome: 'cap', reason: 'capped' }] });
+  assert.equal(names(JSON.stringify(unreviewed)), 'opus', 'a reviewer that capped reviewed nothing');
 });

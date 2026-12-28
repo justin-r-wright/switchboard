@@ -41,6 +41,8 @@ export type RouteLog = Pick<Attempt, 'setting' | 'reportedVersion' | 'reportedMo
     trialIssue?: TrialIssue;
     /** Adaptive Thinking changed this attempt's thinking level. `effort` keeps the saved level. */
     adaptive?: AdaptiveSlot;
+    /** Set on the lead's turn after a review, so a second entry isn't read as failover. */
+    fusionPass?: Job['fusionPass'];
   };
 
 export type AdaptiveSlot = {

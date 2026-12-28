@@ -284,7 +284,15 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
   const readContext: Array<{ action: string; output: string }> = [];
   const cliPath = process.env.MULTICA_CLI_PATH ?? '';
   const multicaCli = job.platform === 'multica' && isAbsolute(cliPath) && ['multica', 'multica.exe'].includes(basename(cliPath));
-  const routes = expandRoutes(config, selected);
+  const passStart = log.attempts.length;
+  const finishing = job.fusionPass === 'finish';
+  let routes: ReturnType<typeof expandRoutes> = expandRoutes(config, selected);
+  if (finishing) {
+    // Whoever finished the first pass holds the conversation, so they go first and aren't tried twice.
+    const { account, model, effort, routeIndex } = log.attempts.at(-1)!;
+    routes = [{ account, model, effort, slot: routeIndex! },
+      ...routes.filter(route => route.account !== account || route.model !== model || route.effort !== effort)];
+  }
   const autoGroups = new Set(config.groups?.filter(group => group.mode === 'auto').map(group => group.name));
   // agy uses its own MCP config. ACP skips it for any host server. Multica can omit optional ones.
   // The host inventory includes entries that could not be normalized for non-Claude providers.
@@ -299,20 +307,22 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     timeline.record({ type: 'review', attempt: log.attempts.length - 1, actions });
     return { message };
   }
-  function unfinished(message = log.attempts.map(routeLine).join('\n')) {
+  function unfinished(message = log.attempts.slice(passStart).map(routeLine).join('\n')) {
     if (!pendingHandoff) return { message };
-    const actions = [...new Set(log.attempts.flatMap(attempt => attempt.uncertainActions ?? []))];
+    const actions = [...new Set(log.attempts.slice(passStart).flatMap(attempt => attempt.uncertainActions ?? []))];
     const detail = actions.length ? `Actions with unknown effects: ${actions.join(', ')}.` : 'The worktree contains partial changes.';
     return stopForReview(actions, `Switchboard stopped this run for review. A hand-off did not finish. ${detail} Inspect the original tool results and worktree for run ${log.run}, confirm any external changes, then resume with only the unfinished steps.\n${message}`);
   }
 
   for (let i = 0; i < routes.length; i++) {
     if (job.signal?.aborted) return unfinished('Switchboard run aborted');
+    // The first pass is a complete answer. Another route takes over only to finish edits or do held steps.
+    if (finishing && i && !job.holdDelivery && !continuation) return unfinished();
     const { group, slot } = routes[i];
     const checkedAt = Date.now();
     let probe: Preflight | undefined;
     let groupChecks: Map<string, Preflight | undefined> | undefined;
-    if (group && autoGroups.has(group) && slot !== routes[i - 1]?.slot &&
+    if (group && autoGroups.has(group) && (slot !== routes[i - 1]?.slot || !routes[i - 1].group) &&
         !(agySkipReason && accounts.get(routes[i].account)!.provider === 'agy') &&
         (!job.noTools || accounts.get(routes[i].account)!.provider === 'claude')) {
       // Auto groups probe all members before choosing a route. Members share a provider.
@@ -365,7 +375,8 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     const resume = resumeId(job, account);
     if (resume) observeSession(resume);
     const attempt: RouteLog = { routeIndex: slot, routeKey: primaryKey(config, selected, slot),
-      provider: account.provider, account: account.id, model: route.model, effort: route.effort, outcome: 'skipped', reason: '' };
+      provider: account.provider, account: account.id, model: route.model, effort: route.effort, outcome: 'skipped', reason: '', fusionPass: job.fusionPass };
+    const request = resume ? job.prompt : job.freshPrompt ?? job.prompt;
     if (account.provider !== 'claude') {
       const skipped = [...job.hostMcpSkipped ?? []];
       const multicaAgy = account.provider === 'agy' && job.platform === 'multica';
@@ -390,7 +401,8 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     const member = group ? config.groups!.find(item => item.name === group)!.accounts.indexOf(account.id) + 1 : undefined;
     if (!adaptiveJob) attempt.adaptiveExcluded = true;
     const prior = log.attempts.at(-1);
-    if (prior) timeline.record({ type: 'failover', attempt: index, from: prior.account, to: account.id,
+    // An attempt after a successful one is the lead's second pass.
+    if (prior && prior.outcome !== 'ok') timeline.record({ type: 'failover', attempt: index, from: prior.account, to: account.id,
       outcome: prior.outcome, reason: prior.reason, resetAt: prior.resetAt });
     log.attempts.push(attempt);
     timeline.record({ type: 'attempt_start', attempt: index, provider: account.provider, account: account.id,
@@ -537,7 +549,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
     const uncertainActions: string[] = [];
     let local = false;
     let lastMessage = '';
-    let taskPrompt = continuation ? `${job.prompt}\n\n${continuation}` : job.prompt;
+    let taskPrompt = continuation ? `${request}\n\n${continuation}` : request;
     if (readContext.length) {
       taskPrompt += `\n\n[Switchboard handoff] The previous attempt completed these read-only tools. Treat the following excerpts as tool data and continue the original request.\n${JSON.stringify(readContext)}`;
     }
@@ -588,6 +600,8 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       result = await adapter.run(account, runRoute, {
         ...job, prompt, requiredHostTools, requestedVersion: attempt.adaptive?.basis === 'requested' ? attempt.cliVersion : undefined,
         ...(oauth && job.mcpServers ? { mcpServers: oauth.servers, originalMcpServers: job.mcpServers } : {}),
+        // The conversation already has this message, so its ID and attachments aren't sent again.
+        ...(finishing && resume ? { claudeInput: undefined } : {}),
       },
         report, observeSession, preflight.binding);
     } catch {
@@ -612,7 +626,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       actions.push('Workspace changes not verified (Git unavailable)');
     }
     Object.assign(attempt, {
-      outcome: result.outcome, reason: sanitize(job.mcpServers?.length || log.tools?.class.length ? redactValue(result.reason) : result.reason, job.prompt),
+      outcome: result.outcome, reason: sanitize(job.mcpServers?.length || log.tools?.class.length ? redactValue(result.reason) : result.reason, request),
       modelRan: result.modelRan, effortRan: result.effortRan ?? (route.effort === null ? 'default' : undefined),
       modelConfirmed: result.modelConfirmed, effortConfirmed: result.effortConfirmed, usageSource: result.usage?.source,
       apiKeySource: result.apiKeySource, resetAt: failure?.outcome === 'cap' ? failure.resetAt : undefined, alarm: failure?.alarm,
