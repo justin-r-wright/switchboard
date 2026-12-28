@@ -141,10 +141,18 @@ async function waitForRelease(path, timeoutMs = 15_000) {
   }
 }
 
+/** Every string in the issue text a member was given, or in the answers the lead was given, as separate quotes. */
+function quoted(prompt) {
+  const quotes = [];
+  JSON.parse(prompt.split('\n').findLast(line => /^(?:\{"issue"|\[\{"adviser")/.test(line)),
+    (_key, value) => { if (typeof value === 'string') quotes.push(value); return value; });
+  return quotes.join(' / ');
+}
+
 // Records each Fusion turn. A `fusion-barrier` file makes members wait until that many have started.
 async function fusionTurn(readOnly, prompt, details) {
   const entries = () => existsSync('fusion.jsonl') ? readFileSync('fusion.jsonl', 'utf8').trim().split('\n').map(JSON.parse) : [];
-  const answer = `${readOnly ? 'member' : 'lead'} answer from ${process.pid}`;
+  const answer = mode === 'fusion-quote' ? quoted(prompt) : `${readOnly ? 'member' : 'lead'} answer from ${process.pid}`;
   appendFileSync('fusion.jsonl', JSON.stringify({ provider, mode, readOnly, prompt, answer, args, pid: process.pid,
     multica: Object.keys(process.env).filter(name => name.startsWith('MULTICA_')), ...details }) + '\n');
   if (!readOnly) return mode === 'fusion-lead-empty' ? '' : answer;
@@ -906,6 +914,11 @@ child.unref();`;
           }
           // Keep reading input while a member waits, so approval replies are still seen.
           void fusionTurn(held, request.params.input[0].text, { resumed }).then(answer => {
+            if (mode === 'fusion-quote-error') {
+              const error = { codexErrorInfo: 'other', message: quoted(request.params.input[0].text) };
+              notify('turn/completed', { threadId: thread, turn: { id: 't1', status: 'failed', error } });
+              return;
+            }
             notify('thread/tokenUsage/updated', { threadId: thread, turnId: 't1', tokenUsage: { total: { inputTokens: 200, outputTokens: 40 } } });
             if (answer) notify('item/completed', { threadId: thread, item: { type: 'agentMessage', id: 'm1', text: answer } });
             notify('turn/completed', { threadId: thread, turn: { id: 't1', status: 'completed' } });

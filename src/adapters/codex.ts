@@ -507,6 +507,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
       const redactValue = mcpRedactor(job.originalMcpServers ?? job.mcpServers);
       const turnFailure = (error?: Fields) => codexFailure(error, {
         observedCause: server.observedCause(),
+        omitMessage: job.privatePrompt,
         redactMessage(message) {
           const withoutPrompt = omitPrompt(omitPrompt(message, prompt), job.prompt);
           return redactValue(redactEnvSecrets(withoutPrompt));

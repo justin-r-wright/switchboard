@@ -64,7 +64,12 @@ Cancelling stops both members, and the lead doesn't start.
 
 Members read the same files the lead can, so what they read goes to their provider. If the CLI doesn't confirm its read-only limits, Switchboard stops that member and records an alarm.
 
-Members can't run the Multica CLI. For a Multica task, Switchboard gives them the issue, its parent and recent comments, up to 64 KiB. That text stays out of Switchboard's logs and timelines, though a member may quote it in its answer, which the timeline keeps.
+Members can't run the Multica CLI. For a Multica task, Switchboard gives them the issue, its parent and recent comments, up to 64 KiB. That text stays out of Switchboard's logs and timelines. A member's answer or a Codex error can quote it, so for these runs:
+
+- The members' answers go to the lead but aren't saved, so they don't appear in Runs.
+- A Codex failure is recorded without Codex's own error message.
+
+The lead's own messages and tool results are recorded as in any other run, including any issue text in them.
 
 ## Cost
 

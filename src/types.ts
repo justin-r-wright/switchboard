@@ -128,6 +128,8 @@ export type Job = {
   resume?: Session;
   /** Reads what the prompt only points to, for Fusion members that can't fetch it themselves. Never logged. */
   background?: () => Promise<string | undefined>;
+  /** The prompt holds text that must stay out of logs. A provider error can quote any part of it, so its wording is dropped. */
+  privatePrompt?: boolean;
   /** The host asked for a specific thinking level. Adaptive Thinking leaves such jobs alone. */
   effortOverride?: true;
   requestedVersion?: string;

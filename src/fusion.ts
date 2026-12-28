@@ -1,5 +1,4 @@
 import { orderedRoutes } from './config.js';
-import { omitPrompt } from './redact.js';
 import { clearRunActive, markRunActive, type ActiveRun, type FusionLog, type FusionMemberLog, type RunLog } from './state.js';
 import type { openTimeline } from './timeline.js';
 import type { Class, Job, Seat } from './types.js';
@@ -75,7 +74,7 @@ export function fusionLines({ fusion }: Pick<RunLog, 'fusion'>): string[] {
 
 type MemberResult = { log: FusionMemberLog; answer: string };
 
-async function askMember<R>(input: Input<R>, seat: Seat, index: number, prompt: string, background?: string): Promise<MemberResult> {
+async function askMember<R>(input: Input<R>, seat: Seat, index: number, prompt: string, privatePrompt: boolean): Promise<MemberResult> {
   const { job, log, timeline, report, runMember } = input;
   const member = index + 1;
   const began = Date.now();
@@ -89,7 +88,7 @@ async function askMember<R>(input: Input<R>, seat: Seat, index: number, prompt: 
   let answer = '';
   try {
     const { cwd, platform, claudeInput, signal } = job;
-    const result = await runMember({ name: log.class, routes: [seat] }, { prompt, cwd, platform, claudeInput, readOnly: true,
+    const result = await runMember({ name: log.class, routes: [seat] }, { prompt, cwd, platform, claudeInput, readOnly: true, privatePrompt,
       signal: signal ? AbortSignal.any([signal, limit.signal]) : limit.signal }, own, active);
     if (own.outcome === 'ok') answer = result.message.trim();
   } catch { /* a member that can't run is dropped, and the outcome below says so */
@@ -103,16 +102,16 @@ async function askMember<R>(input: Input<R>, seat: Seat, index: number, prompt: 
     : job.signal?.aborted ? ['cancelled', 'Run cancelled']
     : limit.signal.aborted ? ['timeout', `No answer within ${duration(limits.memberMs)}`]
     : last?.outcome === 'ok' ? ['other', 'Returned no answer']
-    : last?.reason ? [last.quotaSkipped ? 'cap' : last.outcome, omitPrompt(last.reason, background ?? '')]
+    : last?.reason ? [last.quotaSkipped ? 'cap' : last.outcome, last.reason]
     : ['other', 'Stopped unexpectedly'];
   const ms = Date.now() - began;
-  const attempts = own.attempts.map(attempt => ({ ...attempt, reason: omitPrompt(attempt.reason, background ?? '') }));
   answer = clipBytes(answer, answerBytes, '[Switchboard shortened this answer to 24 KiB.]');
+  // An answer can quote or reword any part of the issue text, so none of it is saved when the member was given that text.
   timeline.record({ type: 'fusion_member', member, role: 'member', outcome, reason, ms,
     provider: last?.provider, account: last?.account, model: last?.modelRan ?? seat.model, effort: last?.effortRan ?? seat.effort,
-    tokens: totalCounts(attempts.map(attempt => attempt.tokens ?? {})), answer: answer ? omitPrompt(answer, background ?? '') : undefined });
+    tokens: totalCounts(own.attempts.map(attempt => attempt.tokens ?? {})), answer: privatePrompt ? undefined : answer || undefined });
   report?.({ type: 'end', member, outcome, reason, ms });
-  return { answer, log: { role: 'member', outcome, reason, started: own.started, ended: new Date().toISOString(), attempts } };
+  return { answer, log: { role: 'member', outcome, reason, started: own.started, ended: new Date().toISOString(), attempts: own.attempts } };
 }
 
 /** Runs a class's team. The lead always goes through the class's normal failover, with or without the members' answers. */
@@ -121,7 +120,7 @@ export async function runFusion<R>(input: Input<R>): Promise<R | { message: stri
   const { background: readBackground, ...job } = input.job;
   const fusion = selected.fusion!;
   const team: FusionLog = log.fusion = { mode: fusion.mode, result: 'solo', members: [] };
-  const lead = (prompt = job.prompt) => input.runLead({ ...selected, routes: orderedRoutes(selected) }, { ...job, prompt });
+  const lead = (extra?: Partial<Job>) => input.runLead({ ...selected, routes: orderedRoutes(selected) }, { ...job, ...extra });
   function settle(result: FusionLog['result'], reason?: string) {
     Object.assign(team, { result, reason });
     timeline.record({ type: 'fusion_end', mode: fusion.mode, result, reason });
@@ -137,7 +136,8 @@ export async function runFusion<R>(input: Input<R>): Promise<R | { message: stri
   }
   const background = await readBackground?.().catch(() => undefined);
   const prompt = [job.prompt, readBackground && (background ?? noBackground), memberInstructions].filter(Boolean).join('\n\n');
-  const members = await Promise.all(fusion.members.map((seat, index) => askMember(input, seat, index, prompt, background)));
+  const privatePrompt = background !== undefined;
+  const members = await Promise.all(fusion.members.map((seat, index) => askMember(input, seat, index, prompt, privatePrompt)));
   team.members = members.map(member => member.log);
   if (job.signal?.aborted) {
     settle('solo', 'Run cancelled');
@@ -152,5 +152,5 @@ export async function runFusion<R>(input: Input<R>): Promise<R | { message: stri
   if (dropped === -1) settle('full');
   else settle('partial', `${memberName(dropped + 1)} ${shortOutcome[members[dropped].log.outcome]}`);
   // Keep the request first: the Claude adapter forwards image attachments only when the prompt starts with it.
-  return lead(`${job.prompt}\n\n${leadInstructions}\n${JSON.stringify(answers)}`);
+  return lead({ prompt: `${job.prompt}\n\n${leadInstructions}\n${JSON.stringify(answers)}`, privatePrompt });
 }

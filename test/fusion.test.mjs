@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -201,11 +201,11 @@ const until = async (check, ms = 10_000) => {
 const outcomes = log => log.fusion.members.map(member => member.outcome);
 
 /** A Panel class. Each seat's home picks its fake CLI mode. The lead is the last account. */
-function team(t, homes, { providers = [], routes, lead = 'fusion' } = {}) {
+function team(t, homes, { providers = [], routes, lead = 'fusion', leadProvider = 'claude' } = {}) {
   const accounts = [...homes.map((home, index) => account(`m${index + 1}`, providers[index] ?? 'claude', home)),
-    account('lead', 'claude', lead), account('spare', 'claude', 'fusion-spare')];
+    account('lead', leadProvider, lead), account('spare', 'claude', 'fusion-spare')];
   const seat = id => accounts.find(entry => entry.id === id).provider === 'codex' ? codex(id) : claude(id);
-  const f = fixture(t, accounts, { routes: routes ?? [claude('lead')], fusion: panel(claude('lead'), seat('m1'), seat('m2')) });
+  const f = fixture(t, accounts, { routes: routes ?? [claude('lead')], fusion: panel(seat('lead'), seat('m1'), seat('m2')) });
   const events = [];
   const run = extra => runClass('coding', { prompt, cwd: f.cwd, platform: 'cli', ...extra }, { fusion: event => events.push(event) });
   return { ...f, events, run, members: () => turns(f).filter(turn => turn.readOnly), leads: () => turns(f).filter(turn => !turn.readOnly) };
@@ -321,7 +321,7 @@ test('the log, timeline and Analytics show each member, and the background stays
   const recorded = events.filter(event => event.type === 'fusion_member').sort((a, b) => a.member - b.member);
   assert.deepEqual(recorded.map(({ account, model, outcome }) => [account, model, outcome]),
     [['m1', 'claude-haiku-example', 'ok'], ['m2', 'gpt-6.2-sol', 'ok']]);
-  assert.ok(recorded.every(event => /^member answer from \d+$/.test(event.answer)));
+  assert.ok(recorded.every(event => event.answer === undefined));
   assert.equal(events.find(event => event.type === 'fusion_end').result, 'full');
 
   const members = analyticsHistory('today').runs[0].attempts.filter(attempt => attempt.fusion);
@@ -335,6 +335,12 @@ test('the log, timeline and Analytics show each member, and the background stays
   assert.match(stdout, /Fusion panel: full/);
   assert.match(stdout, /Member A: claude\/m1\/claude-haiku-example low — ok: completed, \d+s, tokens 100 in, 20 out/);
   assert.match(stdout, /Member B: codex\/m2\/gpt-6\.2-sol xhigh — ok: completed, \d+s, tokens 200 in, 40 out/);
+
+  // Without issue text, the answers are saved.
+  const { log: plain } = await f.run();
+  const answers = readTimeline(plain.run).filter(event => event.type === 'fusion_member').map(event => event.answer);
+  assert.equal(answers.length, 2);
+  for (const answer of answers) assert.match(answer, /^member answer from \d+$/);
 
   // A host that asks for no content keeps the answers out as well.
   const { log } = await f.run({ omitContent: true, background: async () => { throw new Error('unreadable'); } });
@@ -494,6 +500,33 @@ test('the Claude shim shows members, gives them the issue text once and runs --r
   models.child.stdin.end(JSON.stringify({ type: 'control_request', request_id: 'x', request: { subtype: 'list_models' } }) + '\n');
   await models.closed;
   assert.equal(models.lines[0].response.response.models[0].displayName, 'coding — Panel: gpt-6.2-sol + haiku, led by haiku');
+});
+
+test('issue text quoted by a member or a provider error reaches the lead but no Switchboard file', async t => {
+  const stored = f => readdirSync(join(f.root, 'state'), { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile()).map(entry => readFileSync(join(entry.parentPath, entry.name), 'utf8')).join('\n');
+  const quotes = ['Child title', 'private child text', 'Parent title', 'private parent text', 'older private comment', 'newer private comment'];
+  const check = async f => {
+    const tool = multica(f, issueAnswers);
+    const { log } = await f.run({ platform: 'multica', background: () => issueBackground(tool.path, issueId) });
+    const [lead] = f.leads();
+    for (const quote of quotes) assert.ok(advice(lead)[0].answer.includes(quote), quote);
+    const files = stored(f);
+    assert.ok(files.includes('"fusion_member"') && files.includes(log.run));
+    for (const quote of quotes) assert.ok(!files.includes(quote), quote);
+    return log;
+  };
+
+  await t.test('from members', async t => {
+    const log = await check(team(t, ['fusion-quote', 'fusion-quote-error'], { providers: ['claude', 'codex'] }));
+    assert.deepEqual([log.outcome, log.fusion.result, outcomes(log)], ['ok', 'partial', ['ok', 'other']]);
+    assert.equal(log.fusion.members[1].reason, 'Codex turn failed');
+  });
+  await t.test('from a Codex lead that fails', async t => {
+    const log = await check(team(t, ['fusion-quote', 'fusion-quote'],
+      { providers: ['claude', 'codex'], lead: 'fusion-quote-error', leadProvider: 'codex', routes: [codex('lead')] }));
+    assert.deepEqual([log.outcome, log.fusion.result, log.attempts[0].reason], ['failed', 'full', 'Codex turn failed']);
+  });
 });
 
 test('the issue background stays within 64 KiB, keeps the newest comments and survives missing parts', async t => {
