@@ -325,6 +325,8 @@ test('the log, timeline and Analytics show each member, and the background stays
   assert.equal(events.find(event => event.type === 'fusion_end').result, 'full');
 
   const members = analyticsHistory('today').runs[0].attempts.filter(attempt => attempt.fusion);
+  const { fusion } = analyticsHistory('today').runs[0];
+  assert.deepEqual([fusion.mode, fusion.result, fusion.members.map(member => member.attempts.length)], ['panel', 'full', [1, 1]]);
   assert.deepEqual(members.map(({ account, model, effort, outcome, tokens }) => [account, model, effort, outcome, tokens.input, tokens.output]),
     [['m1', 'haiku', 'low', 'ok', 100, 20], ['m2', 'gpt-6.2-sol', 'xhigh', 'ok', 200, 40]]);
   assert.ok(members.every(({ started, ended }) => Date.parse(ended) >= Date.parse(started)));

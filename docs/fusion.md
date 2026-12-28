@@ -6,7 +6,14 @@ In **Panel** mode, two members work on your first message at the same time. Neit
 
 ## Turn it on
 
-Add `fusion` to a class in `config.json`. The class keeps its saved routes.
+1. In settings, open the class and find **Fusion**, below its routes.
+2. Choose **Panel**. Switchboard fills the team from the class's routes: the first route leads, and the members are your first Claude or Codex route and the first route on the other provider.
+3. Select Member A, Member B or the lead to change its account, model or thinking level.
+4. Save. To turn it off, choose **Off** and save.
+
+The class keeps its saved routes, which become the lead's backups. A route that matches the lead is marked **Same as lead** and isn't tried twice.
+
+You can also add `fusion` to a class in `config.json`:
 
 ```json
 {

@@ -565,11 +565,6 @@ button.back{display:none}
 .group-label{font-size:var(--fs-1);font-weight:500;color:var(--muted);margin:0 0 calc(-1 * var(--s2))}
 .blank-class{height:auto;min-height:104px;justify-content:center;align-items:center;border-style:dashed}
 .blank-class:hover{background:var(--surface-2)}
-@media (min-width:641px) and (max-width:949px){
-  .redit{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s3);padding:var(--s3)}
-  .redit .thinking{grid-column:1/-1}
-  .thinking-segments{grid-template-columns:repeat(3,minmax(0,1fr))}
-}
 @media (max-width:640px){
   html:has(#savebar:not([hidden])){scroll-padding-bottom:112px}
   body:has(#savebar:not([hidden])) .toast{bottom:112px}
@@ -2400,6 +2395,210 @@ dialog.sheet::backdrop{background:rgb(0 0 0 / 45%)}
 .sheet .review-route.trialPair .pin{padding:0;min-width:0}
 .sheet .review-route .opts{width:auto}
 @media(max-width:600px){.sheet .review-route{padding-left:0}.sheet .review-route .row{flex-basis:100%}}
+/* ---------- Fusion ---------- */
+/* The Tools rail passes through this section at the same x. Neutral cords carry answers, blue carries tools. */
+.fus{container:fus/inline-size;--rail:12px;--cord:var(--control-line);position:relative;margin-top:calc(-1 * var(--s5));padding:var(--s5) 0 var(--s2) 28px;
+  background:linear-gradient(var(--accent),var(--accent)) no-repeat var(--rail) 0/3px 100%}
+.fus.nohead{margin-top:0;padding-top:var(--s2);background:none}
+.fus-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3);min-height:32px}
+.fus-head h2{margin-right:var(--s1)}
+.fus-line{margin-top:var(--s2);font-size:var(--fs-2);color:var(--muted);text-wrap:pretty}
+.fus-line .insight-link{min-height:24px}
+/* Mode control: any number of choices */
+.seg.modes{display:inline-grid;grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:minmax(76px,auto);margin:0;padding:0;overflow:visible}
+.seg.modes label{height:30px;padding:0 var(--s3) 0 10px;font-size:var(--fs-2);position:relative}
+.seg.modes label:first-of-type{border-left:0;border-radius:5px 0 0 5px}
+.seg.modes label:last-of-type{border-radius:0 5px 5px 0}
+.seg.modes label:has(input:disabled){cursor:not-allowed;color:var(--muted);opacity:.6}
+.gly{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.seg.modes .gly{color:var(--muted)}
+.seg.modes label:has(input:checked) .gly{color:var(--accent)}
+/* Facts: icon + short label, detail on hover, focus and tap */
+.facts-row{display:flex;flex-wrap:wrap;gap:0 var(--s1);margin-left:auto}
+.fact{position:relative;display:inline-flex}
+.fact>button{all:unset;box-sizing:border-box;cursor:help;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 var(--s2);border-radius:var(--r-pill);font-size:var(--fs-1);font-weight:500;color:var(--muted);white-space:nowrap}
+.fact>button:is(:hover,:focus-visible,[aria-expanded=true]){background:var(--surface-2);color:var(--fg)}
+.fact>button:focus-visible{outline:2px solid var(--accent);outline-offset:0}
+.tip{position:absolute;z-index:3;top:calc(100% + 4px);right:0;width:max-content;max-width:264px;padding:var(--s2) var(--s3);border:1px solid var(--line);border-radius:var(--r1);background:var(--surface);box-shadow:var(--shadow-1);font-size:var(--fs-2);line-height:1.45;color:var(--fg);opacity:0;visibility:hidden;transition:opacity var(--dur) var(--ease),visibility var(--dur)}
+.fact>button[aria-expanded=true]+.tip{opacity:1;visibility:visible}
+.pips{display:inline-flex;gap:3px}
+.pips i{width:6px;height:6px;border-radius:50%;background:currentColor}
+.pips i.may{background:transparent;box-shadow:inset 0 0 0 1.5px currentColor}
+/* Team diagram */
+.team{--gap:var(--s4);margin-top:var(--s3);display:grid}
+.team .members{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--gap)}
+.seat{all:unset;box-sizing:border-box;cursor:pointer;position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"role st" "who who";gap:6px var(--s2);align-content:start;min-width:0;min-height:68px;padding:10px var(--s3);border:1px solid var(--line);border-radius:var(--r2);background:var(--surface);transition:background-color var(--dur) var(--ease),border-color var(--dur) var(--ease)}
+.seat:hover{background:var(--surface-2)}
+.seat:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.seat .role{grid-area:role;display:flex;align-items:center;gap:6px;min-width:0;min-height:22px;font-size:var(--fs-1);font-weight:600;color:var(--muted)}
+.seat .role .gly{width:14px;height:14px}
+.seat .st{grid-area:st;justify-self:end;max-width:100%}
+.seat .who{grid-area:who;display:grid;grid-template-columns:24px minmax(0,1fr);gap:var(--s2);align-items:center;min-width:0}
+.seat .note{grid-column:1/-1;font-size:var(--fs-1);color:var(--muted)}
+.seat .ferr{margin:0;font-size:var(--fs-3)}
+.seat .lack{display:grid;min-width:0}
+.seat .lack .say+.ferr{font-size:var(--fs-2)}
+.seat .slot{width:24px;height:24px;border-radius:var(--r1);border:1.5px dashed var(--control-line)}
+.seat[aria-expanded=true]{border-color:var(--accent);background:var(--accent-soft)}
+.seat.empty{border-style:dashed}
+.seat.empty:not([aria-expanded=true],.bad){border-color:var(--control-line);background:transparent}
+.seat.bad,.seat.bad[aria-expanded=true]{border-color:var(--risk);border-style:solid}
+/* Lead: bigger, on the blue wire */
+.seat.lead{min-height:80px;padding:var(--s3) var(--s4)}
+.seat.lead .say{font-size:var(--fs-4)}
+.seat.lead .role{color:var(--fg);font-size:var(--fs-2)}
+.seat.lead .next{font-size:9px;line-height:1;letter-spacing:.04em;text-transform:uppercase;color:var(--accent);font-weight:600}
+.seat.lead.is-next{border-color:color-mix(in srgb,var(--accent) 45%,var(--line));box-shadow:var(--shadow-1)}
+.seat.lead::before{content:"";position:absolute;left:-14px;top:50%;width:14px;height:3px;translate:0 -50%;background:var(--accent)}
+.seat.lead::after{content:"";position:absolute;left:-6px;top:50%;width:10px;height:10px;box-sizing:border-box;translate:0 -50%;border-radius:50%;border:2px solid var(--accent);background:var(--surface)}
+.perks{grid-area:perk;justify-self:end;display:flex;flex-wrap:wrap;gap:2px var(--s3);font-size:var(--fs-1);font-weight:500;color:var(--muted)}
+.perks span{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.perks .gly{width:14px;height:14px}
+.perks .tools-in{color:var(--accent)}
+.seat.lead{grid-template-areas:"role st" "who perk"}
+/* Cords: both members into the lead */
+.cords{position:relative;height:40px}
+.cords i{position:absolute;top:0;height:16px;box-sizing:border-box;border:0 solid var(--cord);border-bottom-width:2px}
+.cords .a{left:calc(25% - var(--gap) / 4 - 1px);right:50%;border-left-width:2px;border-bottom-left-radius:10px}
+.cords .b{left:50%;right:calc(25% - var(--gap) / 4 - 1px);border-right-width:2px;border-bottom-right-radius:10px}
+.cords .stem{left:calc(50% - 1px);width:2px;top:14px;height:26px;border:0;background:var(--cord)}
+.cords i.off{border-style:dashed}
+.cords .stem.off{background:repeating-linear-gradient(var(--cord) 0 3px,transparent 3px 6px)}
+.cords .plug{position:absolute;z-index:1;width:9px;height:9px;box-sizing:border-box;border-radius:50%;border:2px solid var(--cord);background:var(--surface);translate:-50% -50%}
+.cords .pa{left:calc(25% - var(--gap) / 4);top:0}.cords .pb{left:calc(75% + var(--gap) / 4);top:0}.cords .pl{left:50%;top:100%;width:11px;height:11px}
+.cords .say-so{position:absolute;left:calc(50% + 12px);top:20px;font-size:var(--fs-1);line-height:14px;color:var(--muted);white-space:nowrap}
+/* Clip only while opening, so the lead's jack and shadows can sit outside the box afterwards */
+.fus-open.opening{display:grid;grid-template-rows:1fr;animation:route-open var(--dur) var(--ease)}
+.fus-open.opening>*{min-height:0;animation:fus-clip var(--dur)}
+@keyframes fus-clip{from,to{overflow:hidden}}
+/* One seat editor under the diagram */
+.seat-edit{margin-top:var(--s3);border-color:color-mix(in srgb,var(--accent) 45%,var(--line));box-shadow:var(--shadow-1)}
+.seat-edit>h3{display:flex;align-items:center;gap:var(--s2);padding:var(--s3) var(--s4) 0;font-size:var(--fs-3)}
+.seat-edit .redit{border-top:0;padding-top:var(--s3)}
+/* Shared by the route editor and the seat editor: columns follow the editor's own width, not the window's */
+.route-drawer>div,.seat-edit{container:redit/inline-size}
+.seat-edit .redit{grid-template-columns:minmax(0,1.65fr) minmax(0,1fr) 140px;gap:var(--s4)}
+.seat-edit .route-footer{justify-content:flex-end}
+.seat-edit .account-pickers .route-options{max-height:none}
+@media (min-width:641px){
+  @container redit (max-width:679px){
+    .redit,.seat-edit .redit{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s3);padding:var(--s3)}
+    .seat-edit>h3{padding-inline:var(--s3)}
+    .redit .thinking{grid-column:1/-1}
+    .thinking-segments{grid-template-columns:repeat(3,minmax(0,1fr))}
+  }
+  @container redit (max-width:479px){.redit,.seat-edit .redit{grid-template-columns:minmax(0,1fr);gap:var(--s4)}}
+}
+@media (max-width:640px){.seat-edit>h3{padding-inline:var(--s3)} .seat-edit .redit{grid-template-columns:minmax(0,1fr);padding:var(--s3)}}
+/* Shared account row: the name keeps its space, and the status chip drops under it when the list is narrow */
+.account-pickers{container:acct/inline-size}
+.account-choice{grid-template-columns:16px 24px minmax(34%,1fr) minmax(0,auto)}
+@container acct (max-width:320px){
+  .account-choice{grid-template-columns:16px 24px minmax(0,1fr);row-gap:var(--s1)}
+  .account-choice>.fill+span{grid-column:3;justify-self:start}
+}
+.route-option.barred{cursor:not-allowed;grid-template-columns:16px 24px minmax(0,1fr)}
+.route-option.barred:hover{background:transparent}
+.route-option.barred b{color:var(--muted)}
+.pv.group.pvoff{box-shadow:inset 0 0 0 1px var(--control-line),4px -4px 0 -1px var(--surface),4px -4px 0 0 var(--control-line)}
+/* Routes while Fusion is on */
+.rt.dup{background:transparent;border-style:dashed;border-color:var(--control-line)}
+.rt.dup .say,.rt.dup .say b{color:var(--muted);font-weight:400}
+.chip .gly{width:13px;height:13px}
+.chip.mode{gap:5px;padding:2px 8px 2px 6px;height:auto;min-height:22px;white-space:normal;line-height:1.3}
+.chip.mode>span{overflow:visible}
+.chip.mode svg{flex:none}
+.chip.mode .part{color:var(--warn)}
+.fus-paused{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2)}
+/* Team strip: a wire joins teammates to the lead. An arrow still only means failover. */
+.tstrip{display:inline-flex;align-items:center}
+.tstrip .unit{display:inline-flex;align-items:center;flex:none}
+@media (min-width:641px){.path .tstrip{flex-wrap:wrap;row-gap:8px;max-width:100%;padding-right:4px} .path:has(.tstrip){min-width:0}}
+.tstrip .pair{display:inline-flex;gap:3px}
+.tstrip .pair:has(.at){gap:6px}
+.tstrip .at+.w,.tstrip .pair:has(.at)+.w{margin-left:5px;width:11px}
+.tstrip .w{position:relative;flex:none;width:14px;height:2px;background:var(--control-line);margin:0 1px}
+.tstrip .w.off{--dash:repeating-linear-gradient(90deg,var(--control-line) 0 2px,transparent 2px 4px);background:var(--dash)}
+.tstrip .pv.big{width:24px;height:24px}
+.tstrip .ghost{opacity:.5;outline:1px dashed var(--muted);outline-offset:1px}
+.ranon{display:grid;gap:4px;min-width:0}
+.ranon .why{font-size:var(--fs-1);color:var(--muted)}
+/* Team block in an open run */
+.tmrs{list-style:none;margin:0;padding:0 0 var(--s2)}
+.team-card{overflow:hidden}.team-card .tmb{border-bottom:0}
+.ansbox .msg{margin-top:var(--s1)}
+.ansbox .cv{margin-right:0}
+.tmb{container:tmb/inline-size;border-bottom:1px solid var(--line)}
+.tmb-h{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);padding:var(--s2) var(--s3)}
+.tmb-h h3{font-size:var(--fs-2)}
+.tmb-h .sum{margin-left:auto;font-size:var(--fs-1);color:var(--muted);font-variant-numeric:tabular-nums}
+.tmr{position:relative;display:grid;grid-template-columns:22px 76px minmax(190px,1.1fr) minmax(120px,1.4fr) 62px 58px 124px;gap:var(--s3);align-items:center;min-height:36px;padding:0 var(--s3);font-size:var(--fs-1);list-style:none}
+.tmr .num{text-align:right}
+.tmr .rl{font-weight:600}
+.tmr .nd{position:relative;height:100%;min-height:36px}
+.tmr .nd::before{content:"";position:absolute;left:10px;top:0;bottom:0;width:2px;background:var(--control-line)}
+.tmr:first-child .nd::before{top:50%}
+.tmr:last-child .nd::before{bottom:50%}
+.tmr .nd::after{content:"";position:absolute;left:6.5px;top:50%;translate:0 -50%;width:9px;height:9px;box-sizing:border-box;border-radius:50%;border:2px solid var(--control-line);background:var(--surface)}
+.tmr.out .nd::after{border-color:var(--warn)}
+.tmr.ld .nd::after{left:4px;width:14px;height:14px;border-color:var(--accent)}
+.track{position:relative;display:block;height:8px;border-radius:var(--r-pill);background:var(--surface-2);overflow:hidden}
+.track svg{position:absolute;inset:0;width:100%;height:100%}
+.track rect{fill:var(--muted)}
+.ld .track rect{fill:var(--accent)}
+.out .track rect{fill:var(--warn)}
+.tmr .ans{justify-self:start}
+.ansbox{margin:0 var(--s3) var(--s2) calc(22px + 2 * var(--s3))}
+/* Narrow editor column (phones, tablets, small windows): seats stack their content */
+@container fus (max-width:660px){
+  .facts-row{position:relative;margin-left:calc(-1 * var(--s2));flex-basis:100%}
+  .fact{position:static}
+  .fact .tip{right:auto;left:var(--s2);max-width:min(264px,100%)}
+  .team{--gap:var(--s2)}
+  .seat{grid-template-columns:minmax(0,1fr);grid-template-areas:"role" "who" "st";padding:10px;align-content:start}
+  .seat .who{grid-template-columns:minmax(0,1fr)}
+  .seat .st,.perks{justify-self:start}
+  .members .seat .who>.pv,.members .seat .who>.slot{position:absolute;top:9px;right:9px}
+  .members .rdy{display:none}
+  .seat .chip{border-radius:11px;white-space:normal;height:auto;min-height:22px;padding-block:2px}
+  .seat .say{white-space:normal;overflow-wrap:anywhere}
+  .seat .say>b{display:block}
+  .seat .say .d1{display:none}
+  .seat.lead{grid-template-areas:"role" "who" "st" "perk";padding:var(--s3)}
+  .seat.lead .who{grid-template-columns:24px minmax(0,1fr)}
+}
+/* The smallest phones: the account icon needs the eye's place, and Read-only is already said above */
+@container fus (max-width:268px){.members .seat .say{font-size:var(--fs-2)} .members .seat .role .gly{display:none}}
+@media (max-width:359px){.summary{grid-template-columns:18px 24px minmax(0,1fr);column-gap:var(--s1)}}
+/* Wider than a phone, a seat has room to put status beside the name again for the lead */
+@container fus (min-width:380px) and (max-width:660px){
+  .seat.lead{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"role st" "who who" "perk perk"}
+  .seat.lead .st{justify-self:end}
+}
+@media (max-width:640px){
+  .fus{margin-top:calc(-1 * var(--s4));padding:var(--s4) 0 var(--s2) 28px}
+  .fus:not(.nohead)+.tools{margin-top:calc(-1 * var(--s4))}
+  .seg.modes{display:grid;width:100%;grid-auto-columns:minmax(0,1fr)}
+  .seg.modes label{height:44px;padding:0 var(--s2)}
+  .fus-head h2{flex-basis:100%}
+  .facts-row{margin-left:-2px;gap:0 3px}
+  .fact>button{height:44px;padding:0 2px;gap:3px}
+  .only{display:none}
+  .fus-line .insight-link{min-height:44px}
+  .seat-edit{position:relative;margin-left:-28px}
+}
+@media (max-width:640px){.ranon{gap:6px}}
+@container tmb (max-width:760px){
+  .tmr{grid-template-columns:22px minmax(0,1fr) auto auto;grid-template-areas:"n r o o" "n w w w" "n t t t" "n a m k";gap:4px var(--s2);padding-block:var(--s2)}
+  .tmr .nd{grid-area:n;margin-block:calc(-1 * var(--s2));height:calc(100% + 2 * var(--s2))}
+  .tmr .nd::after{top:26px}.tmr:first-child .nd::before{top:26px}.tmr:last-child .nd::before{bottom:calc(100% - 26px)}
+  .tmr .rl{grid-area:r}.tmr .wh{grid-area:w}.tmr .track{grid-area:t}.tmr .tm{grid-area:m}.tmr .tk{grid-area:k}.tmr .oc{grid-area:o}
+  .tmb-h .sum{margin-left:0;flex-basis:100%}
+  .ansbox{margin-left:var(--s3)}
+}
+/* Narrow table (tablets): Attempts is wide enough for a full team and its badges, so nothing reaches Took. */
+@media (min-width:641px) and (max-width:949px){.rr{grid-template-columns:24px minmax(52px,.85fr) minmax(0,.9fr) minmax(0,.7fr) 104px minmax(0,1.6fr) minmax(80px,1fr) 40px}}
+@media (min-width:641px) and (max-width:800px){.path .tstrip .pv.big{width:18px;height:18px} .path .tstrip .pair:has(.at){gap:4px} .path .tstrip .pair+.w{width:8px;margin:0 0 0 4px}}
 </style>
 </head>
 <body>
@@ -2505,6 +2704,9 @@ let claudeRunChecks = new Map(), claudeRunCheckTimer, claudeRunCheckPending = fa
 const signInFeedback = new Map();
 let discovery;
 let statusGeneration = 0, statuses = [], groupRouteStatuses = new Map();
+// Account status by Fusion seat, and the last team of a class whose Fusion was switched off before saving.
+let seatStatuses = new WeakMap();
+const keptTeams = new WeakMap();
 let errors = new Map(), triedSave = false, saveError, saving = false;
 let configProblem, expired = false, connectionLost = false, loading = false, loadGeneration = 0;
 let toastTimer, toastRemaining, toastDeadline, removedRoute, openMenu;
@@ -2729,7 +2931,11 @@ function groups() { return draft.groups ?? []; }
 function groupByName(name) { return groups().find(group => group.name === name); }
 function routeAccount(route) { return accountById(groupByName(route.group)?.accounts[0] ?? route.account); }
 function groupProvider(group) { return accountById(group.accounts[0])?.provider; }
-function groupClasses(group) { return draft.classes.filter(cls => cls.routes.some(route => route.group === group.name)); }
+// A class's routes, then its Fusion seats. Both name accounts and groups.
+function routesAndSeats(cls) { return [...cls.routes, ...teamSeats(cls.fusion).map(entry => entry.seat)]; }
+// Also a team that was just switched off, because switching back restores it.
+function renamableRoutes(cls) { return cls.fusion ? routesAndSeats(cls) : [...cls.routes, ...teamSeats(keptTeams.get(cls)).map(entry => entry.seat)]; }
+function groupClasses(group) { return draft.classes.filter(cls => routesAndSeats(cls).some(route => route.group === group.name)); }
 function sameOrder(a, b) { return a.length === b.length && a.every((value, index) => value === b[index]); }
 function groupTile(group, small = false) {
   const node = tile(groupProvider(group), small, true);
@@ -2907,7 +3113,7 @@ function acceptConfig(snapshot, keep = selected?.name) {
   // came back empty, are still loading or miss a saved model load again, as before.
   for (const [id, entry] of catalog) {
     const account = saved.accounts.find(item => item.id === id);
-    const healthy = !entry.error && entry.models?.length > 0 && draft.classes.every(cls => cls.routes.every(route =>
+    const healthy = !entry.error && entry.models?.length > 0 && draft.classes.every(cls => routesAndSeats(cls).every(route =>
       routeAccount(route)?.id !== id || !route.model || entry.models.some(model => model.id === route.model)));
     if (!healthy || !account || previousAccounts.get(id) !== JSON.stringify(account)) catalog.delete(id);
   }
@@ -3024,7 +3230,7 @@ async function checkRoutes() {
   const generation = ++statusGeneration;
   if (!draft || expired || !['classes', 'accounts'].includes(pane)) return;
   const cls = pane === 'classes' && !setup && !selectedGroup && !selectedSet ? selected : undefined;
-  const otherClasses = pane === 'classes' && !setup ? draft.classes.filter(item => item !== cls &&
+  const otherClasses = pane === 'classes' && !setup ? draft.classes.filter(item => item !== cls && !item.fusion &&
     item.routes.some(route => groupByName(route.group)?.mode === 'auto')) : [];
   const locations = new Map(draft.accounts.map(account => [account.id, capabilityLocation(account)]));
   try {
@@ -3032,10 +3238,17 @@ async function checkRoutes() {
     const status = (selected, includeCapabilities) => api('route-status', {
       method: 'POST', data: { ...data, selected, includeCapabilities },
     });
-    const [result, ...otherStatuses] = await Promise.all([
-      status(cls, true), ...otherClasses.map(item => status(item, true)),
+    // Members and reviewers don't get the class's tools, so its Needs apply only to the lead.
+    const team = teamSeats(cls?.fusion);
+    const teamStatus = (entries, needs) => entries.length ? status({ ...needs, routes: entries.map(entry => entry.seat) }, true)
+      .then(({ routes }) => entries.map(({ seat }, index) => [seat, routes[index]])) : [];
+    const [result, leadStatus, adviserStatus, ...otherStatuses] = await Promise.all([
+      status(cls, true), teamStatus(team.filter(entry => !entry.advises), { name: cls?.name, requires: cls?.requires }),
+      teamStatus(team.filter(entry => entry.advises), { name: cls?.name }),
+      ...otherClasses.map(item => status(item, true)),
     ]);
     if (generation !== statusGeneration) return;
+    for (const [seat, seatStatus] of [...leadStatus, ...adviserStatus]) seatStatuses.set(seat, seatStatus);
     groupRouteStatuses = new Map(otherClasses.map((item, index) => [item, otherStatuses[index].routes]));
     if (cls) groupRouteStatuses.set(cls, result.routes);
     const reports = new Map(result.capabilities.map(([id, report]) => [locations.get(id), report]));
@@ -3045,12 +3258,11 @@ async function checkRoutes() {
       statuses = result.routes;
       if (reportsChanged && !openMenu) render();
       else {
-        const firstReady = statuses.findIndex(status => status.state === 'ready');
-        panel.querySelectorAll('.rsum').forEach((row, index) =>
-          updateRouteCard(row.parentElement, cls.routes[index], index, index === firstReady));
+        panel.querySelectorAll('.rsum').forEach((row, index) => updateRouteCard(row.parentElement, cls, cls.routes[index], index));
+        refreshTeam(cls);
         for (const status of panel.querySelectorAll('[data-route-account]')) {
           const account = accountById(status.dataset.routeAccount);
-          if (account) status.replaceChildren(pickerAccountChip(account, cls));
+          if (account) status.replaceChildren(pickerAccountChip(account, status.dataset.ignoreNeeds ? null : cls));
         }
         const fixes = byId('capability-fixes');
         const focused = fixes?.contains(document.activeElement) && document.activeElement.id;
@@ -3239,6 +3451,15 @@ function validateDraft() {
         problem(prefix + '.model', payAsYouGo);
       }
     }
+    for (const { seat, path: seatPath, advises } of teamSeats(cls.fusion)) {
+      const prefix = `${path}.${seatPath}`;
+      const account = routeAccount(seat);
+      const target = prefix + ('group' in seat ? '.group' : '.account');
+      if (!account) problem(target, 'Choose an account.');
+      else if (advises && barredReasons[account.provider]) problem(target, barredReasons[account.provider] + '.');
+      if (account && !seat.model) problem(prefix + '.model', 'Choose a model.');
+      else if (account?.provider === 'opencode-go' && !seat.model.startsWith('opencode-go/')) problem(prefix + '.model', payAsYouGo);
+    }
   }
 }
 
@@ -3263,6 +3484,21 @@ function focusProblem() {
     setup = undefined;
     activate(byId('tab-classes'));
     byId(`group-${groupMatch[2]}`)?.focus();
+    return;
+  }
+  const seatMatch = /^classes\[(\d+)\]\.(fusion\.(?:lead|reviewer|members\[\d\]))(?:\.(.+))?$/.exec(field);
+  const seated = seatMatch && teamSeats(draft.classes[Number(seatMatch[1])]?.fusion).find(entry => entry.path === seatMatch[2]);
+  if (seated) {
+    selectedSet = undefined;
+    selectedGroup = undefined;
+    selected = draft.classes[Number(seatMatch[1])];
+    mobileList = false;
+    setup = undefined;
+    openRoute = seated.seat;
+    changingAccount = seatMatch[3] !== 'model';
+    statuses = [];
+    activate(byId('tab-classes'));
+    (byId(`fusion-${seated.key}-${seatMatch[3] === 'model' ? 'model' : 'account'}`) ?? panel).focus();
     return;
   }
   const match = /^classes\[(\d+)\](?:\.routes\[(\d+)\])?\.(.+)$/.exec(field);
@@ -3319,6 +3555,7 @@ function changed(focusId) {
   saveError = undefined;
   if (triedSave) validateDraft();
   statuses = [];
+  seatStatuses = new WeakMap();
   groupRouteStatuses.clear();
   render(focusId);
   void checkRoutes();
@@ -3500,6 +3737,7 @@ function selectClass(cls) {
 }
 
 function routeStrip(cls, index) {
+  if (cls.fusion) return teamStrip(cls, index);
   return el('span', { class: 'strip', id: `class-strip-${index}`, 'aria-hidden': 'true' }, cls.routes.map((route, position) => {
     const group = groupByName(route.group);
     if (!group) return tile(accountById(route.account)?.provider, true);
@@ -3516,18 +3754,19 @@ function classButtons() {
     const original = saved.classes.find(item => item.name === classOrigins.get(cls));
     const toolsChange = classTools.classChanges(cls);
     const changed = JSON.stringify(original) !== JSON.stringify(cls);
-    const primary = cls.routes[0];
+    const primary = cls.fusion?.lead ?? cls.routes[0];
     const group = groupByName(primary?.group);
     const provider = primary && providers[routeAccount(primary)?.provider];
     const availability = adaptive.row(cls, index);
-    return button([el('span', { class: 'n' }, trunc(cls.name || 'Untitled'), adaptive.sourceBadge(cls, index),
+    return button([el('span', { class: 'n' }, trunc(cls.name || 'Untitled'), cls.fusion && modeTag(cls.fusion.mode), adaptive.sourceBadge(cls, index),
       (changed || toolsChange) && el('span', { class: 'dirty', title: toolsChange ? 'Tools change when you save' : 'Not saved yet',
         'aria-label': toolsChange ? 'Tools change when you save' : 'Unsaved changes' }),
       cls.requires?.includes('browser') && chip('browser', 'tag')),
     el('span', { class: 'sub' }, routeStrip(cls, index),
       provider && el('span', { class: 'sr-only' }, provider,
         group && ` · Group · ${group.mode === 'auto' ? 'Auto' : 'Manual'} · ${group.accounts.length} accounts`),
-      primary?.model && trunc(`${modelLabel(primary)} · ${adaptive.name(primary.effort ?? 'default')}`),
+      primary?.model ? trunc(`${modelLabel(primary)} · ${adaptive.name(primary.effort ?? 'default')}`) :
+        cls.fusion && trunc(primary.account || primary.group ? 'Choose a model' : 'Choose an account'),
       primary?.model && !changed && el('span', { class: 'sr-only' }, ' saved')),
     availability], () => selectClass(cls), {
       'aria-describedby': availability.querySelector('[hidden]')?.id,
@@ -3724,7 +3963,7 @@ function groupEditor(group) {
       return;
     }
     groupNameEdits.delete(group);
-    for (const cls of uses) for (const route of cls.routes) if (route.group === group.name) route.group = value;
+    for (const cls of draft.classes) for (const route of renamableRoutes(cls)) if (route.group === group.name) route.group = value;
     group.name = value;
     changed();
   });
@@ -3899,11 +4138,19 @@ function groupAccountDialog(group, trigger) {
 }
 
 function deleteGroup(group, uses, order, trigger) {
+  const routed = uses.filter(cls => cls.routes.some(route => route.group === group.name));
+  const seated = uses.some(cls => teamSeats(cls.fusion).some(({ seat }) => seat.group === group.name));
   const message = uses.length ? [`${capabilityList(uses.map(cls => cls.name))} ${uses.length === 1 ? 'uses' : 'use'} it. `,
-    uses.length === 1 ? 'It gets ' : 'They get ', memberPath(order), ' back as direct routes.'] : 'No classes use it.';
+    routed.length > 0 && [routed.length < uses.length ? 'Classes that route to it get ' : uses.length === 1 ? 'It gets ' : 'They get ',
+      memberPath(order), ' back as direct routes.'],
+    seated && ` Fusion uses ${group.accounts[0]} in its place.`] : 'No classes use it.';
   confirmDelete(`Delete group ${group.name}?`, message, trigger, () => {
     for (const cls of uses) cls.routes = cls.routes.flatMap(route => route.group === group.name
       ? order.map(account => ({ account, model: route.model, effort: route.effort })) : [route]);
+    for (const cls of draft.classes) for (const route of renamableRoutes(cls)) if (route.group === group.name) {
+      delete route.group;
+      route.account = group.accounts[0];
+    }
     draft.groups = groups().filter(item => item !== group);
     if (!draft.groups.length && !saved.groups) delete draft.groups;
     selectedGroup = undefined;
@@ -4145,13 +4392,15 @@ function classEditor(cls) {
     adaptive.classPanel(cls),
     el('div', {},
       el('div', { class: 'between space-below' }, el('div', { class: 'row' }, el('h2', {}, 'Routes'),
-        el('span', { class: 'muted small' }, 'tried in order')),
+        el('span', { class: 'muted small', title: cls.fusion && 'If the lead is capped or down, these take over in order.' },
+          !cls.fusion ? 'tried in order' : cls.routes.some(route => !isLead(cls, route)) ? 'backups for the lead, in order' : 'no backups')),
         el('span', { class: 'muted meta status-date', title: 'Every run checks account status again.' }, recentLabel())),
       el('div', { id: 'capability-fixes' }, capabilityFixes(cls)),
       cls.routes.length > 0 && el('ol', { class: 'routes' }, cls.routes.map((route, position) => routeCard(cls, route, position, path))),
       el('div', { class: `route-add${cls.routes.length ? ' tool-route-bridge' : ' route-empty'}` },
         !cls.routes.length && el('p', { class: 'muted small' }, 'No routes yet. A class needs at least one.'),
         add, mark(add, path + '.routes'))),
+    fusionSection(cls, path),
     classTools.section(cls),
     advancedClass(cls, path));
 }
@@ -4194,30 +4443,45 @@ function modelLabel(route) {
   return catalog.get(routeAccount(route)?.id)?.models?.find(model => model.id === route.model)?.label || route.model;
 }
 
-function updateRouteCard(card, route, index, next) {
-  const routeStatus = statuses[index];
-  const account = routeStatus?.account ?? routeAccount(route)?.id;
-  const status = routeChip(routeStatus, { account });
+function routeDisplay(status, route) {
+  const shown = routeChip(status, { account: status?.account ?? routeAccount(route)?.id });
   const offered = catalog.get(routeAccount(route)?.id)?.models;
   const availability = route.model && offered && !offered.some(model => model.id === route.model)
     ? chip('Model not offered', 'risk') : undefined;
-  const display = routeStatus?.state === 'skipped' || routeStatus?.tick ? status : availability ?? status;
+  return status?.state === 'skipped' || status?.tick ? shown : availability ?? shown;
+}
+
+function updateGroupOption(root, route, status) {
+  const group = groupByName(route.group);
+  const order = root.querySelector('[data-selected-group-order]');
+  if (order && group) order.textContent = groupOptionLabel(group, status);
+  const shown = root.querySelector('[data-selected-group-status]');
+  if (!shown) return;
+  const state = routeChip(status, { account: status?.account ?? routeAccount(route)?.id });
+  shown.replaceChildren(...(state ? [state] : []));
+}
+
+function updateRouteCard(card, cls, route, index) {
+  const routeStatus = statuses[index];
+  const next = index === nextRoute(cls);
+  const lead = isLead(cls, route);
+  const display = lead ? chip('Same as lead', 'hollow nodot', 'This route is the lead, so it isn’t tried again.') : routeDisplay(routeStatus, route);
   card.classList.toggle('next', next);
+  card.classList.toggle('dup', lead);
+  card.querySelector('.summary > .pv')?.classList.toggle('pvoff', lead);
   card.querySelector('.st').replaceChildren(...(display ? [display] : []));
   card.querySelector('.pos').replaceChildren(index + 1, ...(next ? [
-    el('small', { title: 'First ready route, so the next run likely starts here.' }, 'Next'),
+    el('small', { title: cls.fusion ? 'The lead is out, so this route leads the next run.'
+      : 'First ready route, so the next run likely starts here.' }, 'Next'),
   ] : []));
   const sentence = card.querySelector('.say').textContent;
   const group = groupByName(route.group);
   const members = group && groupMembers(group, routeStatus);
   if (members) card.querySelector('.gm').replaceWith(members);
   card.querySelector('.summary').setAttribute('aria-label',
-    `Route ${index + 1}: ${sentence.replaceAll(' · ', ', ')}${display ? '. ' + display.textContent : ''}` +
+    `Route ${index + 1}: ${sentence.replaceAll(' · ', ', ')}${lead ? '. Same as the lead, so it isn’t tried again' : display ? '. ' + display.textContent : ''}` +
     (members ? `. ${members.getAttribute('aria-label')}` : ''));
-  const groupOption = card.querySelector('[data-selected-group-order]');
-  if (groupOption && group) groupOption.textContent = groupOptionLabel(group, routeStatus);
-  const groupStatus = card.querySelector('[data-selected-group-status]');
-  if (groupStatus) groupStatus.replaceChildren(...(status ? [status.cloneNode(true)] : []));
+  updateGroupOption(card, route, routeStatus);
 }
 
 function groupMembers(group, status) {
@@ -4367,7 +4631,7 @@ function routeCard(cls, route, index, classPath) {
     !open && fields.some(message) && el('div', { class: 'route-errors' },
       fields.filter(message).map(key => el('div', { class: 'ferr' }, '✕ ', errors.get(path + '.' + key)))));
   card.querySelector('.summary .pv')?.classList.add('provider');
-  updateRouteCard(card, route, index, index === statuses.findIndex(status => status.state === 'ready'));
+  updateRouteCard(card, cls, route, index);
   const report = adaptive.routePanel(cls, index);
   if (report) card.append(report);
   return el('li', {}, index > 0 && el('div', { class: 'then',
@@ -4416,7 +4680,7 @@ function routeChip(status, route) {
 }
 
 function queueCatalogs() {
-  const accounts = new Set(selected.routes.map(route => routeAccount(route)?.id));
+  const accounts = new Set(routesAndSeats(selected).map(route => routeAccount(route)?.id));
   for (const id of accounts) if (savedAccount(accountById(id) ?? {}) && !catalog.has(id)) void loadCatalog(id);
 }
 
@@ -4481,7 +4745,8 @@ function groupOptionLabel(group, status) {
   return `Group${group.mode === 'auto' ? ' · Auto' : ''} · ${order.join(' → ')}`;
 }
 
-function accountStep(route, account, prefix, path, routeStatus) {
+// `advises` marks a Fusion member or reviewer: only read-only providers, and the class's Needs don't apply.
+function accountStep(route, account, prefix, path, routeStatus, advises = false) {
   const id = prefix + '-account';
   const labelId = id + '-title';
   const selectedGroup = groupByName(route.group);
@@ -4493,14 +4758,18 @@ function accountStep(route, account, prefix, path, routeStatus) {
     }, { id: id + '-change', class: 'btn ghost sm' }));
   const visibleOnMobile = !account || changingAccount;
   const mobile = () => matchMedia('(max-width:640px)').matches;
-  const needs = [...new Set(selected.requires ?? [])];
-  const candidates = draft.accounts.map((account, index) => ({ account, index, missing: missingNeeds(account) }));
+  const barred = provider => advises && barredReasons[provider];
+  const needs = advises ? [] : [...new Set(selected.requires ?? [])];
+  const everyone = draft.accounts.map((account, index) => ({ account, index, missing: advises ? [] : missingNeeds(account) }));
+  const candidates = everyone.filter(candidate => !barred(candidate.account.provider));
   const eligible = candidates.filter(candidate => !candidate.missing.length);
   const ineligible = candidates.filter(candidate => candidate.missing.length);
   const first = eligible[0] ?? ineligible[0];
   const option = ({ account: candidate, index }) => {
     const chosen = candidate.id === route.account;
-    const field = el('input', { type: 'radio', name: id, id: chosen || !account && !groups().length && candidate === first?.account ? id : `${id}-${index}`,
+    if (barred(candidate.provider)) return barredOption(tile(candidate.provider, false, true), candidate.id,
+      `${candidate.id}, ${providers[candidate.provider]}`, candidate.provider, index);
+    const field = el('input', { type: 'radio', name: id, id: chosen || !account && !openGroups.length && candidate === first?.account ? id : `${id}-${index}`,
       checked: chosen, 'aria-label': `${candidate.id}, ${providers[candidate.provider]}`, 'aria-describedby': `${id}-status-${index}`,
       onchange: event => {
         const keep = event.target.matches(':focus-visible');
@@ -4509,13 +4778,22 @@ function accountStep(route, account, prefix, path, routeStatus) {
     return el('label', { class: 'route-option account-choice' }, field, tile(candidate.provider, false, true),
       el('span', { class: 'fill break' }, el('b', {}, candidate.id),
         el('span', { class: 'meta muted' }, providers[candidate.provider])),
-      el('span', { id: `${id}-status-${index}`, 'data-route-account': candidate.id }, pickerAccountChip(candidate)));
+      el('span', { id: `${id}-status-${index}`, 'data-route-account': candidate.id, 'data-ignore-needs': advises },
+        pickerAccountChip(candidate, advises ? null : selected)));
   };
+  function barredOption(icon, name, label, provider, key) {
+    icon?.classList.add('pvoff');
+    return el('label', { class: 'route-option account-choice barred' },
+      el('input', { type: 'radio', name: id, disabled: true, 'aria-label': label, 'aria-describedby': `${id}-barred-${key}` }),
+      icon, el('span', { class: 'fill break' }, el('b', {}, name),
+        el('span', { class: 'meta muted', id: `${id}-barred-${key}` }, barredReasons[provider])));
+  }
   const group = (label, entries, suffix) => entries.length > 0 &&
     el('div', { role: 'group', 'aria-labelledby': `${id}-${suffix}` },
       el('p', { class: 'lbl route-group', id: `${id}-${suffix}` }, label),
       entries.map(option));
-  const groupsOptions = groups().map((candidate, index) => {
+  const openGroups = groups().filter(candidate => !barred(groupProvider(candidate)));
+  const groupsOptions = openGroups.map((candidate, index) => {
     const chosen = candidate === selectedGroup;
     const option = el('label', { class: 'route-option account-choice' },
       el('input', { type: 'radio', name: id, id: chosen || !account && index === 0 ? id : `${id}-group-${index}`,
@@ -4533,15 +4811,21 @@ function accountStep(route, account, prefix, path, routeStatus) {
     group(needs.length === 1 ? `No ${needs[0]}` : `Missing ${capabilityList(needs, 'or')}`, ineligible, 'ineligible'),
   ] : candidates.map(option);
   const add = button('+ Add account by folder…', event =>
-    accountDialog(undefined, event.currentTarget, undefined, added => pickAccount(route, added, prefix + '-model')),
+    accountDialog(undefined, event.currentTarget, undefined, added =>
+      barred(added.provider) ? changed(id) : pickAccount(route, added, prefix + '-model')),
   { id: id + '-folder', class: 'btn ghost sm route-action' });
-  const accountList = candidates.length || groupsOptions.length ? el('div', { id: id + '-options', class: 'route-options',
+  const barredOptions = [...groups().map((candidate, index) => ({ candidate, index })).filter(({ candidate }) => !openGroups.includes(candidate))
+    .map(({ candidate, index }) => barredOption(groupTile(candidate), candidate.name, `Group ${candidate.name}`, groupProvider(candidate), 'group-' + index)),
+  ...everyone.filter(candidate => !candidates.includes(candidate)).map(option)];
+  const accountList = everyone.length ? el('div', { id: id + '-options', class: 'route-options',
     role: 'radiogroup', 'aria-labelledby': labelId },
     groupsOptions.length > 0 && el('div', { role: 'group', 'aria-labelledby': id + '-groups' },
       el('p', { class: 'lbl route-group', id: id + '-groups' }, 'Groups'), groupsOptions),
     candidates.length > 0 && el('div', { role: 'group', 'aria-labelledby': id + '-accounts' },
-      el('p', { class: 'lbl route-group', id: id + '-accounts' }, 'Your accounts'), options)) : null;
-  const found = routeDiscovery(route, prefix);
+      el('p', { class: 'lbl route-group', id: id + '-accounts' }, 'Your accounts'), options),
+    barredOptions.length > 0 && el('div', { role: 'group', 'aria-labelledby': id + '-barred' },
+      el('p', { class: 'lbl route-group', id: id + '-barred' }, 'Can’t be a member'), barredOptions)) : null;
+  const found = routeDiscovery(route, prefix, advises);
   const firstAdd = found.querySelector('.discovered button');
   const find = !accountList && !firstAdd && discovery?.results && findButton('Find accounts', {});
   const target = accountList?.querySelector('#' + id) ?? (firstAdd || find || found);
@@ -4563,7 +4847,7 @@ function accountStep(route, account, prefix, path, routeStatus) {
   return el('div', { class: 'step' }, stepTitle(1, 'Account', labelId), compact, pickers);
 }
 
-function routeDiscovery(route, prefix) {
+function routeDiscovery(route, prefix, advises = false) {
   const id = prefix + '-scan';
   if (!discovery && !expired) {
     void scanAccounts().catch(() => {});
@@ -4582,7 +4866,7 @@ function routeDiscovery(route, prefix) {
       ? 'Already finding accounts.' : '⚠ Couldn’t scan this Mac.'));
     return block;
   }
-  const rows = discoveredRows().filter(row => row.configuredAs === undefined && row.check);
+  const rows = discoveredRows().filter(row => row.configuredAs === undefined && row.check && !(advises && barredReasons[row.provider]));
   const available = rows.filter(row => !discoveryUnavailable(row));
   const hidden = rows.filter(discoveryUnavailable);
   block.append(el('div', { class: 'route-options', id: prefix + '-found' }, available.map(row => el('div',
@@ -4710,6 +4994,368 @@ function thinkingStep(route, prefix, path) {
     invalid,
     note && route.model && el('p', { class: 'fwarn break' }, `⚠ ${route.model} has no ${note}. Level reset to Default.`),
     model && route.effort && !checked && el('p', { class: 'ferr' }, `✕ Saved level ${route.effort} is unavailable.`));
+}
+
+// ---------- Fusion ----------
+// A class's team: two read-only members answer, then the lead does the job. A missing `fusion` means Off.
+const barredReasons = { agy: 'Can’t be limited to reading files', 'opencode-go': 'Not yet confirmed to stay read-only' };
+const fusionGlyphs = {
+  off: [['path', { d: 'M1.5 8h8.2' }], ['circle', { cx: 12, cy: 8, r: 2.3 }]],
+  panel: [['path', { d: 'M1.5 3.5h3L9 8M1.5 12.5h3L9 8h.7' }], ['circle', { cx: 12, cy: 8, r: 2.3 }]],
+  review: [['circle', { cx: 3.6, cy: 8, r: 2.1 }], ['circle', { cx: 12.6, cy: 8, r: 1.7 }],
+    ['path', { d: 'M4.4 5.2C6 2.6 10.6 2.6 12 5.4M11.8 10.6c-1.4 2.8-6 2.8-7.4.2' }]],
+  eye: [['path', { d: 'M1.5 8S4 3.8 8 3.8 14.5 8 14.5 8 12 12.2 8 12.2 1.5 8 1.5 8z' }], ['circle', { cx: 8, cy: 8, r: 1.8 }]],
+  pen: [['path', { d: 'M10.8 2.7l2.5 2.5L5.6 13l-3.1.6.6-3.1z' }]],
+  plug: [['path', { d: 'M6 1.8v3M10 1.8v3M4 4.8h8v2.4a4 4 0 0 1-8 0zM8 11.2v3' }]],
+  chat: [['path', { d: 'M2 3h12v8H7.5L4.5 13.6V11H2z' }], ['path', { d: 'M7 5.6l1.2-.6v4' }]],
+};
+const fusionModes = { panel: 'Panel', review: 'Review' };
+const fusionResults = { full: 'Full', partial: 'Partial', solo: 'Solo' };
+
+function glyph(name) {
+  const namespace = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(namespace, 'svg');
+  for (const [key, value] of Object.entries({ class: 'gly', viewBox: '0 0 16 16', 'aria-hidden': 'true' })) svg.setAttribute(key, value);
+  svg.append(...fusionGlyphs[name].map(([tag, attrs]) => {
+    const shape = document.createElementNS(namespace, tag);
+    for (const [key, value] of Object.entries(attrs)) shape.setAttribute(key, value);
+    return shape;
+  }));
+  return svg;
+}
+
+function modeTag(mode, result) {
+  return el('span', { class: 'chip tag nodot mode', title: `Fusion ${fusionModes[mode]}` }, glyph(mode),
+    el('span', {}, fusionModes[mode], result && [' · ', el('span', { class: result === 'partial' ? 'part' : undefined }, fusionResults[result])]));
+}
+
+function memberLabel(role, index) { return role === 'reviewer' ? 'Reviewer' : `Member ${'AB'[index]}`; }
+
+/** A team's seats in the order they run. `advises` seats are held to read-only. */
+function teamSeats(fusion) {
+  if (!fusion) return [];
+  const lead = { key: 'lead', label: 'Lead', seat: fusion.lead, path: 'fusion.lead', advises: false };
+  if (fusion.mode === 'review') return [lead, { key: 'reviewer', label: 'Reviewer', seat: fusion.reviewer, path: 'fusion.reviewer', advises: true }];
+  return [...fusion.members.map((seat, index) => ({ key: 'ab'[index], label: memberLabel('member', index), seat,
+    path: `fusion.members[${index}]`, advises: true })), lead];
+}
+
+function seatFilled(seat) { return Boolean(routeAccount(seat) && seat.model); }
+
+// The router skips a saved route that matches the lead exactly, because the lead already ran it.
+function isLead(cls, route) {
+  const lead = cls.fusion?.lead;
+  return Boolean(lead && route && seatFilled(route) && route.group === lead.group && route.account === lead.account &&
+    route.model === lead.model && route.effort === lead.effort);
+}
+
+/** The route that leads the next run, or -1 when none is ready or the Fusion lead is. */
+function nextRoute(cls) {
+  if (cls.fusion && seatStatuses.get(cls.fusion.lead)?.state === 'ready') return -1;
+  return statuses.findIndex((status, index) => status.state === 'ready' && !isLead(cls, cls.routes[index]));
+}
+
+function prefillPanel(cls) {
+  const seat = route => route ? structuredClone(route) : { account: '', model: '', effort: null };
+  const provider = route => routeAccount(route)?.provider;
+  const usable = cls.routes.filter(route => provider(route) && !barredReasons[provider(route)]);
+  return { mode: 'panel', lead: seat(cls.routes[0]),
+    members: [seat(usable[0]), seat(usable.find(route => provider(route) !== provider(usable[0])))] };
+}
+
+function setFusion(cls, on) {
+  const wasSaved = saved.classes.find(item => item.name === classOrigins.get(cls))?.fusion;
+  if (cls.fusion) keptTeams.set(cls, cls.fusion);
+  const kept = keptTeams.get(cls);
+  // Assigning undefined keeps the key's place, so switching off and back leaves a saved class unchanged.
+  cls.fusion = on ? kept?.mode === 'panel' ? kept : prefillPanel(cls) : undefined;
+  openRoute = undefined;
+  changed(on ? 'fusion-panel' : 'fusion-off');
+  if (!on) return announce(wasSaved ? 'Fusion off. Save to remove the team.' : 'Fusion off.');
+  byId('fusion-diagram').classList.add('opening');
+  const missing = teamSeats(cls.fusion).find(({ seat }) => !seatFilled(seat));
+  announce('Panel on.' + (missing ? ` Choose ${routeAccount(missing.seat) ? 'a model' : 'an account'} for ${missing.label}.`
+    : isDirty() ? ' Save to keep it.' : ''));
+}
+
+function toggleSeat({ key, seat }) {
+  const closing = openRoute === seat;
+  const opening = !byId('seat-editor')?.classList.contains('fus-open');
+  openRoute = closing ? undefined : seat;
+  changingAccount = false;
+  render(closing ? 'seat-' + key : `fusion-${key}-account`);
+  if (!closing && opening) byId('seat-editor').classList.add('opening');
+}
+
+// A member that is out is left out of the run. An unread status isn't.
+function seatOut(seat) {
+  const state = seatStatuses.get(seat)?.state;
+  return Boolean(state && !['ready', 'unchecked'].includes(state));
+}
+
+function seatNote(cls, { seat, advises }) {
+  if (!seatFilled(seat) || !seatOut(seat)) return;
+  const when = seatStatuses.get(seat).resetAt ? 'until then' : 'for now';
+  if (advises) return 'Skipped ' + when;
+  const route = nextRoute(cls);
+  return route < 0 ? 'No backup is ready' : `Route ${route + 1} leads ${when}`;
+}
+
+function seatCard(cls, entry, classPath) {
+  const { key, label, seat, path, advises } = entry;
+  const account = routeAccount(seat);
+  const group = groupByName(seat.group);
+  const name = group?.name ?? account?.id;
+  const done = seatFilled(seat);
+  const status = seatStatuses.get(seat);
+  const fail = ['', '.account', '.group', '.model'].map(field => errors.get(`${classPath}.${path}${field}`)).find(Boolean);
+  const ask = account ? 'Choose a model' : 'Choose an account';
+  const note = seatNote(cls, entry);
+  const next = !advises && done && status?.state === 'ready';
+  const shown = account && routeDisplay(status, seat);
+  const state = shown?.textContent;
+  // Members drop the word on a narrow column. The colour, dot and spoken name still say it.
+  if (state?.startsWith('Ready · ')) shown.replaceChildren(el('span', {}, el('span', { class: 'rdy' }, 'Ready · '), state.slice(8)));
+  const level = seat.effort ?? 'Default';
+  const say = account ? el('span', { class: 'say trunc' }, el('b', {}, name), el('span', { class: 'muted d1' }, ' · '),
+    done ? [modelLabel(seat), el('span', { class: 'muted' }, ' · ', level)] : el('span', { class: 'muted' }, 'Choose a model')) :
+    el('span', { class: 'say muted' }, ask);
+  if (account) say.title = say.textContent + (group ? ` · ${groupOptionLabel(group, status)}` : '');
+  // agy can't take a class's tools, so an agy lead doesn't claim them.
+  const tools = !advises && account?.provider !== 'agy' ? classTools.toolCount(cls) : 0;
+  const spoken = [done ? `${name}, ${modelLabel(seat)}, ${level}.` : `${account ? name + '. ' : ''}${fail ? fail.replace(/\.$/, '') : ask}.`,
+    done && fail, advises ? 'Read-only.' : tools ? 'Changes files and gets this class’s tools.' : 'Changes files.',
+    next && 'Leads the next run.', state && state.replaceAll(' · ', ', ') + '.', note && note + '.'].filter(Boolean).join(' ');
+  return button([
+    el('span', { class: 'role' }, label, advises ? glyph('eye') : next && el('span', { class: 'next', title: 'Leads the next run.' }, 'Next')),
+    el('span', { class: 'st' }, shown),
+    el('span', { class: 'who' }, (group ? groupTile(group) : tile(account?.provider, false, true)) ?? el('span', { class: 'slot' }),
+      fail ? el('span', { class: 'lack' }, account && (done ? say : el('span', { class: 'say trunc', title: name }, el('b', {}, name))),
+        el('span', { class: 'ferr' }, '✕ ', fail)) : say),
+    !advises && el('span', { class: 'perks' }, el('span', {}, glyph('pen'), 'Changes files'),
+      tools > 0 && el('span', { class: 'tools-in' }, glyph('plug'), countLabel(tools, 'tool'))),
+    note && el('span', { class: 'note' }, note),
+  ], () => toggleSeat(entry), {
+    id: 'seat-' + key, 'aria-label': `${label}: ${spoken}`, 'aria-expanded': String(openRoute === seat), 'aria-controls': 'seat-editor',
+    class: ['seat', !advises && 'lead', !done && 'empty', fail && 'bad', next && 'is-next'].filter(Boolean).join(' '),
+  });
+}
+
+function teamDiagram(cls, classPath) {
+  const [a, b, lead] = teamSeats(cls.fusion);
+  const [offA, offB] = [a, b].map(({ seat }) => !seatFilled(seat) || seatOut(seat));
+  const answers = 2 - offA - offB;
+  const off = value => value ? ' off' : '';
+  return el('div', { class: 'team', id: 'fusion-team', role: 'group',
+    'aria-label': 'Team. Member A and Member B answer separately, then the lead works.' },
+  el('div', { class: 'members' }, seatCard(cls, a, classPath), seatCard(cls, b, classPath)),
+  el('div', { class: 'cords', 'aria-hidden': 'true' }, el('i', { class: 'a' + off(offA) }), el('i', { class: 'b' + off(offB) }),
+    el('i', { class: 'stem' + off(!answers) }), ['pa', 'pb', 'pl'].map(place => el('span', { class: 'plug ' + place })),
+    el('span', { class: 'say-so' }, answers ? countLabel(answers, 'answer') : 'No answers')),
+  seatCard(cls, lead, classPath));
+}
+
+function fusionLine(cls) {
+  const { fusion } = cls;
+  if (!fusion && !cls.routes.length) return ['Add a route first.'];
+  if (fusion?.mode === 'review') return ['Review isn’t available in this build, so the lead works alone.'];
+  if (draft.accounts.every(account => barredReasons[account.provider])) {
+    return ['Panel needs a Claude or Codex account for its members. ', button('Add one in Accounts', () => {
+      activate(byId('tab-accounts'));
+      (byId('add-account') ?? byId('find-accounts-empty') ?? byId('tab-accounts')).focus();
+    }, { id: 'fusion-accounts', class: 'insight-link' })];
+  }
+  if (!fusion) {
+    return [saved.classes.find(item => item.name === classOrigins.get(cls))?.fusion
+      ? 'One model runs each request. Saving removes this team.' : 'One model runs each request, using the routes above.'];
+  }
+  if (fusion.members.every(seatOut)) return ['Both members are out, so the lead works alone for now.'];
+  return ['Two models answer separately. The lead compares them, then does the job.'];
+}
+
+/** Redraws what account status and tool changes affect, leaving an open editor and its fields alone. */
+function refreshTeam(cls) {
+  const old = byId('fusion-team');
+  if (!old || cls.fusion?.mode !== 'panel') return;
+  const focused = old.contains(document.activeElement) && document.activeElement.id;
+  old.replaceWith(teamDiagram(cls, `classes[${draft.classes.indexOf(cls)}]`));
+  byId('fusion-line').replaceChildren(...fusionLine(cls));
+  const open = teamSeats(cls.fusion).find(({ seat }) => seat === openRoute);
+  if (open) updateGroupOption(byId('seat-editor'), open.seat, seatStatuses.get(open.seat));
+  if (focused) byId(focused)?.focus({ preventScroll: true });
+}
+
+function seatEditor(entry, classPath) {
+  const { key, label, seat, path, advises } = entry;
+  const prefix = 'fusion-' + key;
+  const account = routeAccount(seat);
+  const close = () => toggleSeat(entry);
+  return el('div', { class: 'fus-open', id: 'seat-editor', onkeydown: event => {
+    if (event.key !== 'Escape' || dialog.open) return;
+    event.preventDefault();
+    close();
+  } }, el('div', {}, el('div', { class: 'card seat-edit', role: 'group', 'aria-labelledby': 'seat-editor-heading' },
+    el('h3', { id: 'seat-editor-heading' }, label, advises && el('span', { class: 'chip tag nodot' }, glyph('eye'), el('span', {}, 'Read-only'))),
+    el('div', { class: 'redit' }, accountStep(seat, account, prefix, `${classPath}.${path}`, seatStatuses.get(seat), advises),
+      modelStep(seat, account, prefix, `${classPath}.${path}`), thinkingStep(seat, prefix, `${classPath}.${path}`),
+      el('div', { class: 'route-footer' }, button('Done', close, { class: 'btn pri' }))))));
+}
+
+// One hint shows at a time. `pinned` keeps a tapped or clicked hint open after the pointer leaves.
+let openHint;
+function showHint(fact, pinned = false) {
+  if (openHint && openHint.fact !== fact) hideHint();
+  openHint = { fact, pinned };
+  fact.querySelector('button')?.setAttribute('aria-expanded', 'true');
+}
+function hideHint() {
+  openHint?.fact.querySelector('button')?.setAttribute('aria-expanded', 'false');
+  openHint = undefined;
+}
+function hint(id, icon, text, detail) {
+  const control = el('button', { type: 'button', id, 'aria-describedby': id + '-detail', 'aria-expanded': 'false',
+    onclick: () => openHint?.fact === fact && openHint.pinned ? hideHint() : showHint(fact, true),
+    onfocus: event => { if (event.currentTarget.matches(':focus-visible')) showHint(fact); },
+    onblur: () => { if (openHint?.fact === fact) hideHint(); } }, icon, text);
+  const fact = el('span', { class: 'fact',
+    onmouseenter: () => { if (openHint?.fact !== fact) showHint(fact); },
+    onmouseleave: () => { if (openHint?.fact === fact && !openHint.pinned && !control.matches(':focus-visible')) hideHint(); },
+  }, control, el('span', { class: 'tip', id: id + '-detail', role: 'tooltip' }, detail));
+  return fact;
+}
+document.addEventListener('pointerdown', event => { if (openHint && !openHint.fact.contains(event.target)) hideHint(); });
+// Capture, so Escape closes only the hint and not the editor behind it.
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !openHint?.fact.isConnected || dialog.open || openMenu) return;
+  event.preventDefault();
+  event.stopPropagation();
+  hideHint();
+}, true);
+
+function fusionSection(cls, classPath) {
+  const { fusion } = cls;
+  const panelOn = fusion?.mode === 'panel';
+  const blocked = !fusion && (!cls.routes.length || draft.accounts.every(account => barredReasons[account.provider]));
+  const choice = (value, text, checked) => el('label', {}, el('input', { type: 'radio', id: 'fusion-' + value, name: 'fusion-mode', checked,
+    disabled: value !== 'off' && blocked, onchange: () => setFusion(cls, value !== 'off') }), glyph(value), text);
+  const open = teamSeats(fusion).find(({ seat }) => seat === openRoute);
+  return el('section', { class: 'fus' + (cls.routes.length ? '' : ' nohead'), id: 'fusion', 'aria-labelledby': 'fusion-heading' },
+    el('div', { class: 'fus-head' }, el('h2', { id: 'fusion-heading' }, 'Fusion'),
+      el('div', { class: 'seg modes', role: 'radiogroup', 'aria-labelledby': 'fusion-heading', 'aria-describedby': 'fusion-line' },
+        choice('off', 'Off', !fusion), choice('panel', 'Panel', panelOn)),
+      panelOn && el('div', { class: 'facts-row' },
+        hint('fusion-turns', el('span', { class: 'pips', 'aria-hidden': 'true' }, [1, 2, 3].map(() => el('i'))), '3 turns',
+          'Each member takes a turn, then the lead. That uses more allowance and takes longer than one model.'),
+        hint('fusion-first', glyph('chat'), el('span', {}, 'First message', el('span', { class: 'only' }, ' only')),
+          'The team runs on the first message of a conversation. Later messages go to the lead alone. Start a new chat to use the team again.'),
+        hint('fusion-read', glyph('eye'), 'Read-only',
+          'Members can read files and search the web. Only the lead can change files or use this class’s tools.'))),
+    el('p', { class: 'fus-line', id: 'fusion-line' }, fusionLine(cls)),
+    panelOn && el('div', { class: 'fus-open', id: 'fusion-diagram' }, el('div', {}, teamDiagram(cls, classPath))),
+    panelOn && (open ? seatEditor(open, classPath) : el('div', { id: 'seat-editor', hidden: true })));
+}
+
+function teamStrip(cls, index) {
+  const tiles = teamSeats(cls.fusion).map(({ seat }) => {
+    const group = groupByName(seat.group);
+    return (group ? groupTile(group, true) : tile(routeAccount(seat)?.provider, true, true)) ?? el('span', { class: 'pv sm' });
+  });
+  const lead = cls.fusion.mode === 'review' ? tiles.shift() : tiles.pop();
+  return el('span', { class: 'strip', id: `class-strip-${index}`, 'aria-hidden': 'true' },
+    el('span', { class: 'tstrip' }, el('span', { class: 'pair' }, tiles), el('span', { class: 'w' }), lead));
+}
+
+// ---------- Fusion runs ----------
+const teamOutcomes = { ok: ['Answered', 'ok'], cap: ['Capped', 'warn'], outage: ['Unavailable', 'warn'], skipped: ['Unavailable', 'warn'],
+  timeout: ['Timed out', 'warn'], cancelled: ['Stopped', ''], other: ['Failed', 'risk'] };
+const compactCount = new Intl.NumberFormat('en-US', { notation: 'compact', maximumSignificantDigits: 3 });
+
+// Codex counts cached input inside its input. The other providers report them apart.
+function teamTokens(attempts) {
+  const known = attempts.filter(attempt => attempt.tokens);
+  return known.length ? known.reduce((sum, { provider, tokens: { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } }) =>
+    sum + input + output + (provider === 'codex' ? 0 : cacheRead + cacheWrite), 0) : undefined;
+}
+
+/** Everyone who worked on a Fusion run. The lead's attempts come after its members, and a route that took over is a Backup. */
+function teammates(run) {
+  const members = run.fusion.members.map((member, index) => {
+    const last = member.attempts.at(-1);
+    const [text, tone] = teamOutcomes[member.outcome] ?? teamOutcomes.other;
+    return { label: memberLabel(member.role, index), member, last, attempts: member.attempts, text, tone, outcome: member.outcome,
+      reason: attemptReason(last?.reason === member.reason ? last : undefined, true, member.reason), started: member.started, ended: member.ended };
+  });
+  const leads = run.attempts.filter(attempt => !attempt.fusion).map((attempt, index) => {
+    const outcome = run.cancelled && attempt.outcome === 'other' ? 'cancelled' : attempt.outcome;
+    const [text, tone] = outcome === 'ok' ? ['Completed', 'ok'] : teamOutcomes[outcome] ?? teamOutcomes.other;
+    const lead = !(attempt.routeIndex ?? index);
+    return { label: lead ? 'Lead' : 'Backup', lead, last: attempt, attempts: [attempt], text, tone, outcome,
+      reason: attemptReason(attempt, true), started: attempt.started, ended: attempt.ended };
+  });
+  return { members, leads };
+}
+
+function teamPath(run) {
+  const { members, leads } = teammates(run);
+  const badge = ({ outcome, last, label, reason }, lead) => {
+    const tone = { ok: 'ok', cap: 'cap', outage: 'cap', skipped: 'cap', timeout: 'cap' }[outcome] ?? 'other';
+    const icon = tile(last?.provider, !lead, true) ?? el('span', { class: 'pv sm' });
+    if (lead) icon.classList.add('big');
+    return el('span', { class: 'at ' + tone, title: `${label}${last ? ` · ${last.account}` : ''} — ${reason ?? ''}` }, icon);
+  };
+  // The strip may only break before a failover arrow, so a team always stays on one line.
+  const units = leads.map((lead, index) => [index ? el('span', { class: 'ar' }, '→') : null, badge(lead, true)]);
+  if (!units.length) units.push([]);
+  if (members.length) units[0].unshift(el('span', { class: 'pair' }, members.map(member => badge(member))),
+    el('span', { class: 'w' + (members.some(member => member.outcome === 'ok') ? '' : ' off') }));
+  const spoken = [...members, ...leads].map(({ label, text }) => `${label} ${text.toLowerCase()}`).join(', ');
+  return el('span', { class: 'path', role: 'img', 'aria-label': spoken },
+    el('span', { class: 'tstrip' }, units.map(unit => el('span', { class: 'unit' }, unit))));
+}
+
+function runTag(run) {
+  return el('span', { class: 'row wrap' }, modeTag(run.fusion.mode, run.fusion.result),
+    run.fusion.reason && el('span', { class: 'why' }, run.fusion.reason));
+}
+
+/** The team in an open run. Saved answers come from the timeline, so they go when it expires. */
+function teamBlock(run, events = []) {
+  if (!run.fusion?.members.length) return null;
+  const { members, leads } = teammates(run);
+  const frame = { start: Date.parse(run.started), end: Date.parse(run.ended) };
+  const heading = `run-${run.run}-team`;
+  const total = teamTokens([...members, ...leads].flatMap(({ attempts }) => attempts));
+  const tokens = value => compactCount.format(value).toLowerCase();
+  const row = ({ label, lead, member, last, attempts, text, tone, reason, started, ended }) => {
+    const span = [Date.parse(started), Date.parse(ended)];
+    const timed = span.every(Number.isFinite);
+    const used = teamTokens(attempts);
+    const who = last ? `${last.account} · ${last.modelRan ?? last.model} · ${last.effortRan ?? last.effort ?? 'Default'}` : 'Not started';
+    return el('li', { class: 'tmr' + (lead ? ' ld' : '') + (['warn', 'risk'].includes(tone) ? ' out' : '') },
+      el('span', { class: 'nd', 'aria-hidden': 'true' }), el('span', { class: 'rl' }, label),
+      el('span', { class: 'row wh' }, tile(last?.provider, true, true), trunc(who)),
+      el('span', { class: 'track' }, overlapTrack(timed && frame.end > frame.start ? [span] : [], frame)),
+      el('span', { class: 'num tm' }, el('span', { class: 'sr-only' }, 'Time '), timed ? duration({ started, ended }) : '—'),
+      el('span', { class: 'num tk', title: used === undefined ? 'No tokens reported' : `${used.toLocaleString('en-US')} tokens` },
+        used === undefined ? '—' : tokens(used), el('span', { class: 'sr-only' }, ' tokens')),
+      el('span', { class: 'oc' }, chip(text, tone, member?.outcome === 'ok' ? '' : reason)));
+  };
+  const answers = events.filter(event => event.type === 'fusion_member' && event.answer).map(event => {
+    const label = memberLabel(event.role, event.member - 1);
+    const answer = messageBox(event.answer, `${heading}-answer-${event.member}-full`);
+    answer.id = `${heading}-answer-${event.member}`;
+    const control = button(event.role === 'reviewer' ? 'Reviewer’s notes' : `${label}’s answer`, () => {
+      setRunDisclosure(control, answer, answer.hidden, true);
+      updateMessageControls();
+    }, { class: 'btn sm ghost' });
+    setRunDisclosure(control, answer, false, true);
+    return el('div', {}, control, answer);
+  });
+  return el('section', { class: 'tmb', 'aria-labelledby': heading },
+    el('div', { class: 'tmb-h' }, el('h3', { id: heading }, 'Team'), runTag(run),
+      total !== undefined && el('span', { class: 'sum' }, tokens(total) + ' tokens')),
+    el('ul', { class: 'tmrs', role: 'list' }, [...members, ...leads].map(row)),
+    answers.length > 0 && el('div', { class: 'ansbox' }, answers));
 }
 
 async function saveAccountNow(account, focusId) {
@@ -5403,10 +6049,12 @@ function accountCard(account, index) {
     feedback === 'failed' ? 'Couldn’t copy the sign-in. Sign in from Terminal or check again.' :
     (checkErrors.has(id) && !claude?.confirmedByRun) || status.textContent === 'Can’t check' ? 'Couldn’t check this account. Try Check again.' : '';
   const uses = draft.classes.filter(cls => cls.routes.some(route => route.account === account.id)).map(cls => cls.name);
+  const teams = draft.classes.filter(cls => teamSeats(cls.fusion).some(({ seat }) => seat.account === account.id)).map(cls => cls.name);
   const memberships = groups().filter(group => group.accounts.includes(id)).map(group => group.name);
   const reason = [
     memberships.length && `Used by ${memberships.length === 1 ? 'group' : 'groups'} ${memberships.join(', ')}. Remove it from the ${memberships.length === 1 ? 'group' : 'groups'} first.`,
     uses.length && `Used by ${uses.join(', ')}. Remove those routes first.`,
+    teams.length && `In the Fusion team of ${teams.join(', ')}. Choose another account there first.`,
   ].filter(Boolean).join(' ');
   return el('article', { class: `card ac${signIn ? ' account-recovering' : ''}`, id: 'account-card-' + id, tabindex: -1, 'aria-label': id },
     el('div', { class: 'id' }, tile(account.provider, false, true),
@@ -5538,7 +6186,7 @@ function accountDialog(account, trigger, focusField, onAdded) {
         const index = draft.accounts.indexOf(account);
         draft.accounts[index] = data;
         if (account.id !== data.id) {
-          for (const cls of draft.classes) for (const route of cls.routes) if (route.account === account.id) route.account = data.id;
+          for (const cls of draft.classes) for (const route of renamableRoutes(cls)) if (route.account === account.id) route.account = data.id;
           for (const group of groups()) group.accounts = group.accounts.map(id => id === account.id ? data.id : id);
         }
         catalog.delete(account.id);
@@ -5775,7 +6423,7 @@ function runsPage() {
   const older = [...olderRuns.values()].filter(run => !runs.some(recent => recent.run === run.run));
   return el('div', {}, header, el('div', { class: 'rf', role: 'search', 'aria-label': 'Filter runs' },
     classes, agents, results, failover, count, clear), content,
-  older.length && el('section', { class: 'older-runs', 'aria-labelledby': 'older-runs-heading' },
+  older.length > 0 && el('section', { class: 'older-runs', 'aria-labelledby': 'older-runs-heading' },
     el('h3', { id: 'older-runs-heading' }, 'Older runs'),
     el('p', { class: 'muted small' }, 'Opened from Adaptive Thinking evidence. These aren’t in the last 200.'),
     el('div', { class: 'card runs', role: 'list', 'aria-label': 'Older runs' }, older.map(runRow))));
@@ -5864,7 +6512,7 @@ function attemptExplanation(attempt) {
 function runRow(run) {
   const success = run.outcome === 'ok' && run.attempts.find(attempt => attempt.outcome === 'ok');
   const name = run.origin?.agentName;
-  const path = run.attempts.flatMap((attempt, index) => {
+  const path = run.fusion ? null : run.attempts.flatMap((attempt, index) => {
     const tag = ({ ok: 'ok', cap: 'cap', skipped: 'skip', outage: 'cap' })[attempt.outcome] ?? 'other';
     return [index ? el('span', { class: 'ar', 'aria-hidden': 'true' }, '→') : null,
       el('span', { class: `at ${tag}`, title: `${attempt.account} — ${attempt.outcome}: ${attemptReason(attempt)}` }, tile(attempt.provider, true))];
@@ -5879,6 +6527,9 @@ function runRow(run) {
     toggle.setAttribute('aria-describedby', toggle.id + '-levels');
     toggle.append(el('span', { hidden: true, id: toggle.id + '-levels' }, notes.join(' ')));
   }
+  const ranOn = success ? el('span', { class: 'row' }, tile(success.provider, true),
+    el('span', { class: 'mono break' }, `${success.account} · ${success.modelRan ?? success.model} · `, attemptLevel(success, success.effortRan ?? success.effort ?? 'Default'))) :
+    el('span', { class: 'muted' }, run.outcome === 'review' ? 'Stopped for review' : 'No route completed');
   setOpen(expandedRuns.has(run.run));
   return el('article', { class: 'rr', role: 'listitem' }, toggle,
     el('span', { class: 'num', title: nowLabel(run.started, true) }, nowLabel(run.started)),
@@ -5886,10 +6537,8 @@ function runRow(run) {
       name ? trunc(name) : el('span', { class: 'muted', title: run.platform === 'cli' ? 'Started with switchboard run' : 'Not recorded' },
         run.platform === 'cli' ? 'CLI' : '—'), openInMultica(run, true)),
     trunc(run.class, 'mono'), runOutcomeChip(run, success),
-    success ? el('span', { class: 'row' }, tile(success.provider, true),
-      el('span', { class: 'mono break' }, `${success.account} · ${success.modelRan ?? success.model} · `, attemptLevel(success, success.effortRan ?? success.effort ?? 'Default'))) :
-      el('span', { class: 'muted' }, run.outcome === 'review' ? 'Stopped for review' : 'No route completed'),
-    el('span', { class: 'path', 'aria-label': run.attempts.map(attempt => `${attempt.account} ${attempt.outcome}`).join(', ') }, path),
+    run.fusion ? el('span', { class: 'ranon' }, ranOn, runTag(run)) : ranOn,
+    run.fusion ? teamPath(run) : el('span', { class: 'path', 'aria-label': run.attempts.map(attempt => `${attempt.account} ${attempt.outcome}`).join(', ') }, path),
     el('span', { class: 'num muted' }, duration(run)), detail);
 
   function setOpen(open) {
@@ -5908,19 +6557,21 @@ function runRow(run) {
     if (loaded || loadingDetail) return;
     loadingDetail = true;
     // Only finished runs can be judged. The feedback block loads its own evidence once and stays above the timeline.
-    if (run.outcome === 'ok') feedback ??= adaptive.runFeedback(run);
+    // A team's result says nothing about one thinking level, so Fusion runs aren't judged.
+    if (run.outcome === 'ok' && !run.fusion) feedback ??= adaptive.runFeedback(run);
+    const team = events => teamBlock(run, events) ?? '';
     detail.setAttribute('aria-busy', 'true');
-    detail.replaceChildren(feedback ?? '', el('div', { class: 'tl-state' },
+    detail.replaceChildren(feedback ?? '', team(), el('div', { class: 'tl-state' },
       el('span', { class: 'sr-only', role: 'status' }, 'Loading timeline…'),
       Array.from({ length: 4 }, () => el('div', { class: 'skeleton', 'aria-hidden': 'true' }))));
     try {
       const data = await fetchRunDetail(run, 'timeline');
-      detail.replaceChildren(feedback ?? '', ...(data ? renderTimeline(run, data) : missingTimeline(run)));
+      detail.replaceChildren(feedback ?? '', team(data?.events), ...(data ? renderTimeline(run, data) : missingTimeline(run)));
       loaded = true;
       if (detail.isConnected && !detail.hidden && data) announce('Timeline loaded');
       requestAnimationFrame(updateMessageControls);
     } catch (error) {
-      detail.replaceChildren(feedback ?? '', el('div', { class: 'tl-state' },
+      detail.replaceChildren(feedback ?? '', team(), el('div', { class: 'tl-state' },
         banner(`Couldn't load the timeline: ${error.message}`, 'risk',
           button('Retry', () => { toggle.focus(); void populate(); }))));
     } finally {
@@ -6075,7 +6726,7 @@ function toolPane(label, text, empty, hint) {
     text ? el('pre', { tabindex: 0, 'aria-label': label }, text) : el('div', { class: 'none' }, empty));
 }
 
-function assistantStep(text, id) {
+function messageBox(text, id) {
   const preview = el('p', { class: 'preview' }, text);
   const full = el('p', { class: 'full-text', id }, text);
   const control = button('Show more', () => {
@@ -6085,12 +6736,15 @@ function assistantStep(text, id) {
     control.textContent = open ? 'Show less' : 'Show more';
   }, { class: 'btn sm ghost', hidden: true });
   setRunDisclosure(control, full, false);
-  return el('li', { class: 'st-row' }, marker('dot'),
-    el('div', { class: 'msg' }, preview, full, control));
+  return el('div', { class: 'msg' }, preview, full, control);
+}
+
+function assistantStep(text, id) {
+  return el('li', { class: 'st-row' }, marker('dot'), messageBox(text, id));
 }
 
 function updateMessageControls() {
-  for (const preview of panel.querySelectorAll('.tl:not([hidden]) .msg .preview:not([hidden])')) {
+  for (const preview of panel.querySelectorAll(':is(.tl:not([hidden]), .insights) .msg .preview:not([hidden])')) {
     const control = preview.parentElement.querySelector('button');
     control.hidden = preview.scrollHeight <= preview.clientHeight;
   }
@@ -8946,6 +9600,7 @@ const classTools = (() => {
     }
     if (!focusId && (active.id === 'set-name' || openMenu?.trigger && old.contains(openMenu.trigger))) return;
     old.replaceWith(editor === selectedSet ? setEditor(editor) : section(editor));
+    if (editor !== selectedSet) refreshTeam(editor);
     if (picker?.form) updateForm(picker);
     if (picker?.mode === 'staged-add') toolAdds.rendered();
     const field = focusId || restore;
@@ -9485,7 +10140,8 @@ const classTools = (() => {
   }
 
   function classRoutes(cls) {
-    return cls.routes.flatMap(route => {
+    const { fusion, routes } = cls;
+    return (fusion && !routes.some(route => isLead(cls, route)) ? [fusion.lead, ...routes] : routes).flatMap(route => {
       const account = routeAccount(route);
       return account ? [{ provider: account.provider, label: route.group ?? account.id }] : [];
     });
@@ -9899,7 +10555,7 @@ const classTools = (() => {
       'aria-labelledby': 'class-tools-heading', 'aria-busy': loading ? 'true' : undefined },
     el('div', { class: 'tools-head' },
       el('div', { class: 'row' }, el('h2', { id: 'class-tools-heading', tabindex: -1 }, 'Tools'),
-        el('span', { class: 'muted small' }, 'every route gets these')),
+        el('span', { class: 'muted small' }, cls.fusion ? 'the lead and its backups get these' : 'every route gets these')),
       el('div', { class: 'row tools-right' },
         !loading && el('span', { class: 'tools-count', title: tools.flatMap((tool, index) =>
         states[index].status[0] === 'held' || states[index].needsSetup ? [tool.name + ': ' + states[index].status[2]] : []).join(' · ') },
@@ -10862,7 +11518,7 @@ const classTools = (() => {
     if (picker?.mode === 'staged-add') closePicker();
   }
 
-  return { section, setEditor, setSidebar, validateSets, focusSetProblem, classChanges, sync, reload, reset, renderEditor,
+  return { toolCount: cls => localTools(cls).length, section, setEditor, setSidebar, validateSets, focusSetProblem, classChanges, sync, reload, reset, renderEditor,
     visibleEditor, hasNameEdits: () => nameEdits.size > 0, renderSaveCheck, showSaveError, maySave, saveFocus, commandPreview, urlChanges, plugIcon, finishStagedPicker };
 })();
 
@@ -12515,6 +13171,15 @@ function insightStat(label, value, detail) {
     el('strong', {}, value), el('small', { class: 'muted' }, detail));
 }
 
+// Members work side by side, so they join with "+". An arrow still means a backup took over.
+function teamNames(run, name) {
+  const { members, leads } = teammates(run);
+  const ran = leads.filter(({ last }) => executed(last));
+  const lead = [...new Set((ran.length ? ran : leads).map(({ last }) => name(last)))].join(' → ');
+  const team = members.filter(({ last }) => last).map(({ last }) => name(last)).join(' + ');
+  return team && lead ? `${team}, led by ${lead}` : team || lead;
+}
+
 function analyticsStats(rows, events, attempts, elapsed) {
   const period = analytics.capRun ? '30 min' : { today: 'Today', yesterday: 'Yesterday', week: '7 days' }[analytics.period];
   const successes = analytics.provider ? attempts.filter(attempt => attempt.outcome === 'ok').length :
@@ -12522,11 +13187,12 @@ function analyticsStats(rows, events, attempts, elapsed) {
   const other = analytics.provider ? countLabel(attempts.filter(attempt => attempt.outcome === 'cap').length, 'capped attempt') :
     countLabel(events.filter(event => event.kind === 'switch').length, 'provider switch', 'provider switches');
   const coverage = rows.filter(row => row.elapsed !== undefined).length;
+  const turns = attempts.filter(attempt => attempt.fusion === 'member').length;
   const result = analytics.provider ? countLabel(successes, 'successful attempt') :
     successes + ' successful · ' + (rows.length - successes) + ' failed or review';
   return el('div', { class: 'card insight-stat-grid' },
     insightStat('Runs · ' + period, rows.length, result),
-    insightStat('Attempts · ' + period, attempts.length, other),
+    insightStat('Attempts · ' + period, attempts.length, other + (turns ? ' · ' + countLabel(turns, 'member turn') : '')),
     insightStat('Elapsed · ' + period, elapsedLabel(coverage ? elapsed : undefined),
       'Peak ' + peakConcurrent(rows) + ' concurrent' + (coverage < rows.length ? ' · partial timing' : '')),
     insightStat('Cap events · ' + period, events.filter(event => event.kind === 'cap').length, 'Reported during runs'));
@@ -12658,9 +13324,11 @@ function analyticsRuns(rows, elapsed) {
     rows.slice(0, analytics.limit).map(({ run, attempts, elapsed: time }) =>
       el('div', { class: 'insight-run' },
         el('div', {}, el('b', { class: 'mono' }, run.run), el('small', { class: 'muted' }, insightTime(run.started))),
-        el('div', {}, attempts.length ? [...new Set(attempts.map(filterModel))].join(' → ') : 'No executed route',
-          el('small', { class: 'muted' }, [...new Set(attempts.map(attempt => attempt.account))].join(' → '))),
-        el('div', {}, outcomeChip(run.outcome), el('small', { class: 'muted' }, run.class)),
+        run.fusion ? el('div', {}, teamNames(run, filterModel) || 'No executed route',
+          el('small', { class: 'muted' }, teamNames(run, attempt => attempt.account))) :
+          el('div', {}, attempts.length ? [...new Set(attempts.map(filterModel))].join(' → ') : 'No executed route',
+            el('small', { class: 'muted' }, [...new Set(attempts.map(attempt => attempt.account))].join(' → '))),
+        el('div', {}, run.fusion ? el('span', { class: 'row wrap' }, outcomeChip(run.outcome), modeTag(run.fusion.mode, run.fusion.result)) : outcomeChip(run.outcome), el('small', { class: 'muted' }, run.class)),
         el('div', { class: 'num', 'data-label': elapsedColumnLabel }, elapsedLabel(time)),
         el('div', {}, analyticsRunLink(run, 'analytics-run-' + run.run)))),
     rows.length > analytics.limit && el('div', { class: 'insight-card' }, insightLink('Show more runs', () => {
@@ -13423,7 +14091,8 @@ const adaptive = (() => {
   }
 
   function routeEdit(cls) {
-    if (!cls || !workspace?.configured) return;
+    // Fusion pauses trials, so a route edit neither starts nor ends one.
+    if (!cls || cls.fusion || !workspace?.configured) return;
     const old = savedClasses().find(item => item.name === cls.name);
     if (old && JSON.stringify(old.routes) === JSON.stringify(cls.routes)) return;
     const prior = list?.find(item => item.class === cls.name);
@@ -13567,7 +14236,7 @@ const adaptive = (() => {
 
   function sourceBadge(cls, index) {
     const item = list?.find(entry => entry.class === classOrigins.get(cls));
-    const kind = item?.source.kind;
+    const kind = !cls.fusion && item?.source.kind;
     return el('span', { id: 'source-' + index, hidden: !kind || kind === 'follows', class: kind },
       kind === 'pending' ? 'Still on' : kind === 'custom' ? ['Custom', el('span', { class: 'sr-only' }, ', set on this class')] : '');
   }
@@ -13576,6 +14245,7 @@ const adaptive = (() => {
     const original = classOrigins.get(cls);
     const item = list?.find(entry => entry.class === original);
     const label = el('span', { id: 'availability-' + index, class: 'adp-availability' });
+    if (cls.fusion) { label.textContent = countLabel(cls.routes.length, 'route'); return label; }
     if (!original) { label.textContent = 'Save the route first'; return label; }
     if (!item) return label;
     if (item.routes.length > 1) {
@@ -13640,8 +14310,12 @@ const adaptive = (() => {
     return explanation(item)[0];
   }
 
+  // Fusion runs never count toward a trial, so a Fusion class can’t start one.
+  const canExperiment = item => item.routes.some(r => r.modes.experiment) &&
+    !saved.classes.find(cls => cls.name === item.class)?.fusion;
+
   function availabilityCount(sentence = false) {
-    const count = list.filter(item => item.routes.some(r => r.modes.experiment)).length;
+    const count = list.filter(canExperiment).length;
     if (!count) return ['No class', ' can run an experiment yet.'];
     return [`${count} of ${list.length}`, ` ${list.length === 1 ? 'class' : 'classes'} can run an experiment` + (sentence ? '.' : '')];
   }
@@ -13668,7 +14342,7 @@ const adaptive = (() => {
         box.append(el('strong', {}, count), description);
       }
       if (total <= 30) box.append(el('div', { class: 'adp-ticks', 'aria-hidden': 'true' },
-        list.map(item => el('i', { class: !totals ? item.routes.some(r => r.modes.experiment) ? 'y' : '' :
+        list.map(item => el('i', { class: !totals ? canExperiment(item) ? 'y' : '' :
           item.configuredMode === 'experiment' ? 'y' : item.configuredMode }))));
       box.append(el('p', { class: 'muted' }, 'Recommend and History for every class'));
     }
@@ -14610,6 +15284,15 @@ const adaptive = (() => {
         'Adaptive Thinking couldn’t read its saved state. Your saved level applies.'));
     }
     const mode = view.configuredMode;
+    const savedTeam = savedClasses().find(item => item.name === original)?.fusion;
+    const used = mode !== 'off' || view.routes.some(r => r.trial || r.result);
+    if (cls.fusion || savedTeam && used) {
+      const text = !used ? 'Not used while Fusion is on.' : !cls.fusion ? 'Resumes when you save.' :
+        (savedTeam ? 'Paused while Fusion is on.' : 'Pauses when you save.') + ' Results so far are kept.';
+      head.className = 'fus-paused';
+      head.append(el('span', { class: 'adp-minor', title: used && 'The trial’s 30-day limit keeps running.' }, text));
+      return el('section', attrs, head);
+    }
     head.classList.add('wrap');
     head.append(el('span', { class: 'adp-minor' }, (follows(view) ? 'All classes' : 'Custom') + ' · ' + modeName(mode)));
     return el('section', attrs,
@@ -14632,7 +15315,7 @@ const adaptive = (() => {
 
   function routePanel(cls, index) {
     const original = classOrigins.get(cls);
-    if (!original) return null;
+    if (!original || cls.fusion || savedClasses().find(item => item.name === original)?.fusion) return null;
     const current = views.get(original);
     const view = current?.view?.routes[index];
     const prefix = index ? 'adaptive-route-' + index : 'adaptive';
@@ -15597,7 +16280,10 @@ function timelineTitle(event) {
 
 function analyticsRunPage() {
   const { run, loading, events, error } = analyticsDetail;
-  const content = events?.length ? el('ol', { class: 'insight-timeline' }, events.map(event =>
+  // The Team block shows what the fusion events record.
+  const team = teamBlock(run, events);
+  const steps = events?.filter(event => !event.type.startsWith('fusion_'));
+  const content = steps?.length ? el('ol', { class: 'insight-timeline' }, steps.map(event =>
     el('li', {}, insightTime(event.t, { class: 'meta muted' }),
       el('div', {}, el('b', {}, timelineTitle(event))),
       event.type === 'attempt_start' && requested(run.attempts[event.attempt]) &&
@@ -15606,7 +16292,7 @@ function analyticsRunPage() {
         ? `${event.cause} · ${event.required ? 'Codex could not start the turn' : 'continued without it'}`
         : attemptReason(refusalEventAttempt(run, event), true,
         event.summary ?? event.reason ?? event.message ?? event.model ?? ''))))) :
-    el('ol', { class: 'insight-timeline' }, run.attempts.map(attempt =>
+    el('ol', { class: 'insight-timeline' }, run.attempts.filter(attempt => !attempt.fusion).map(attempt =>
       el('li', {}, attempt.started && insightTime(attempt.started, { class: 'meta muted' }),
         el('div', { class: 'row wrap' }, tile(attempt.provider, true, true),
           el('b', {}, providerName(attempt.provider)), outcomeChip(attempt.outcome)),
@@ -15617,6 +16303,7 @@ function analyticsRunPage() {
         attempt.resetAt && el('p', { class: 'muted' }, 'Resets ', insightTime(attempt.resetAt)))));
   return el('div', { class: 'insights' }, insightHead('analytics-run-heading', run.run,
     [run.class + ' · ', insightTime(run.started)], insightLink('← Back to Analytics', closeAnalyticsRun)),
+  run.fusion && (team ? el('div', { class: 'card team-card' }, team) : runTag(run)),
   el('section', { class: 'card insight-card' }, el('h2', {}, events?.length ? 'Run timeline' : 'Run summary'),
     loading ? el('p', { class: 'muted', role: 'status' }, 'Checking for a retained timeline…') :
       !events?.length && el('p', { class: 'muted' }, error ? 'Couldn’t load this timeline.' : 'Timeline unavailable for this run.'),

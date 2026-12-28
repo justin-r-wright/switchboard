@@ -80,6 +80,8 @@ function analyticsRun(run: RunLog) {
     run: id, class: name, platform, started, ended, outcome,
     // The timeline numbers only the lead's attempts, which come first here.
     attempts: allAttempts(run).map((attempt, index) => analyticsAttempt(attempt, fallback?.get(index))),
+    fusion: run.fusion && { ...run.fusion,
+      members: run.fusion.members.map(member => ({ ...member, attempts: member.attempts.map(attempt => analyticsAttempt(attempt)) })) },
   };
 }
 
