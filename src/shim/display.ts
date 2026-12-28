@@ -1,3 +1,4 @@
+import { duration, memberName, type FusionEvent } from '../fusion.js';
 import { redact, redacted } from '../redact.js';
 
 const truncated = '… [truncated]';
@@ -42,4 +43,15 @@ export function displayInput(value: unknown): Record<string, unknown> {
 export function displayOutput(value: unknown, limit = 4096): string {
   const safe = preview(value, limit);
   return truncate(typeof safe === 'string' ? safe : JSON.stringify(safe) ?? '', limit);
+}
+
+export function fusionTitle({ member, model, effort }: Extract<FusionEvent, { type: 'start' }>): string {
+  return displayOutput(`${memberName(member)} · ${model} · ${effort ?? 'default'}`, 120);
+}
+
+export function fusionText(event: Exclude<FusionEvent, { type: 'start' }>): string {
+  if (event.type === 'progress') return `Still working · ${duration(event.ms)}`;
+  if (event.outcome === 'ok') return `Answered in ${duration(event.ms)}`;
+  if (event.outcome === 'cancelled') return 'Stopped: the run was cancelled.';
+  return `No answer: ${displayOutput(event.reason, 1000).replace(/\.$/, '')}. Continuing without it.`;
 }

@@ -21,16 +21,20 @@ import { date, failed, json, latestReset, preflightError, records, resumeId, str
 type Fields = Record<string, unknown>;
 type Notify = (method: string, params: Fields) => void;
 type RpcErrorHandler = (error: Fields, method: string) => void;
-type ServerJob = Pick<Job, 'cwd' | 'signal' | 'platform' | 'mcpServers'>;
+type ServerJob = Pick<Job, 'cwd' | 'signal' | 'platform' | 'mcpServers' | 'readOnly'>;
 
 const codexCopiedFiles = ['config.toml', 'config.json', 'instructions.md', 'AGENTS.md'] as const;
 // The 1 s default is short for remote servers; 8 s stays under the default 10 s server timeout.
 const optionalMcpStartupGraceMs = 8000;
+// These features start tools and servers outside Codex's sandbox, even with an empty home.
+const readOnlyDisabled = ['apps', 'plugins', 'remote_plugin', 'hooks', 'memories', 'goals',
+  'browser_use', 'browser_use_external', 'computer_use', 'image_generation'];
 
 async function prepareCodexHome(
   accountHome: string, job: ServerJob | undefined, probe: boolean,
 ) {
   const cwd = job?.cwd ?? process.cwd();
+  const readOnly = job?.readOnly === true;
   const multicaTurn = !probe && job?.platform === 'multica';
   let accountExists = false;
   let missingAccountHome = false;
@@ -40,6 +44,7 @@ async function prepareCodexHome(
     missingAccountHome = (error as NodeJS.ErrnoException).code === 'ENOENT';
   }
   if (!accountExists) {
+    if (readOnly) throw new ProviderError(failed('Codex account home is unavailable for a read-only turn'));
     if (multicaTurn) throw new ProviderError(failed('Codex account home is unavailable for an isolated Multica turn'));
     return { missingAccountHome };
   }
@@ -59,6 +64,10 @@ async function prepareCodexHome(
     try {
       if ((await stat(authSrc)).isFile()) await symlink(authSrc, join(overlay, 'auth.json'));
     } catch { /* auth.json missing or unreadable */ }
+
+    // A read-only turn gets the sign-in and nothing else: account config, skills and saved
+    // conversations can all add tools or wider permissions.
+    if (readOnly) return { home: overlay, cleanup, pointer: multicaTurn ? await taskContextPointer(cwd) : undefined };
 
     if (!probe) {
       const sessionsKey = createHash('sha256').update(accountHome).digest('hex').slice(0, 16);
@@ -125,6 +134,7 @@ async function withServer<T>(
     const process = launch(account, [
       'app-server', '--listen', 'stdio://', '-c', 'model_provider="openai"',
       '-c', 'service_tier="default"', '--disable', 'fast_mode', '-c', shellPolicy,
+      ...(job?.readOnly ? readOnlyDisabled.flatMap(feature => ['--disable', feature]) : []),
       ...(!probe && job?.mcpServers?.length ? ['-c', `mcp_optional_startup_grace_ms=${optionalMcpStartupGraceMs}`] : []),
     ], {
       cwd: job?.cwd, signal: job?.signal, probe, onStderr: observed.observe, stopHelpers: true,
@@ -136,7 +146,29 @@ async function withServer<T>(
       method: string; onError?: RpcErrorHandler; resolve: (fields: Fields) => void; reject: (error: Error) => void;
     }>();
 
+    function decline(id: unknown, method: string) {
+      switch (method) {
+        case 'item/commandExecution/requestApproval':
+        case 'item/fileChange/requestApproval':
+          process.send({ id, result: { decision: 'decline' } });
+          break;
+        case 'execCommandApproval':
+        case 'applyPatchApproval':
+          process.send({ id, result: { decision: 'denied' } });
+          break;
+        case 'item/permissions/requestApproval':
+          process.send({ id, result: { permissions: {}, scope: 'turn' } });
+          break;
+        case 'mcpServer/elicitation/request':
+          process.send({ id, result: { action: 'decline', content: null, _meta: null } });
+          break;
+        default:
+          process.send({ id, error: { code: -32601, message: 'Unsupported request' } });
+      }
+    }
+
     function answer(id: unknown, method: string, params: Fields) {
+      if (job?.readOnly) return decline(id, method);
       switch (method) {
         case 'item/commandExecution/requestApproval':
         case 'item/fileChange/requestApproval':
@@ -196,6 +228,7 @@ async function withServer<T>(
     // Resolve closure consistently for both in-flight RPCs and notification waits.
     const disconnected = consume.then(() => disconnectFailure!);
     const server: Server = {
+      confirmable: false,
       request(method, params, onError) {
         const id = nextId++;
         const request = new Promise<Fields>((resolve, reject) => pending.set(id, { method, onError, resolve, reject }));
@@ -208,7 +241,11 @@ async function withServer<T>(
       observedCause: observed.current,
     };
     try {
-      await server.request('initialize', { clientInfo: { name: 'switchboard', version: '0.1.0' }, capabilities: { experimentalApi: true } });
+      const info = await server.request('initialize', { clientInfo: { name: 'switchboard', version: '0.1.0' }, capabilities: { experimentalApi: true } });
+      // The first product token uses the client name and the app-server's own version.
+      // Verified thread/start: model=gpt-6.3-astra, reasoningEffort=high and xhigh.
+      server.cliVersion = /^switchboard\/(\d{1,9}\.\d{1,9}\.\d{1,9})(?: |$)/.exec(text(info.userAgent) ?? '')?.[1];
+      server.confirmable = text(info.userAgent)?.split(' ', 1)[0] === 'switchboard/0.177.4';
       initialized = true;
       process.send({ method: 'initialized' });
       return await execute(server, prepared.pointer);
@@ -223,6 +260,8 @@ async function withServer<T>(
 }
 
 type Server = {
+  cliVersion?: string;
+  confirmable: boolean;
   reportTools: (emit: (event: NormEvent) => void) => ReturnType<typeof toolEvents>;
   request(method: string, params?: Fields, onError?: RpcErrorHandler): Promise<Fields>;
   subscribe(handler: Notify): void;
@@ -290,9 +329,8 @@ async function modelList(server: Server): Promise<CodexModel[]> {
         id, label: text(entry.displayName) ?? id,
         efforts,
         // Ultra delegates and Persistent changes task duration. Neither is a reasoning rank.
-        // No versioned thread/start evidence for both arms yet. A catalog is not execution proof.
         comparison: { exactModel: id, ordered: ['low', 'medium', 'high', 'xhigh', 'max'].filter(level => efforts.includes(level)),
-          confirmable: false },
+          confirmable: server.confirmable },
         defaultEffort: text(entry.defaultReasoningEffort),
       });
     }
@@ -358,17 +396,30 @@ function toolResult(item: Fields): Omit<ToolResult, 'id'> {
   return { status, output, timelineOutput, durationMs: typeof item.durationMs === 'number' ? item.durationMs : undefined };
 }
 
+/** Fails closed: Codex must report the sandbox and approval policy it applied, and no tool server may be running. */
+async function confirmReadOnly(server: Server, thread: Fields, threadId: string) {
+  const sandbox = object(thread.sandbox);
+  if (sandbox.type !== 'readOnly' || sandbox.networkAccess !== false || thread.approvalPolicy !== 'never') {
+    throw new ProviderError(failed('Codex did not confirm its read-only sandbox', { alarm: true }));
+  }
+  const servers = await server.request('mcpServerStatus/list', { threadId });
+  if (!Array.isArray(servers.data) || servers.data.length || servers.nextCursor != null) {
+    throw new ProviderError(failed('Codex started a tool server in a read-only turn', { alarm: true }));
+  }
+}
+
 async function run(account: Account, route: Route, job: Job, emit: (event: NormEvent) => void,
   observeSession?: (id: string) => void): Promise<Attempt> {
   const attempt: Attempt = { outcome: 'ok', reason: 'completed', sideEffects: 'none', uncertainActions: [] };
   try {
     return await withServer(account, job, false, async (server, pointer) => {
+      attempt.reportedVersion = server.cliVersion;
       // Re-check on the actual app-server instance that will start the turn.
       const authIssue = await subscriptionIssue(server);
       if (authIssue) return { ...attempt, ...failed(authIssue, { alarm: true }) };
       const { failure: guard } = codexAllowance(await readLimits(server), route.model);
       if (guard) return { ...attempt, ...guard };
-      const previousThread = resumeId(job, account);
+      const previousThread = job.readOnly ? undefined : resumeId(job, account);
       const usageUpdates = new Map<string, { thread: string; totals: TokenCounts }>();
       function observeThread(params: Fields) {
         const thread = text(params.threadId) ?? text(object(params.thread).id);
@@ -422,7 +473,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
       };
       const params = {
         model: route.model, cwd: job.cwd, modelProvider: 'openai', serviceTier: 'default',
-        persistExtendedHistory: true,
+        ...(job.readOnly ? { sandbox: 'read-only', approvalPolicy: 'never', ephemeral: true } : { persistExtendedHistory: true }),
         config: route.effort !== null || mcpServers ? config : undefined,
       };
       const start = await server.request(
@@ -436,12 +487,16 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
       if (text(start.modelProvider) && start.modelProvider !== 'openai') {
         throw new ProviderError(failed('Codex selected an unexpected model provider', { alarm: true }));
       }
+      if (job.readOnly) await confirmReadOnly(server, start, threadId);
       attempt.providerSession = threadId;
       attempt.modelRan = text(start.model) ?? route.model;
       attempt.effortRan = text(start.reasoningEffort) ?? route.effort ?? undefined;
-      attempt.modelConfirmed = Boolean(text(start.model)) && (!object(start.thread).model || object(start.thread).model === start.model);
-      attempt.effortConfirmed = Boolean(text(start.reasoningEffort)) &&
-        (!object(start.thread).reasoningEffort || object(start.thread).reasoningEffort === start.reasoningEffort);
+      // Preflight and execution start separate processes. Verify both before counting a job.
+      const thread = object(start.thread);
+      attempt.modelConfirmed = server.confirmable && Boolean(text(start.model)) &&
+        (thread.model == null || thread.model === start.model);
+      attempt.effortConfirmed = server.confirmable && Boolean(text(start.reasoningEffort)) &&
+        (thread.reasoningEffort == null || thread.reasoningEffort === start.reasoningEffort);
       const reportTool = server.reportTools(emit);
       const messages = new Map<unknown, string>();
       let turnId: string | undefined;
@@ -552,7 +607,7 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
 export const codex: Adapter = {
   async listModels(account) {
     return withServer(account, undefined, true, async server =>
-      (await modelList(server)).map(({ id, label, efforts, comparison }) => ({ id, label, efforts, comparison })));
+      (await modelList(server)).map(({ id, label, efforts, comparison }) => ({ id, label, efforts, comparison, cliVersion: server.cliVersion })));
   },
   async preflight(account, route, job) {
     try {
@@ -562,7 +617,7 @@ export const codex: Adapter = {
         const { windows, failure, accountWindows } = codexAllowance(await readLimits(server), route.model);
         if (failure) return { ...failure, ok: false, kind: failure.outcome, windows, subscription: true };
         const model = route.model ? validateModel(await modelList(server), route) : undefined;
-        return { ok: true, windows, accountWindows, efforts: model?.efforts, comparison: model?.comparison };
+        return { ok: true, windows, accountWindows, cliVersion: server.cliVersion, efforts: model?.efforts, comparison: model?.comparison };
       });
     } catch (error) {
       return preflightError(error);
