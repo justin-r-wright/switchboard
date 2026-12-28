@@ -1,4 +1,4 @@
-import { readRuns, type RunLog, type RouteLog } from '../state.js';
+import { allAttempts, readRuns, type FusionMemberLog, type RunLog, type RouteLog } from '../state.js';
 import { readTimeline } from '../timeline.js';
 import { counter, reportedTokens } from '../usage.js';
 
@@ -62,12 +62,13 @@ function timelineTokens(run: string): Map<number, RouteLog['tokens']> {
   return byAttempt;
 }
 
-function analyticsAttempt(attempt: RouteLog, fallbackTokens?: RouteLog['tokens']) {
+function analyticsAttempt(attempt: RouteLog & { fusion?: FusionMemberLog['role'] }, fallbackTokens?: RouteLog['tokens']) {
   const { provider, account, model, modelRan, outcome, phase, started, ended,
-    effort, effortRan, resetAt, handoff, reason, claudeRefusalKind, claudeSettingsRefusal } = attempt;
+    effort, effortRan, resetAt, handoff, reason, claudeRefusalKind, claudeSettingsRefusal, fusion } = attempt;
   const tokens = validTokens(attempt.tokens) ?? fallbackTokens;
-  return { provider, account, model, modelRan, outcome, phase, started, ended, tokens,
-    effort, effortRan, resetAt, handoff, reason, claudeRefusalKind, claudeSettingsRefusal };
+  return { routeIndex: attempt.routeIndex, provider, account, model, modelRan, outcome, phase, started, ended, tokens,
+    trialIssue: attempt.trialIssue, basis: attempt.adaptive?.basis, effortRequested: attempt.effortRequested, signal: attempt.signal,
+    effort, effortRan, resetAt, handoff, reason, claudeRefusalKind, claudeSettingsRefusal, fusion };
 }
 
 function analyticsRun(run: RunLog) {
@@ -77,7 +78,10 @@ function analyticsRun(run: RunLog) {
   const fallback = needsTimeline ? timelineTokens(id) : undefined;
   return {
     run: id, class: name, platform, started, ended, outcome,
-    attempts: run.attempts.map((attempt, index) => analyticsAttempt(attempt, fallback?.get(index))),
+    // The timeline numbers only the lead's attempts, which come first here.
+    attempts: allAttempts(run).map((attempt, index) => analyticsAttempt(attempt, fallback?.get(index))),
+    fusion: run.fusion && { ...run.fusion,
+      members: run.fusion.members.map(member => ({ ...member, attempts: member.attempts.map(attempt => analyticsAttempt(attempt)) })) },
   };
 }
 
@@ -88,7 +92,9 @@ function validRun(run: RunLog): boolean {
 }
 
 function capAnchor(cap: RunLog, attemptIndex?: number): { end: number; basis: 'cap' | 'run_end' } | undefined {
-  const attempt = attemptIndex !== undefined ? cap.attempts[attemptIndex] : cap.attempts.find(item => item.outcome === 'cap');
+  // Indexes come from the list `analyticsRun` returns, so read the same one.
+  const attempts = allAttempts(cap);
+  const attempt = attemptIndex !== undefined ? attempts[attemptIndex] : attempts.find(item => item.outcome === 'cap');
   if (attempt?.outcome !== 'cap') return;
   const ended = attempt.ended ? Date.parse(attempt.ended) : NaN;
   if (Number.isFinite(ended)) return { end: ended, basis: 'cap' };

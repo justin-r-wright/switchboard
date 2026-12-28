@@ -7,15 +7,20 @@ import type { RunTools } from './class-tools.js';
 import {
   closeSync, constants, fchmodSync, fstatSync, linkSync, lstatSync, openSync, readdirSync, readSync, rmSync, writeFileSync,
 } from 'node:fs';
-import type { Account, Attempt, ClaudeRefusalKind, ClaudeSettingsRefusal, Failure, Job, Origin, Preflight, Provider, Route, Session, Window } from './types.js';
+import type { Account, Attempt, Basis, Signal, TrialIssue, ClaudeRefusalKind, ClaudeSettingsRefusal, Failure, Job, Origin, Preflight, Provider, Route, Session, Window } from './types.js';
 import { matchesUsageScope, usageCacheMs, usageConnection } from './usage.js';
 
-export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiKeySource' | 'hostTools'> &
+export type RouteLog = Pick<Attempt, 'setting' | 'reportedVersion' | 'reportedModel' | 'conflict' | 'modelRan' | 'effortRan' | 'reason' | 'apiKeySource' | 'hostTools'> &
   Pick<Failure, 'claudeRefusalKind' | 'claudeSettingsRefusal' | 'claudeUsageDiagnostic'> &
   Partial<Pick<Attempt, 'sideEffects' | 'uncertainActions'>> & {
+    /** Position before group expansion, and the fingerprint of the saved route. */
+    routeIndex?: number;
+    routeKey?: string;
+    adaptiveExcluded?: true;
     provider: Provider;
     account: string;
     model: string;
+    resolvedModel?: string;
     effort: Route['effort'];
     outcome: Attempt['outcome'] | 'skipped';
     quotaSkipped?: true;
@@ -30,11 +35,18 @@ export type RouteLog = Pick<Attempt, 'modelRan' | 'effortRan' | 'reason' | 'apiK
     usageSource?: NonNullable<Attempt['usage']>['source'];
     modelConfirmed?: boolean;
     effortConfirmed?: boolean;
+    effortRequested?: string;
+    signal?: Signal;
+    cliVersion?: string;
+    trialIssue?: TrialIssue;
     /** Adaptive Thinking changed this attempt's thinking level. `effort` keeps the saved level. */
     adaptive?: AdaptiveSlot;
   };
 
 export type AdaptiveSlot = {
+  basis?: Basis;
+  signalKind?: Signal['kind'];
+  member?: number;
   kind: 'trial' | 'manual' | 'automatic';
   level: string;
   saved: string;
@@ -43,6 +55,22 @@ export type AdaptiveSlot = {
   slot?: 0 | 1;
   /** A rerun of the same task reuses its first run's level. */
   root?: string;
+};
+
+export type FusionMemberLog = {
+  role: 'member' | 'reviewer';
+  outcome: RouteLog['outcome'] | 'timeout' | 'cancelled';
+  reason: string;
+  started: string;
+  ended: string;
+  attempts: RouteLog[];
+};
+
+export type FusionLog = {
+  mode: 'panel' | 'review';
+  result: 'full' | 'partial' | 'solo';
+  reason?: string;
+  members: FusionMemberLog[];
 };
 
 export type RunLog = {
@@ -57,7 +85,9 @@ export type RunLog = {
   cwd?: string;
   origin?: Origin;
   review?: { reason: 'uncertain_side_effects'; recovery: 'inspect_and_resume' };
+  /** The lead's own attempts. A second entry means failover, so team members are recorded in `fusion`. */
   attempts: RouteLog[];
+  fusion?: FusionLog;
   tools?: RunTools;
   cancelled?: true;
   /** Prompt size band, under or over 4 KiB. A rough difficulty guide for matching comparable runs. */
@@ -69,6 +99,12 @@ export type RunLog = {
   /** The single clean repository's HEAD didn't move, so a checked planning result can bind to this run. */
   unchanged?: true;
 };
+
+/** Every attempt that used a subscription: the lead's, then each team member's. */
+export function allAttempts(run: Pick<RunLog, 'attempts' | 'fusion'>): (RouteLog & { fusion?: FusionMemberLog['role'] })[] {
+  return [...run.attempts, ...(run.fusion?.members ?? []).flatMap(({ role, attempts }) =>
+    attempts.map(attempt => ({ ...attempt, fusion: role })))];
+}
 
 export type Cap = { account: string; scope: string; until: string | null; reason: string; resetAt?: string };
 type StoredCap = Cap & { recordedAt?: number; recheckedAt?: number; recheckedConnection?: string; recheckId?: string };
@@ -526,11 +562,12 @@ function runEntries(path: string, text: string): RunEntry[] {
   return [...entries, ...parseRunLines(text.slice(length))];
 }
 
-export function readRuns(limit = 50, { readOnly = false } = {}): RunLog[] {
+export function readRuns(limit = 50, { readOnly = false, logOrder = false } = {}): RunLog[] {
   if (!Number.isSafeInteger(limit) || limit < 0) throw new Error('limit must be a non-negative integer');
   if (!limit) return [];
   const path = statePath('runs.jsonl');
   const entries = runEntries(path, readPrivate(path, { readOnly }) ?? '');
+  if (logOrder) return entries.slice(-limit).map(({ run }) => run);
   const selected = entries.sort((a, b) => b.started - a.started).slice(0, limit);
   const activations = gatewayActivations();
   if (!activations.length) return selected.map(({ run }) => run);

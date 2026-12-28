@@ -4,8 +4,9 @@ import { statSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
-import { childPath, resolveExecutable } from '../executables.js';
+import { childCwd, childPath, resolveExecutable } from '../executables.js';
 import type { Account, Failure, Provider } from '../types.js';
+import { displayText, redact } from '../redact.js';
 import { currentBrowserTurn } from './browser-cleanup.js';
 import { stopRunTree } from './run-cleanup.js';
 
@@ -39,10 +40,12 @@ function hasAgySignIn(home: string | undefined): boolean {
   }
 }
 
-export function environment(account: Account, overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function environment(account: RunAccount, overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env = gitLookupEnv();
-  for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith('MULTICA_')) env[key] = value;
+  if (!account.readOnly) {
+    for (const [key, value] of Object.entries(process.env)) {
+      if (key.startsWith('MULTICA_')) env[key] = value;
+    }
   }
   env.USER ||= userInfo().username;
   switch (account.provider) {
@@ -128,8 +131,11 @@ export type Exit = {
   spawnError?: string;
 };
 
-/** An account as the router pins it for one run. `checkout` is that run's job directory. Unset means no job. */
-export type RunAccount = Account & { checkout?: string };
+/**
+ * An account as the router pins it for one run. `checkout` is that run's job directory. Unset means no job.
+ * `readOnly` runs get no Multica identity, so they can't act as the agent.
+ */
+export type RunAccount = Account & { checkout?: string; readOnly?: true };
 
 export function launch(account: RunAccount, args: string[], options: Options = {}) {
   // The boundary belongs to the run, not to the call: a probe may run in a private directory or inherit ours.
@@ -146,7 +152,7 @@ export function launch(account: RunAccount, args: string[], options: Options = {
   const env = environment(account, options.env);
   env.PATH = childPath(env.PATH, checkout);
   const child = spawn(bin, args, {
-    cwd: options.cwd,
+    cwd: options.cwd ?? childCwd(),
     env,
     detached: true,
     stdio: [options.stdin ?? 'pipe', 'pipe', 'pipe'],
@@ -275,9 +281,21 @@ export async function collect(account: RunAccount, args: string[], options: Opti
   return { ...await process.closed, output: overflow ? '' : output, stderr: process.stderr() };
 }
 
-export function requireSuccess(result: Awaited<ReturnType<typeof collect>>, description: string) {
+/** The error line of a failed CLI's stderr, redacted and kept short, or undefined when it printed none. */
+export function stderrCause(stderr: string): string | undefined {
+  const lines = stderr.split('\n').map(line => line.trim()).filter(line => line && !/^at\s/.test(line));
+  const line = lines.find(line => /\b(?:error|failed|fatal)\b/i.test(line)) ?? lines[0];
+  return line ? displayText(redact(line.replace(/^error:\s*/i, '')), 200) || undefined : undefined;
+}
+
+export function requireSuccess(
+  result: Awaited<ReturnType<typeof collect>>, description: string, { withStderr = false } = {},
+) {
   const failure = processFailure(result);
   if (failure) throw new ProviderError(failure);
-  if (result.code !== 0) throw new ProviderError({ outcome: 'other', reason: `${description} failed (exit ${result.code})` });
+  if (result.code !== 0) {
+    const cause = withStderr ? stderrCause(result.stderr) : undefined;
+    throw new ProviderError({ outcome: 'other', reason: `${description} failed (exit ${result.code})${cause ? `: ${cause}` : ''}` });
+  }
   return result.output;
 }
