@@ -2109,6 +2109,21 @@ test('Analytics records provider switch when preflight outage skips primary and 
   ]);
 });
 
+test('Analytics counts time that Fusion members share once and never calls them a provider switch', () => {
+  const at = minute => new Date(Date.parse('2026-03-02T10:00:00Z') + minute * 60_000).toISOString();
+  const attempt = (provider, from, to, fusion) => ({ provider, account: provider, model: 'm', outcome: 'ok', reason: 'completed',
+    started: at(from), ended: at(to), fusion });
+  const frame = { from: at(-60), to: at(60), caps: [], runs: [{ run: 'r_fusion', class: 'coding', platform: 'cli', outcome: 'ok',
+    started: at(0), ended: at(10), attempts: [attempt('claude', 5, 10), attempt('claude', 0, 5, 'member'), attempt('claude', 0, 4, 'member'),
+      attempt('codex', 0, 3, 'member')] }] };
+  const { selectedAnalytics, analytics } = loadAnalyticsUi();
+  for (const [provider, minutes, attempts] of [['', 10, 4], ['claude', 10, 3], ['codex', 3, 1]]) {
+    analytics.provider = provider;
+    const { rows, events } = selectedAnalytics(frame);
+    assert.deepEqual([rows[0].elapsed / 60_000, rows[0].attempts.length, events], [minutes, attempts, []], provider || 'all');
+  }
+});
+
 test('Analytics reports token categories and coverage across providers, capped attempts, and retained timelines', async t => {
   const root = isolate(t);
   const agyHome = join(root, 'agy', 'usage-final');
