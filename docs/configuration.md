@@ -37,6 +37,10 @@ A class can set `requiredHostTools` to a list of host or class MCP server names,
 When a Switchboard MCP sign-in needs renewal, attempts skip that server. If the
 class requires the server, the run stops before its first attempt until you sign in again.
 
+### Fusion
+
+A class can set `fusion` to ask two read-only members before the lead does the work. See [Fusion](./fusion.md).
+
 ### Class tools
 
 Add servers to the optional top-level `toolServers` list. A class can reference a server directly or reference a named group from `toolSets`. This example adds a set and a command server to a class.

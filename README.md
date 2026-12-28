@@ -125,6 +125,10 @@ A class route can try a named group of accounts from the same provider. See [Pri
 
 Priority groups rotate across **your own** accounts at your own risk. OpenCode prohibits using multiple accounts to circumvent limits. Google permits unmodified Antigravity headless CLI use and restricts raw model proxies, credentials outside its official runtime, and sharing entitlements across users. Rotating your own Claude accounts is a gray area under Anthropic's terms. See [provider terms and risk](./docs/priority-groups.md#terms-and-risk).
 
+### Fusion
+
+A class can ask two read-only models for advice before the lead does the work. It's off by default and uses more of your subscriptions per run. See [Fusion](./docs/fusion.md) for when to use it and what each model can see.
+
 ### CLI updates
 
 The settings page checks for updates to provider CLIs used by saved accounts. See [CLI updates](./docs/configuration.md#cli-updates).
