@@ -15,6 +15,11 @@ export type Account = {
 export type Route = { account: string; model: string; effort: string | null };
 export type Group = { name: string; accounts: string[]; mode?: 'manual' | 'auto' };
 export type GroupRoute = { group: string; model: string; effort: string | null };
+export type Seat = Route | GroupRoute;
+/** One lead does the work. Members and the reviewer are held to read-only. */
+export type Fusion =
+  | { mode: 'panel'; lead: Seat; members: [Seat, Seat] }
+  | { mode: 'review'; lead: Seat; reviewer: Seat };
 export type ToolServer =
   | { name: string; type: 'http'; url: string }
   | { name: string; type: 'stdio'; command: string; args?: string[]; cwd?: string };
@@ -27,7 +32,9 @@ export type Class = {
   safeCommands?: string[];
   requiredHostTools?: string[];
   tools?: ToolRef[];
-  routes: (Route | GroupRoute)[];
+  routes: Seat[];
+  /** Absent means Off. */
+  fusion?: Fusion;
 };
 export type Config = {
   version: 1; accounts: Account[]; classes: Class[]; groups?: Group[];

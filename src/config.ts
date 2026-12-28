@@ -3,9 +3,11 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { canonicalUrl, mcpName, sha256 } from './mcp-auth.js';
 import { atomicJson } from './storage.js';
-import type { Account, Class, Config, Provider, Route, Window } from './types.js';
+import type { Account, Class, Config, Provider, Route, Seat, Window } from './types.js';
 
 const providers = new Set<Provider>(['claude', 'codex', 'opencode-go', 'agy']);
+/** Providers whose own permissions or sandbox can hold a Fusion member or reviewer to read-only. */
+export const readOnlyProviders: ReadonlySet<Provider> = new Set<Provider>(['claude', 'codex']);
 const slug = /^[a-z0-9][a-z0-9_-]*$/;
 export const goModel = /^opencode-go\/[a-zA-Z0-9_.-]+$/;
 export const appIdPattern = /^[a-z\d][a-z\d-]{0,63}$/;
@@ -216,6 +218,42 @@ function parseConfig(value: unknown, settingsDraft = false, toolsPreview = false
       groupProviders.set(name, provider!);
     }
   }
+  function parseSeat(entry: unknown, path: string): Provider {
+    const route = requiredObject(entry, path);
+    const hasGroup = Object.hasOwn(route, 'group');
+    if (Object.hasOwn(route, 'account') === hasGroup) {
+      throw new ConfigError(path, 'expected exactly one of account or group');
+    }
+    const target = hasGroup ? 'group' : 'account';
+    const id = string(route[target], `${path}.${target}`, slug);
+    const provider = (hasGroup ? groupProviders : accountProviders).get(id);
+    if (!provider) throw new ConfigError(`${path}.${target}`, `unknown ${target} ${id}`);
+    const model = string(route.model, `${path}.model`, /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/);
+    if (provider === 'opencode-go' && !goModel.test(model) &&
+        !(settingsDraft && model.startsWith('opencode/'))) {
+      throw new ConfigError(`${path}.model`, 'OpenCode Go requires opencode-go/<model>; Zen uses pay-as-you-go billing');
+    }
+    if (route.effort !== null) string(route.effort, `${path}.effort`, slug);
+    return provider;
+  }
+  function parseReadOnlySeat(entry: unknown, path: string) {
+    if (!readOnlyProviders.has(parseSeat(entry, path))) {
+      throw new ConfigError(path, 'members and reviewers must use a Claude or Codex account, which can be held to read-only');
+    }
+  }
+  function parseFusion(value: unknown, path: string) {
+    const fusion = requiredObject(value, path);
+    if (fusion.mode !== 'panel' && fusion.mode !== 'review') throw new ConfigError(`${path}.mode`, 'expected panel or review');
+    const seats = fusion.mode === 'panel' ? 'members' : 'reviewer';
+    for (const key of Object.keys(fusion)) {
+      if (!['mode', 'lead', seats].includes(key)) throw new ConfigError(`${path}.${key}`, 'not supported');
+    }
+    parseSeat(fusion.lead, `${path}.lead`);
+    if (fusion.mode === 'review') return parseReadOnlySeat(fusion.reviewer, `${path}.reviewer`);
+    const members = array(fusion.members, `${path}.members`);
+    if (members.length !== 2) throw new ConfigError(`${path}.members`, 'expected exactly two members');
+    members.forEach((member, index) => parseReadOnlySeat(member, `${path}.members[${index}]`));
+  }
   const classNames = new Set<string>();
   const catalog = validateToolCatalog(config);
   for (const [index, entry] of array(config.classes, 'classes').entries()) {
@@ -258,24 +296,8 @@ function parseConfig(value: unknown, settingsDraft = false, toolsPreview = false
       continue;
     }
     if (!routes.length) throw new ConfigError(`${field}.routes`, 'at least one route is required');
-    for (const [routeIndex, entry] of routes.entries()) {
-      const path = `${field}.routes[${routeIndex}]`;
-      const route = requiredObject(entry, path);
-      const hasGroup = Object.hasOwn(route, 'group');
-      if (Object.hasOwn(route, 'account') === hasGroup) {
-        throw new ConfigError(path, 'expected exactly one of account or group');
-      }
-      const target = hasGroup ? 'group' : 'account';
-      const id = string(route[target], `${path}.${target}`, slug);
-      const provider = (hasGroup ? groupProviders : accountProviders).get(id);
-      if (!provider) throw new ConfigError(`${path}.${target}`, `unknown ${target} ${id}`);
-      const model = string(route.model, `${path}.model`, /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/);
-      if (provider === 'opencode-go' && !goModel.test(model) &&
-          !(settingsDraft && model.startsWith('opencode/'))) {
-        throw new ConfigError(`${path}.model`, 'OpenCode Go requires opencode-go/<model>; Zen uses pay-as-you-go billing');
-      }
-      if (route.effort !== null) string(route.effort, `${path}.effort`, slug);
-    }
+    routes.forEach((route, index) => parseSeat(route, `${field}.routes[${index}]`));
+    if (routeClass.fusion !== undefined) parseFusion(routeClass.fusion, `${field}.fusion`);
   }
   return value as Config;
 }
@@ -285,6 +307,23 @@ export function expandRoutes(config: Config, cls: Class): (Route & { group?: str
   return cls.routes.flatMap((route, slot) => 'group' in route
     ? groups.get(route.group)!.map(account => ({ account, ...route, slot }))
     : [{ ...route, slot }]);
+}
+
+function sameSeat(a: Seat, b: Seat): boolean {
+  return a.model === b.model && a.effort === b.effort &&
+    ('group' in a ? 'group' in b && a.group === b.group : 'account' in b && a.account === b.account);
+}
+
+/** The routes a run tries in order. With Fusion on, the lead goes first and the saved routes back it up. */
+export function orderedRoutes(cls: Class): Seat[] {
+  const lead = cls.fusion?.lead;
+  return lead ? [lead, ...cls.routes.filter(route => !sameSeat(route, lead))] : cls.routes;
+}
+
+/** How a Fusion class reads in a host's model picker. */
+export function describePanel({ fusion }: Class): string | undefined {
+  if (fusion?.mode !== 'panel') return;
+  return `Panel: ${fusion.members.map(member => member.model).join(' + ')}, led by ${fusion.lead.model}`;
 }
 
 export type AutoReason = 'soonest_reset' | 'only_one_with_quota' | 'none_with_quota' | 'no_reset_data';

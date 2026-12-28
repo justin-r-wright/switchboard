@@ -651,7 +651,7 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
           try {
             validated = validateConfig(config);
           } catch (error) {
-            if (!(error instanceof ConfigError) || (!/^(?:toolServers\b|toolSets\b|classes\[\d+\]\.tools\b)/.test(error.path) &&
+            if (!(error instanceof ConfigError) || (!/^(?:toolServers\b|toolSets\b|classes\[\d+\]\.(?:tools|fusion)\b)/.test(error.path) &&
                 !isGroupConfigError(error.path, config))) throw error;
             return json(response, 400, { error: error.message, field: error.path, configPath: configPath() });
           }
