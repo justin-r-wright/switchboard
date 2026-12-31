@@ -355,15 +355,20 @@ for (const direct of [true, false]) for (const applied of [false, true]) {
 }
 
 test('signed-out accounts and hooks in shared account settings still pause the trial', async t => {
-  for (const [name, breakAccount, reason] of [
+  for (const [name, breakAccount, reason, settings] of [
     ['signed out', f => f.account('usage-recovery', 'signed-out'), /sign in/],
-    ['shared hooks', f => { f.account('settings.json', '{}'); f.folder('.', { hooks: {} }); }, /remove hooks and MCP server settings/],
+    ['shared hooks', f => { f.account('settings.json', '{}'); f.folder('.', { hooks: {} }); }, /remove hooks and MCP server settings/,
+      { source: 'project', path: '~/.claude/settings.json', key: 'hooks' }],
+    ['shared hooks without an account settings file', f => f.folder('.', { hooks: {} }), /remove hooks and MCP server settings/,
+      { source: 'project', key: 'hooks' }],
   ]) await t.test(name, async t => {
     const f = await claudeFixture(t);
     breakAccount(f);
     const run = await f.job('blocked', { cwd: f.folder('normal') });
     assert.deepEqual(run.attempts.map(a => a.provider), ['claude', 'claude', 'codex']);
     assert.match(run.attempts[0].reason, reason);
+    assert.deepEqual(run.attempts[0].claudeSettingsRefusal && JSON.parse(JSON.stringify(run.attempts[0].claudeSettingsRefusal)), settings);
+    assert.ok(!('claudeHomeSettings' in run.attempts[0]));
     assert.equal(f.primary().paused.code, 'unsupported');
     assert.equal(f.primary().trial.pairs.length, 0);
   });

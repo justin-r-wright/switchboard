@@ -487,9 +487,8 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
         await recordCap(account.id, preflight.capScope ?? capScope(account, route), attempt.reason, preflight.resetAt);
         if (adaptiveJob) await adaptiveRefused(selected.name, attempt, 'cap', member, attempt.resetAt).catch(() => {});
       }
-      // A project's own settings refuse only this job. Settings under the home folder reach every project in it, so they still pause.
-      const settings = preflight.claudeSettingsRefusal;
-      const projectOnly = settings?.source === 'project' && !settings.path?.startsWith('~/');
+      // A project's own settings refuse only this job. Settings in the home folder reach every project under it, so they still pause.
+      const projectOnly = preflight.claudeSettingsRefusal?.source === 'project' && !preflight.claudeHomeSettings;
       if (adaptiveJob && preflight.kind !== 'cap' && !projectOnly) {
         const unknown = preflight.capacityUnknown || preflight.claudeRefusalKind === 'unreadable';
         const reason = /version|executable/.test(preflight.reason) ? 'version_unknown'
