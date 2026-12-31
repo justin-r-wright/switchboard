@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { adaptiveAction, adaptivePath, adaptiveView, availability, finishStop, readAdaptive, recheckPaused, recordEvidence,
   reconcileSavedRoutes, setWorkspace } from '../dist/adaptive-state.js';
 import { saveConfig, settingsSnapshot } from '../dist/config.js';
 import { runClass } from '../dist/router.js';
-import { adaptiveConfig, buildHistory, buildTrial, facts, makeCodexHomes, operatorConfig, operatorFacts, setupOpus, writeState } from './adaptive-fixtures.mjs';
+import { adaptiveConfig, buildHistory, buildTrial, facts, makeCodexHomes, operatorConfig, operatorFacts, requestedTrial, setupOpus, writeState } from './adaptive-fixtures.mjs';
 
 function fixture(t, config = adaptiveConfig({ home: 'adaptive-cap', backup: true }), read = () => facts()) {
   const cwd = mkdtempSync(join(tmpdir(), 'route-trials-'));
@@ -284,4 +284,92 @@ test('a fallback trial testing a higher level holds the account for other classe
   const list = f.list().classes;
   assert.deepEqual(list.find(c => c.class === 'holder').automatic, queued);
   assert.deepEqual(list.find(c => c.class === 'coding').routes[1].automatic, f.view().routes[1].automatic);
+});
+
+// A Claude primary with a Codex fallback, either direct or a two-member group, in a disposable home folder.
+async function claudeFixture(t, { direct = false, applied = false } = {}) {
+  const config = operatorConfig();
+  if (direct) config.classes[0].routes[0] = { account: 'first', model: 'opus', effort: 'high' };
+  const group = { routes: [{ group: 'team' }] };
+  const read = (snapshot, cls, index) => index ? facts() : direct ? operatorFacts(snapshot, group, 0).members[0]
+    : operatorFacts(snapshot, cls, index);
+  const f = fixture(t, config, read);
+  setupOpus(process.env.XDG_CONFIG_HOME);
+  const home = mkdtempSync(join(tmpdir(), 'route-home-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  process.env.HOME = home;
+  await f.workspace('experiment');
+  if (applied) {
+    const file = readAdaptive();
+    const state = file.classes.coding;
+    const { runs, trial, file: { evidence } } = requestedTrial({ config, saved: 'high', candidate: 'xhigh', seconds: { high: 100, xhigh: 80 },
+      groupOf: () => 'multica|agent-1|small' + (direct ? '' : '|1') });
+    const { model, catalogRevision, versions } = state.trial;
+    Object.assign(trial, { model, catalogRevision, versions });
+    for (const { attempts: [a] } of runs) {
+      Object.assign(a, { account: 'first', model, modelRan: model, cliVersion: versions[0], routeIndex: 0, routeKey: state.route });
+      if (!direct) a.adaptive.member = 1;
+    }
+    state.trial = trial;
+    writeState(process.env.XDG_STATE_HOME, runs, { ...file, evidence });
+    await f.act({ action: 'apply', routeIndex: 0, evidence: f.view().result.evidence });
+  }
+  const folder = (name, settings) => {
+    const cwd = join(home, name);
+    mkdirSync(join(cwd, '.claude'), { recursive: true });
+    if (settings) writeFileSync(join(cwd, '.claude', 'settings.json'), JSON.stringify(settings), { mode: 0o600 });
+    return cwd;
+  };
+  const account = (name, content) => {
+    for (const id of ['first', 'second']) writeFileSync(join(process.env.XDG_CONFIG_HOME, 'switchboard', id, name), content, { mode: 0o600 });
+  };
+  return { ...f, folder, account, primary: () => readAdaptive().classes.coding };
+}
+
+const blockedSettings = { hooks: { hooks: {} }, mcpServers: { mcpServers: {} } };
+for (const direct of [true, false]) for (const applied of [false, true]) {
+  test(`project settings leave ${applied ? 'an applied winner' : 'a running trial'} alone on a ${direct ? 'direct route' : 'group'}`, async t => {
+    const f = await claudeFixture(t, { direct, applied });
+    const members = direct ? 1 : 2;
+    const before = structuredClone(f.primary().trial);
+    for (const [key, settings] of Object.entries(blockedSettings)) {
+      const run = await f.job(key, { cwd: f.folder(key, settings) });
+      assert.equal(run.outcome, 'ok');
+      assert.deepEqual(run.attempts.map(a => [a.provider, a.outcome]),
+        [...Array(members).fill(['claude', 'skipped']), ['codex', 'ok']]);
+      for (const a of run.attempts.slice(0, members)) {
+        assert.equal(a.phase, 'preflight');
+        assert.match(a.reason, /remove hooks and MCP server settings from project settings/);
+        assert.deepEqual(a.claudeSettingsRefusal, { source: 'project', path: '.claude/settings.json', key });
+        assert.equal(a.adaptive, undefined);
+      }
+      assert.equal(f.primary().paused, undefined);
+      assert.deepEqual(f.primary().trial, before);
+    }
+    const next = await f.job('normal', { cwd: f.folder('normal') });
+    assert.equal(next.attempts[0].provider, 'claude');
+    assert.equal(next.attempts[0].adaptive?.kind, applied ? 'manual' : 'trial');
+    if (!applied) assert.equal(f.primary().trial.pairs[0].runs[0], next.run);
+    assert.ok(readAdaptive().changes?.every(change => change.reason !== 'resumed') ?? true);
+  });
+}
+
+test('signed-out accounts and hooks in shared account settings still pause the trial', async t => {
+  for (const [name, breakAccount, reason, settings] of [
+    ['signed out', f => f.account('usage-recovery', 'signed-out'), /sign in/],
+    ['shared hooks', f => { f.account('settings.json', '{}'); f.folder('.', { hooks: {} }); }, /remove hooks and MCP server settings/,
+      { source: 'project', path: '~/.claude/settings.json', key: 'hooks' }],
+    ['shared hooks without an account settings file', f => f.folder('.', { hooks: {} }), /remove hooks and MCP server settings/,
+      { source: 'project', key: 'hooks' }],
+  ]) await t.test(name, async t => {
+    const f = await claudeFixture(t);
+    breakAccount(f);
+    const run = await f.job('blocked', { cwd: f.folder('normal') });
+    assert.deepEqual(run.attempts.map(a => a.provider), ['claude', 'claude', 'codex']);
+    assert.match(run.attempts[0].reason, reason);
+    assert.deepEqual(run.attempts[0].claudeSettingsRefusal && JSON.parse(JSON.stringify(run.attempts[0].claudeSettingsRefusal)), settings);
+    assert.ok(!('claudeHomeSettings' in run.attempts[0]));
+    assert.equal(f.primary().paused.code, 'unsupported');
+    assert.equal(f.primary().trial.pairs.length, 0);
+  });
 });
