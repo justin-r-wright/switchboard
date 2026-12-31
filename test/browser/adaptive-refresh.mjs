@@ -99,7 +99,7 @@ test('A completed edit updates the current Runs card after a history refresh', a
       console.log(width, ok ? 'PASS' : 'FAIL', id, JSON.stringify(observed));
       if (!ok) failures.push(width + ' ' + id);
     }
-    async function capture(page, key, area = page.locator('.card.rt:has(#adaptive-panel)')) {
+    async function capture(page, key, area = page.locator('#adaptive-panel')) {
       if (!process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) return;
       await area.waitFor();
       await page.getByText('Loading run history…',{exact:true}).waitFor({ state:'hidden' });

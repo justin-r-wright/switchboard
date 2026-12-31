@@ -1,0 +1,8 @@
+{
+  "version": "opencode v2.5.1",
+  "fields": ["providerID", "id", "variant"],
+  "turns": [
+    { "session.step.started.data.model": { "variant": "high" }, "assistant.model": { "variant": "high" } },
+    { "session.step.started.data.model": { "variant": "max" }, "assistant.model": { "variant": "max" } }
+  ]
+}

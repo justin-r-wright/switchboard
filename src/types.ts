@@ -15,6 +15,11 @@ export type Account = {
 export type Route = { account: string; model: string; effort: string | null };
 export type Group = { name: string; accounts: string[]; mode?: 'manual' | 'auto' };
 export type GroupRoute = { group: string; model: string; effort: string | null };
+export type Seat = Route | GroupRoute;
+/** One lead does the work. Members and the reviewer are held to read-only. */
+export type Fusion =
+  | { mode: 'panel'; lead: Seat; members: [Seat, Seat] }
+  | { mode: 'review'; lead: Seat; reviewer: Seat };
 export type ToolServer =
   | { name: string; type: 'http'; url: string }
   | { name: string; type: 'stdio'; command: string; args?: string[]; cwd?: string };
@@ -27,14 +32,20 @@ export type Class = {
   safeCommands?: string[];
   requiredHostTools?: string[];
   tools?: ToolRef[];
-  routes: (Route | GroupRoute)[];
+  routes: Seat[];
+  /** Absent means Off. */
+  fusion?: Fusion;
 };
 export type Config = {
   version: 1; accounts: Account[]; classes: Class[]; groups?: Group[];
   toolServers?: ToolServer[]; toolSets?: ToolSet[];
 };
 export type Comparison = { exactModel: string; ordered: string[]; confirmable: boolean };
-export type Model = { id: string; label: string; efforts: string[]; comparison?: Comparison };
+export type Basis = 'requested' | 'confirmed';
+export type Signal = { kind: 'thinking' | 'output'; tokens: number };
+export type TrialIssue = 'version_changed' | 'version_unknown' | 'override' | 'signal' | 'signal_changed' | 'rejected' | 'contradiction' | 'model';
+export type CatalogFacts = { cliVersion?: string; effortOverride?: boolean; setting?: string };
+export type Model = CatalogFacts & { id: string; label: string; efforts: string[]; comparison?: Comparison };
 export type UsageFailure = 'extra_usage_unverified' | 'paid_usage_enabled';
 export type ClaudeRefusalKind = 'overage_on' | 'spend_on' | 'unreadable' | 'signed_out' | 'identity_mismatch'
   | 'usage_cap' | 'route_policy';
@@ -101,6 +112,8 @@ export type Job = {
   signal?: AbortSignal;
   runId?: string;
   noTools?: true;
+  /** A Fusion member or reviewer. The adapter must hold the provider to read-only or refuse to start. */
+  readOnly?: true;
   omitContent?: true;
   claudeArgs?: string[];
   claudeInput?: Record<string, unknown>;
@@ -113,12 +126,23 @@ export type Job = {
   hostMcpSkipped?: string[];
   requiredHostTools?: string[];
   resume?: Session;
+  /** Reads what the prompt only points to, for Fusion members that can't fetch it themselves. Never logged. */
+  background?: () => Promise<string | undefined>;
+  /** The prompt holds text that must stay out of logs. A provider error can quote any part of it, so its wording is dropped. */
+  privatePrompt?: boolean;
+  /** Asks the lead to leave delivery steps for after a review. An ordering request, not a permission limit. */
+  holdDelivery?: string;
+  /** The lead's second turn in a reviewed run. It starts on the route that finished the first one. */
+  fusionPass?: 'finish';
+  /** Replaces `prompt` on a route that can't resume the lead's conversation. */
+  freshPrompt?: string;
   /** The host asked for a specific thinking level. Adaptive Thinking leaves such jobs alone. */
   effortOverride?: true;
+  requestedVersion?: string;
 };
 
 export type Preflight = (
-  | {
+  | (CatalogFacts & {
     ok: true;
     model?: string;
     windows?: Window[];
@@ -128,8 +152,8 @@ export type Preflight = (
     /** Thinking levels the provider's catalog lists for the route's model. */
     efforts?: string[];
     comparison?: Comparison;
-  }
-  | ({ ok: false; kind: Failure['outcome']; subscription?: boolean; windows?: Window[] } & Omit<Failure, 'outcome'>)
+  })
+  | ({ ok: false; kind: Failure['outcome']; subscription?: boolean; windows?: Window[]; capacityUnknown?: boolean } & Omit<Failure, 'outcome'>)
 ) & { claudeAccountEmail?: string };
 
 export type Window = {
@@ -157,6 +181,12 @@ export type AttemptUsage = TokenCounts & {
 };
 
 export type Attempt = (Failure | { outcome: 'ok'; reason: string }) & {
+  signal?: Signal;
+  trialIssue?: TrialIssue;
+  setting?: string;
+  reportedVersion?: string;
+  reportedModel?: string;
+  conflict?: 'models' | 'tokens' | 'levels';
   modelRan?: string;
   effortRan?: string;
   /** The provider reported these values for the turn, rather than Switchboard inferring them. */

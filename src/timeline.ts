@@ -6,7 +6,7 @@ import {
 import { basename, join } from 'node:path';
 import type { AutoReason } from './config.js';
 import { omitPrompt, redactEnvSecrets } from './redact.js';
-import { runIdPattern, statePath, type RouteLog, type RunLog } from './state.js';
+import { runIdPattern, statePath, type FusionLog, type FusionMemberLog, type RouteLog, type RunLog } from './state.js';
 import { privateDirectory } from './storage.js';
 import type { AttemptUsage, Failure, NormEvent, Origin, Provider, ToolEvent } from './types.js';
 import { sessionHash, trackSessions } from './usage.js';
@@ -28,6 +28,9 @@ type Event =
   | ({ type: 'attempt_end'; attempt: number } & Pick<RouteLog,
       'outcome' | 'reason' | 'phase' | 'resetAt' | 'modelRan' | 'effortRan' | 'sideEffects' | 'alarm'>)
   | { type: 'review'; attempt: number; actions: string[] }
+  | ({ type: 'fusion_member'; member: number; ms: number; provider?: Provider; account?: string; model: string;
+      effort: string | null; tokens?: RouteLog['tokens']; answer?: string } & Pick<FusionMemberLog, 'role' | 'outcome' | 'reason'>)
+  | ({ type: 'fusion_end' } & Pick<FusionLog, 'mode' | 'result' | 'reason'>)
   | { type: 'truncated'; reason: 'run size cap' }
   | { type: 'run_end'; outcome: RunLog['outcome']; result?: string };
 
@@ -243,6 +246,7 @@ export function openTimeline(run: string, prompt: string, sessions = trackSessio
     if (omitContent) {
       if (isDetail(event) || event.type === 'handoff' || event.type === 'review') return;
       if (event.type === 'error') event = { ...event, message: '[omitted]' };
+      if (event.type === 'fusion_member') event = { ...event, answer: undefined };
       if (event.type === 'run_end') event = { type: 'run_end', outcome: event.outcome };
     }
     const now = Date.now();
@@ -334,6 +338,7 @@ export function openTimeline(run: string, prompt: string, sessions = trackSessio
       typeof value === 'string' && !structuralKeys.has(key) ? sanitize(value) : value)) as Event;
     if (safe.type === 'handoff') safe.text = safe.text.slice(0, retention.handoff);
     if (safe.type === 'text') safe.text = safe.text.slice(0, retention.text);
+    if (safe.type === 'fusion_member') safe.answer = safe.answer?.slice(0, retention.text);
     if (safe.type === 'error') safe.message = safe.message.slice(0, retention.error);
     if (safe.type === 'run_end') safe.result = safe.result?.slice(0, retention.result);
     return safe;
