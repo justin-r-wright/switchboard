@@ -395,7 +395,7 @@ test('Adaptive Thinking in Classes, Runs and Analytics', async t => {
     await where(page).locator(`#${prefix}-resume`).waitFor();
     assert.equal(await page.locator(`#${prefix}-resume`).isDisabled(), true, `${prefix} keeps Resume off at 10%`);
   }
-  await results(page).getByText(/30 days of active time · .* paused for usage, not counted · Ends by day 60/).waitFor();
+  await results(page).getByText(/30 days of active time · .* paused, not counted · Ends by day 60/).waitFor();
   await shot(page, '#adaptive-results', 'adaptive-paused-low');
   const viewNow = await (await fetch(url + '/api/adaptive?class=coding', { headers })).json();
   assert.equal(viewNow.resume.allowed, false);

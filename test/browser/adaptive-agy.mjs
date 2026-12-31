@@ -41,7 +41,7 @@ test('Gemini requested trial, unconfirmed history and synthetic pair at both wid
   }));
   const calls = () => readFileSync(join(home, 'agy-calls'), 'utf8').trim().split('\n');
   const before = readFileSync(configPath());
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.SWITCHBOARD_BROWSER_EXECUTABLE || undefined });
   t.after(() => browser.close());
   for (const width of [1280, 375]) {
     writeState(process.env.XDG_STATE_HOME, [], { version: 1, classes: { 'sample-14': { mode: 'recommend', revision: 1 } }, evidence: {} });
