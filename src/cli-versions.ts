@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join, sep } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { testedMajor } from './adapters/opencode-go.js';
 import { defaultBins, environment, killTree } from './adapters/process.js';
 import { absoluteAccount } from './config.js';
@@ -11,7 +12,7 @@ import {
   activeRuns, clearUpdating, cliUpdateTimeoutMs, markUpdating, statePath, updatingProvider, type ActiveRun,
 } from './state.js';
 import { atomicJson, readPrivate, withLock } from './storage.js';
-import type { Account, Provider } from './types.js';
+import type { Account, Config, Provider } from './types.js';
 
 const cacheMs = 6 * 60 * 60_000;
 const versionTimeoutMs = 8000;
@@ -22,6 +23,7 @@ const safeName = /^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/;
 const installedVersion = /(\d+)\.(\d+)\.(\d+)(-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?/;
 const releaseVersion = new RegExp(`^${installedVersion.source}$`);
 const verbs: Record<Provider, string> = { claude: 'update', codex: 'update', 'opencode-go': 'upgrade', agy: 'update' };
+const providers = Object.keys(verbs) as Provider[];
 const testedMajors: Partial<Record<Provider, bigint>> = { 'opencode-go': BigInt(testedMajor) };
 
 type Method = 'npm' | 'brew' | 'brew-cask' | 'claude-native' | 'self' | 'unknown';
@@ -34,6 +36,9 @@ type Result = {
   from?: string; to?: string; code: number | null; output: string; finishedAt: string; reason?: string; trust?: Trust;
 };
 type RunOptions = { file?: string; env?: NodeJS.ProcessEnv };
+type Wait = { tool: string; key: string; since: string; confirmedMajor?: string };
+type UpdateChoices = { confirmActive: boolean; confirmMajor: boolean; whenIdle: boolean };
+export type IdleTimings = { everyMs?: number; quietMs?: number; freshMs?: number };
 
 function resolveBin(account: Account): string | undefined {
   const resolved = resolveExecutable(account.bin ?? defaultBins[account.provider]);
@@ -359,6 +364,10 @@ function notice({ method, installed, latest, selfStatus, tool }: Reading) {
   return { behind, major, tested, canUpdate: selfFailed || (behind && (!major || tested)), version: latest ?? installed };
 }
 
+function latestMajor({ latest }: Reading) {
+  return latest?.split('.')[0];
+}
+
 function updateArgs(reading: Reading) {
   const { provider } = reading.tool;
   const verb = verbs[provider];
@@ -381,20 +390,71 @@ function toolKey({ tool, account }: Tool) {
   return JSON.stringify([tool, account.id, account.bin, account.home]);
 }
 
+const waitsPath = () => statePath('cli-update-waits.json');
+
+function isWait(value: unknown): value is Wait {
+  const wait = value as Partial<Wait> | null;
+  return typeof wait?.tool === 'string' && typeof wait.key === 'string' &&
+    typeof wait.since === 'string' && Number.isFinite(Date.parse(wait.since)) &&
+    (wait.confirmedMajor === undefined || typeof wait.confirmedMajor === 'string');
+}
+
+// A wait only ever selects a tool built from the saved accounts; nothing in this file is run or used as a path.
+function readWaits(): Wait[] {
+  try {
+    const saved: unknown = JSON.parse(readPrivate(waitsPath()) ?? '[]');
+    return Array.isArray(saved) ? saved.filter(isWait) : [];
+  } catch {
+    return [];
+  }
+}
+
+function isWaitFor(wait: Wait, tool: Tool) {
+  return wait.tool === tool.tool && wait.key === toolKey(tool);
+}
+
+async function saveWait(tool: Tool, confirmedMajor?: string): Promise<Wait> {
+  return withLock(waitsPath(), () => {
+    const waits = readWaits();
+    const since = waits.find(wait => isWaitFor(wait, tool))?.since ?? new Date().toISOString();
+    const saved = { tool: tool.tool, key: toolKey(tool), since, confirmedMajor };
+    atomicJson(waitsPath(), [...waits.filter(wait => wait.tool !== tool.tool), saved]);
+    return saved;
+  });
+}
+
+/** Returns whether this call removed a wait, so only one of a cancel and any number of servers can claim it. */
+async function removeWaits(matches: (wait: Wait) => boolean): Promise<boolean> {
+  return withLock(waitsPath(), () => {
+    const waits = readWaits();
+    const kept = waits.filter(wait => !matches(wait));
+    if (kept.length === waits.length) return false;
+    atomicJson(waitsPath(), kept);
+    return true;
+  });
+}
+
+// A run that hasn't picked a provider yet could still use any of them.
+function usesProvider(run: ActiveRun, provider: Provider) {
+  return !run.provider || run.provider === provider;
+}
+
+const alreadyUpdating = { status: 409, data: { error: 'A CLI update is already running for this provider' } };
+
 export function cliVersions(lookup: LatestLookup = lookupLatest, onUpgrade?: (provider: Provider) => void) {
   let cache: { key: string; snapshot: Snapshot } | undefined;
   let pending: { key: string; check: Promise<Snapshot> } | undefined;
   let generation = 0;
   const results = new Map<string, { latest?: string; result: Result }>();
 
-  async function check(accounts: Account[], force = false): Promise<Snapshot> {
+  async function check(accounts: Account[], maxAge = cacheMs): Promise<Snapshot> {
     const key = JSON.stringify(accounts);
     while (pending) {
       const request = pending;
       const snapshot = await request.check;
       if (request.key === key && snapshot.generation === generation) return snapshot;
     }
-    if (!force && cache?.key === key && Date.now() - Date.parse(cache.snapshot.checkedAt) < cacheMs) return cache.snapshot;
+    if (maxAge > 0 && cache?.key === key && Date.now() - Date.parse(cache.snapshot.checkedAt) < maxAge) return cache.snapshot;
     const checkedGeneration = generation;
     const checkedAt = new Date().toISOString();
     const request = Promise.all(toolsFor(accounts).map(async tool => {
@@ -419,49 +479,68 @@ export function cliVersions(lookup: LatestLookup = lookupLatest, onUpgrade?: (pr
     return generation === checkedGeneration ? snapshot : check(accounts);
   }
 
-  function view(reading: Reading, runs: ActiveRun[], dismissedVersions: Record<string, string>) {
+  function view(reading: Reading, runs: ActiveRun[], dismissedVersions: Record<string, string>, waits: Wait[]) {
     const { tool, provider, bin, account } = reading.tool;
     const { method, installed, latest, error } = reading;
     const { behind, major, tested, canUpdate, version } = notice(reading);
     const previous = results.get(toolKey(reading.tool));
     const result = latest === undefined || previous?.latest === latest ? previous?.result : undefined;
     const updating = updatingProvider(provider)?.tool === tool;
+    const wait = updating ? undefined : waits.find(wait => isWaitFor(wait, reading.tool));
     const commandBin = account.bin === undefined ? defaultBins[provider] : `'${bin.replaceAll("'", "'\\''")}'`;
     return {
       tool, provider, bin, method, installed, latest, behind, major, tested,
       updateCommand: `${commandBin} ${updateArgs(reading).join(' ')}`, canUpdate,
       dismissed: version !== undefined && dismissedVersions[tool] === version,
-      activeRuns: runs.filter(run => !run.provider || run.provider === provider),
-      status: updating ? 'updating' : result ? result.code === 0 ? 'done' : 'failed' : 'idle',
-      result: updating ? undefined : result, error,
+      activeRuns: runs.filter(run => usesProvider(run, provider)),
+      status: updating ? 'updating' : wait ? 'waiting' : result ? result.code === 0 ? 'done' : 'failed' : 'idle',
+      waiting: wait && { since: wait.since },
+      result: updating || wait ? undefined : result, error,
     };
   }
 
   async function list(accounts: Account[], force: boolean) {
-    const { checkedAt, readings } = await check(accounts, force);
+    const { checkedAt, readings } = await check(accounts, force ? 0 : cacheMs);
     const runs = activeRuns();
     const dismissed = dismissals();
-    return { checkedAt, tools: readings.map(reading => view(reading, runs, dismissed)) };
+    const waits = readWaits();
+    return { checkedAt, tools: readings.map(reading => view(reading, runs, dismissed, waits)) };
   }
 
-  async function update(accounts: Account[], id: string, confirmActive: boolean, confirmMajor: boolean, isCurrent: () => boolean) {
+  async function update(accounts: Account[], id: string, { confirmActive, confirmMajor, whenIdle }: UpdateChoices,
+    isCurrent: () => boolean) {
     const { readings } = await check(accounts);
     const reading = readings.find(reading => reading.tool.tool === id);
     if (!reading) return { status: 400, data: { error: 'Unknown CLI tool' } };
-    const { tool, provider, bin, account } = reading.tool;
-    if (updatingProvider(provider)) return { status: 409, data: { error: 'A CLI update is already running for this provider' } };
+    const { tool, provider } = reading.tool;
+    if (updatingProvider(provider)) return alreadyUpdating;
     const { canUpdate, major } = notice(reading);
     if (!canUpdate) return { status: 400, data: { error: 'This CLI update is unavailable.' } };
     if (major && !confirmMajor) return { status: 400, data: { error: 'Confirm the major update first.' } };
+    return startUpdate(reading, isCurrent, async activeRuns => {
+      if (activeRuns.length && whenIdle) {
+        const { since } = await saveWait(reading.tool, major ? latestMajor(reading) : undefined);
+        return { status: 202, data: { tool, waiting: { since }, activeRuns } };
+      }
+      if (activeRuns.length && !confirmActive) return { status: 409, data: { activeRuns } };
+      await removeWaits(wait => wait.tool === tool);
+    });
+  }
+
+  /** Starts an update unless `hold` answers otherwise. New runs wait for the marker, so none can start while it decides. */
+  async function startUpdate<Held>(reading: Reading, isCurrent: () => boolean,
+    hold: (activeRuns: ActiveRun[]) => Promise<Held | undefined>) {
+    const { tool, provider, bin, account } = reading.tool;
     const marker = await markUpdating(provider, tool);
-    if (!marker) return { status: 409, data: { error: 'A CLI update is already running for this provider' } };
+    if (!marker) return alreadyUpdating;
     let started = false;
     try {
-      const row = view(reading, activeRuns(), dismissals());
+      const row = view(reading, activeRuns(), dismissals(), []);
       if (!row.canUpdate || row.dismissed || !isCurrent() || resolveBin(account) !== bin) {
         return { status: 400, data: { error: 'This CLI update is unavailable. Check for updates again.' } };
       }
-      if (row.activeRuns.length && !confirmActive) return { status: 409, data: { activeRuns: row.activeRuns } };
+      const held = await hold(row.activeRuns);
+      if (held) return held;
       started = true;
       void finishUpdate(reading).finally(() => clearUpdating(provider, marker)).catch(() => {});
       return { status: 202, data: { tool } };
@@ -499,7 +578,7 @@ export function cliVersions(lookup: LatestLookup = lookupLatest, onUpgrade?: (pr
       } else {
         output += '\nCLI executable was not found after updating';
       }
-      if (code === 0 && notice(reading).tested && to?.split('.')[0] !== reading.latest?.split('.')[0]) {
+      if (code === 0 && notice(reading).tested && to?.split('.')[0] !== latestMajor(reading)) {
         code = 1;
         output += '\nThe expected major version was not installed.';
       } else if (code === 0 && from !== undefined && to === from) {
@@ -530,8 +609,72 @@ export function cliVersions(lookup: LatestLookup = lookupLatest, onUpgrade?: (pr
     const reading = readings.find(reading => reading.tool.tool === tool);
     if (!reading || notice(reading).version !== version) return false;
     await dismiss(tool, version);
+    await removeWaits(wait => wait.tool === tool);
     return true;
   }
 
-  return { list, update, dismissVersion };
+  function cancelWait(tool: string) {
+    return removeWaits(wait => wait.tool === tool);
+  }
+
+  /** Installs each waiting update once its provider has had no Switchboard runs for a while. */
+  function installWhenIdle(read: () => { config: Config; revision: string },
+    { everyMs = 5000, quietMs = 30_000, freshMs = 60_000 }: IdleTimings = {}) {
+    let timer: NodeJS.Timeout | undefined;
+    let closed = false;
+    let quietSince = new Map<Provider, number>();
+
+    async function pass() {
+      const waits = readWaits().sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
+      if (!waits.length) return quietSince.clear();
+      const { config, revision } = read();
+      const tools = toolsFor(config.accounts);
+      const waiting = waits.flatMap(wait => {
+        const tool = tools.find(tool => isWaitFor(wait, tool));
+        return tool ? [{ wait, provider: tool.provider }] : [];
+      });
+
+      const now = performance.now();
+      const runs = activeRuns();
+      quietSince = new Map(waiting.filter(({ provider }) => !runs.some(run => usesProvider(run, provider)))
+        .map(({ provider }) => [provider, quietSince.get(provider) ?? now]));
+
+      // An update can move its executable for a moment, so a missing tool only ends its wait when nothing is updating.
+      if (providers.some(provider => updatingProvider(provider))) return;
+      const gone = waits.filter(wait => !waiting.some(item => item.wait === wait));
+      if (gone.length) await removeWaits(wait => gone.some(item => isDeepStrictEqual(item, wait)));
+
+      const due = waiting.filter(({ provider }) => now - (quietSince.get(provider) ?? now) >= quietMs);
+      if (!due.length) return;
+      const { readings } = await check(config.accounts, freshMs);
+      for (const { wait, provider } of due) {
+        const reading = readings.find(reading => isWaitFor(wait, reading.tool));
+        if (closed) return;
+        if (!reading) continue;
+        const { canUpdate, dismissed, major, error } = view(reading, [], dismissals(), []);
+        if (!canUpdate && error) continue;
+        // Match the exact wait, so a request saved since this pass began is never dropped or used without being checked.
+        const claim = () => removeWaits(saved => isDeepStrictEqual(saved, wait));
+        if (!canUpdate || dismissed || (major && latestMajor(reading) !== wait.confirmedMajor)) {
+          await claim();
+          continue;
+        }
+        await startUpdate(reading, () => !closed && read().revision === revision, async activeRuns => {
+          if (activeRuns.length) quietSince.delete(provider);
+          return activeRuns.length || !await claim() ? 'held' : undefined;
+        });
+        return;
+      }
+    }
+
+    async function run() {
+      // A failed pass can't tell whether anything ran, so the quiet time starts again.
+      await pass().catch(() => quietSince.clear());
+      if (!closed) timer = setTimeout(run, everyMs).unref();
+    }
+    void run();
+    return { close() { closed = true; clearTimeout(timer); } };
+  }
+
+  return { list, update, dismissVersion, cancelWait, installWhenIdle };
 }
