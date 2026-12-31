@@ -99,7 +99,7 @@ test('Analytics keeps keyboard focus, open explanations and saved corrections ac
       console.log(width, ok ? 'PASS' : 'FAIL', id, JSON.stringify(observed));
       if (!ok) failures.push(width + ' ' + id);
     }
-    async function capture(page, key, area = page.locator('.card.rt:has(#adaptive-panel)')) {
+    async function capture(page, key, area = page.locator('#adaptive-panel')) {
       if (!process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) return;
       await area.waitFor();
 

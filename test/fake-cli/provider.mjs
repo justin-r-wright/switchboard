@@ -11,7 +11,9 @@ const provider = basename(process.argv[1]);
 const args = process.argv.slice(2);
 const modes = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME', opencode: 'XDG_CONFIG_HOME', agy: 'HOME' };
 const account = process.env[modes[provider]];
-const mode = provider === 'opencode' ? basename(account.replace(/\/config$/, '')) : basename(account);
+const mode = provider === 'opencode' ? basename(account.replace(/\/config$/, '')) : basename(account).replace(/-newer$/, '');
+// A `-newer` Codex account runs the same scenario on a later release.
+const newer = provider === 'codex' && basename(account).endsWith('-newer');
 if (provider === 'claude' && mode.startsWith('policy-') && existsSync(account)) {
   appendFileSync(join(account, 'launches'), `${args[0] ?? ''}\n`);
 }
@@ -58,7 +60,15 @@ const versionFile = (name, fallback) => {
 const cliVersion = versionFile('cli-version', provider === 'claude'
   ? (mode === 'policy-prerelease' ? '2.1.333-rc.1' : '2.1.333') : '1.0.0');
 if (args[0] === '--version') {
-  console.log(mode.startsWith('go-v2') ? 'opencode v2.4.3' : `${cliVersion} (${provider === 'claude' ? 'Claude Code' : 'fake'})`);
+  if (provider === 'agy' && existsSync(join(account, 'adaptive.json'))) {
+    console.log(cliVersion);
+    process.exit(0);
+  }
+  if (mode === 'go-adaptive') {
+    console.log(versionFile('cli-version', '1.19.5'));
+    process.exit(0);
+  }
+  console.log(mode.startsWith('go-v2') ? versionFile('cli-version', 'opencode v2.4.3') : `${cliVersion} (${provider === 'claude' ? 'Claude Code' : 'fake'})`);
   process.exit(0);
 }
 if (args[0] === 'update' || args[0] === 'upgrade') {
@@ -133,6 +143,57 @@ async function waitForRelease(path, timeoutMs = 15_000) {
   }
 }
 
+/** Every string in the issue text a member was given, or in the answers the lead was given, as separate quotes. */
+function quoted(prompt) {
+  const quotes = [];
+  JSON.parse(prompt.split('\n').findLast(line => /^(?:\{"issue"|\[\{"adviser")/.test(line)),
+    (_key, value) => { if (typeof value === 'string') quotes.push(value); return value; });
+  return quotes.join(' / ');
+}
+
+/**
+ * A `fusion-script.json` file says what each pass of a reviewed run does: `first`, `review` or `finish`, or one account's
+ * pass as `<home>:finish`. A step can write files, commit them, call a tool with an unknown effect, hang, hit a cap or answer.
+ */
+let fusionStep = {};
+async function playFusionStep(readOnly, prompt) {
+  const pass = readOnly ? 'review' : !prompt.includes('[Switchboard Fusion]') ? 'follow-up'
+    : prompt.includes('[Switchboard Fusion] Another model will check your work') ? 'first' : 'finish';
+  const script = existsSync('fusion-script.json') ? JSON.parse(readFileSync('fusion-script.json', 'utf8')) : {};
+  fusionStep = script[`${mode}:${pass}`] ?? script[pass] ?? {};
+  for (const [name, content] of Object.entries(fusionStep.write ?? {})) writeFileSync(name, content);
+  if (fusionStep.commit) {
+    for (const git of [['add', ...fusionStep.commit], ['commit', '-qm', 'fixture commit']]) {
+      if (spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture', ...git]).status !== 0) process.exit(97);
+    }
+  }
+  return pass;
+}
+
+// Records each Fusion turn. A `fusion-barrier` file makes members wait until that many have started.
+async function fusionTurn(readOnly, prompt, details) {
+  const entries = () => existsSync('fusion.jsonl') ? readFileSync('fusion.jsonl', 'utf8').trim().split('\n').map(JSON.parse) : [];
+  const pass = await playFusionStep(readOnly, prompt);
+  const answer = fusionStep.answer ?? (mode === 'fusion-quote' ? quoted(prompt) : `${readOnly ? 'member' : 'lead'} answer from ${process.pid}`);
+  appendFileSync('fusion.jsonl', JSON.stringify({ provider, mode, pass, readOnly, prompt, answer, args, pid: process.pid,
+    multica: Object.keys(process.env).filter(name => name.startsWith('MULTICA_')), ...details }) + '\n');
+  if (fusionStep.hang) await waitForRelease('fusion-release', 30_000);
+  if (!readOnly) return mode === 'fusion-lead-empty' ? '' : answer;
+  if (existsSync('fusion-barrier')) {
+    const deadline = Date.now() + 10_000;
+    while (entries().filter(entry => entry.readOnly).length < Number(readFileSync('fusion-barrier', 'utf8'))) {
+      if (Date.now() > deadline) process.exit(98);
+      await delay(10);
+    }
+  }
+  if (mode === 'fusion-slow') await delay(400);
+  if (mode === 'fusion-approvals') {
+    while (!existsSync('fusion-replies.jsonl') || readFileSync('fusion-replies.jsonl', 'utf8').split('\n').length < 7) await delay(10);
+  }
+  if (mode === 'fusion-hang') await waitForRelease('fusion-release', 30_000);
+  return mode === 'fusion-empty' ? '' : mode === 'fusion-long' ? 'é'.repeat(20_000) : answer;
+}
+
 const contextModes = ['inspect-context', 'inspect-no-add-dir', 'inspect-no-plugin'];
 const contextRoot = provider === 'codex' ? account : switchArgs('--add-dir');
 
@@ -185,6 +246,7 @@ function requireMulticaContext() {
 
 if (provider === 'claude') {
   let model = switchArgs('--model', 'claude-haiku-example');
+  const adaptive = JSON.parse(versionFile('adaptive.json', 'null'));
   const recovery = versionFile('usage-recovery', '');
   const hour = 60 * 60 * 1000;
   const resetsIn = hours => new Date(Date.now() + hours * hour).toISOString();
@@ -314,6 +376,7 @@ if (provider === 'claude') {
         let response;
         if (subtype === 'initialize') {
           const models = [{ value: 'haiku', resolvedModel: 'claude-haiku-example', displayName: 'Haiku', supportedEffortLevels: ['low', 'high'] }];
+          if (adaptive) models.push({ value: 'opus', resolvedModel: adaptive.model, supportedEffortLevels: adaptive.efforts });
           if (mode === 'template-executable') {
             models.push({ value: 'claude-opus-5-5', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', supportedEffortLevels: ['high'] });
           }
@@ -352,7 +415,7 @@ if (provider === 'claude') {
           response = {
             rate_limits_available: mode !== 'usage-unverified',
             rate_limits: {
-              ...(usageWindows ?? { five_hour: { utilization: mode === 'policy-cap' ? (probe ? 10 : 100) : 10 } }),
+              ...(adaptive?.windows ?? usageWindows ?? { five_hour: { utilization: mode === 'policy-cap' ? (probe ? 10 : 100) : 10 } }),
               extra_usage: { is_enabled: mode === 'extra' || (!probe && mode === 'policy-overage'), credits_can_pay: 'no' },
               spend: { enabled: mode === 'spend' },
             },
@@ -498,8 +561,52 @@ if (provider === 'claude') {
       const session_id = switchArgs('--resume', mode === 'usage-private'
         ? '69f0a838-ed0b-47a9-b370-4f10e48eae53' : 'claude-provider-session');
       const apiKeySource = mode === 'api-key' ? 'environment' : 'none';
-      const tools = mode === 'unlisted-cap' ? ['Read', 'Write'] : ['Bash', 'Read', 'Write'];
-      send({ type: 'system', subtype: 'init', session_id, apiKeySource, model, tools, effort: switchArgs('--effort', 'high') });
+      const held = switchArgs('--tools');
+      const tools = held ? held.split(',') : mode === 'unlisted-cap' ? ['Read', 'Write'] : ['Bash', 'Read', 'Write'];
+      if (mode === 'fusion-bash') tools.push('Bash');
+      if (adaptive) {
+        const effort = switchArgs('--effort');
+        appendFileSync('claude-requests.jsonl', JSON.stringify({ mode, model, effort }) + '\n');
+        const reported = (field, fallback) => Object.hasOwn(adaptive, field) ? adaptive[field] ?? undefined : fallback;
+        if (adaptive.reject) console.error('invalid value for --effort');
+        send({ type: 'system', subtype: 'init', session_id, apiKeySource, model, tools, effort: reported('init', effort) });
+        if (adaptive.child) {
+          send({ type: 'system', subtype: 'init', session_id: 'child', apiKeySource, effort });
+          send({ type: 'assistant', session_id, parent_tool_use_id: 'child', message: { model } });
+          send({ type: 'result', session_id: 'child', effort, is_error: false });
+        }
+        if (adaptive.outage) {
+          send({ type: 'result', session_id, is_error: true, subtype: 'success', error: 'overloaded' });
+          continue;
+        }
+        for (const id of adaptive.models ?? [model]) send({ type: 'assistant', session_id, message: { model: id } });
+        send({ type: 'result', session_id, effort: reported('result'), is_error: false, subtype: 'success', result: 'ok',
+          usage: adaptive.turnUsage ?? { output_tokens: effort === 'xhigh' ? 120 : 100 },
+          modelUsage: { [model]: {}, other: {} } });
+        continue;
+      }
+      send({ type: 'system', subtype: 'init', session_id, apiKeySource, model, effort: switchArgs('--effort', 'high'),
+        tools: mode === 'fusion-no-tools' ? undefined : tools,
+        mcp_servers: mode === 'fusion-servers' ? [{ name: 'extra', status: 'connected' }] : [],
+        permissionMode: mode === 'fusion-policy' ? 'default' : switchArgs('--permission-mode') });
+      if (mode.startsWith('fusion')) {
+        // These modes must be stopped on what `init` reported, before the turn.
+        if (['fusion-bash', 'fusion-servers', 'fusion-policy', 'fusion-no-tools'].includes(mode)) await delay(5000);
+        const sent = message.message.content;
+        const answer = await fusionTurn(Boolean(held), typeof sent === 'string' ? sent : sent.map(block => block.text ?? '').join(''),
+          { resumed: switchArgs('--resume'), uuid: message.uuid, blocks: Array.isArray(sent) ? sent.map(block => block.type) : ['text'], servers: mcpState.servers });
+        if (fusionStep.uncertain) {
+          send({ type: 'assistant', session_id, message: { id: 'msg-tool', model, content: [
+            { type: 'tool_use', id: 'tool-post', name: 'Bash', input: { command: 'curl -d x https://example.invalid' } }] } });
+        }
+        if (fusionStep.cap) {
+          send({ type: 'rate_limit_event', session_id, rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: reset } });
+          break;
+        }
+        if (answer) send({ type: 'assistant', session_id, message: { id: 'msg-ok', model, content: [{ type: 'text', text: answer }] } });
+        send({ type: 'result', is_error: false, subtype: 'success', result: answer, session_id, usage: { input_tokens: 100, output_tokens: 20 } });
+        break;
+      }
       if (mode === 'api-key') break;
       if (mode === 'usage-private') {
         const child = '0d213cbb-950f-472f-b55f-bbd9502eae7a';
@@ -640,7 +747,7 @@ if (provider === 'claude') {
   const capped = mode === 'codex-from-store';
   const signedOut = mode.endsWith('signed-out') || (capped && !existsSync(join(account, 'auth.json')));
   const unknownTurnError = mode === 'turn-unknown-error' || mode === 'turn-unknown-error-with-stderr';
-  let model, resumed, hostMcp;
+  let model, resumed, hostMcp, held;
   const threadId = 'codex-thread';
   const respond = (request, result) => send({ id: request.id, result });
   const notify = (method, params) => send({ method, params: { threadId, ...params } });
@@ -708,7 +815,14 @@ child.unref();`;
           send({ id: request.id, error: { code: -32603, message: 'keychain unavailable (OSStatus -25308)' } });
           break;
         }
-        respond(request, {});
+        // The actual turn uses a session store. Probes have disposable homes without one.
+        const changed = mode === 'adaptive-version-change' && existsSync(join(account, 'sessions'));
+        const userAgent = mode === 'adaptive-unconfirmed' || changed ? 'switchboard/0.173.0'
+          : mode === 'adaptive-no-version' ? undefined
+          : mode === 'adaptive-unknown-version' ? 'switchboard/0.180.0-alpha.1'
+          : newer ? 'switchboard/0.180.0 (fixture)'
+          : 'switchboard/0.177.4 (fixture)';
+        respond(request, { userAgent });
         break;
       case 'account/read':
         respond(request, { account: signedOut ? null : { type: mode === 'api-key' ? 'apiKey' : 'chatgpt' } });
@@ -749,8 +863,22 @@ child.unref();`;
         }
         respond(request, { data: [{ model: 'gpt-6.2-sol', displayName: 'Sol', supportedReasoningEfforts: [{ reasoningEffort: 'xhigh' }] }] });
         break;
+      case 'mcpServerStatus/list':
+        respond(request, { data: mode === 'fusion-servers' ? [{ name: 'codex_apps' }] : [], nextCursor: null });
+        break;
       case 'thread/resume':
       case 'thread/start':
+        if (mode.startsWith('fusion')) {
+          held = request.params.sandbox === 'read-only';
+          resumed = request.params.threadId;
+          appendFileSync('fusion-threads.jsonl', JSON.stringify({ mode, method: request.method, params: request.params, args,
+            home: readdirSync(account).sort() }) + '\n');
+          respond(request, { thread: { id: `codex-thread-${process.pid}` }, model: request.params.model, modelProvider: 'openai', reasoningEffort: 'xhigh',
+            approvalPolicy: mode === 'fusion-policy' ? 'on-request' : request.params.approvalPolicy,
+            sandbox: mode === 'fusion-sandbox' ? { type: 'workspaceWrite', networkAccess: false }
+              : held ? { type: 'readOnly', networkAccess: mode === 'fusion-network' } : { type: 'dangerFullAccess' } });
+          break;
+        }
         if (mode === 'diagnostic-replay') {
           const entry = JSON.parse(readFileSync(join(account, 'config.json'), 'utf8'));
           // A first successful turn establishes the session used by the resume fixture.
@@ -790,12 +918,12 @@ child.unref();`;
         if (mode.startsWith('adaptive')) {
           // Echo the requested level, and record it so tests can count requests per level.
           const effort = request.params.config?.model_reasoning_effort ?? null;
-          appendFileSync('codex-efforts.jsonl', JSON.stringify({ mode, model, effort }) + '\n');
-          respond(request, { thread: { id: threadId, model: mode === 'adaptive-conflict-model' ? 'other' : undefined,
-            reasoningEffort: mode === 'adaptive-conflict-level' ? 'other' : undefined },
-            model: mode === 'adaptive-no-model' ? undefined : mode === 'adaptive-wrong-model' ? 'other' : model,
+          appendFileSync('codex-efforts.jsonl', JSON.stringify({ mode: basename(account), model, effort }) + '\n');
+          respond(request, { thread: { id: threadId, model: mode === 'adaptive-conflict-model' ? 'other' : model,
+            reasoningEffort: mode === 'adaptive-conflict-level' ? 'other' : effort },
+            model: mode === 'adaptive-no-model' ? undefined : mode === 'adaptive-empty-model' ? '' : mode === 'adaptive-wrong-model' ? 'other' : model,
             modelProvider: 'openai', reasoningEffort: mode === 'adaptive-mismatch' ? 'medium'
-              : mode === 'adaptive-no-level' ? undefined : effort });
+              : mode === 'adaptive-no-level' ? undefined : mode === 'adaptive-empty-level' ? '' : effort });
           break;
         }
         respond(request, { thread: { id: threadId }, model, modelProvider: 'openai',
@@ -803,7 +931,40 @@ child.unref();`;
         if (resumed && mode === 'usage') notify('thread/tokenUsage/updated', { turnId: 't0',
           tokenUsage: { total: { inputTokens: 80, outputTokens: 20, cachedInputTokens: 33 } } });
         break;
+      case undefined:
+        if (mode === 'fusion-approvals') appendFileSync('fusion-replies.jsonl', line + '\n');
+        break;
       case 'turn/start': {
+        if (mode.startsWith('fusion')) {
+          const thread = `codex-thread-${process.pid}`;
+          respond(request, { turn: { id: 't1' } });
+          if (mode === 'fusion-approvals') {
+            for (const [index, method] of ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'execCommandApproval',
+              'applyPatchApproval', 'item/permissions/requestApproval', 'mcpServer/elicitation/request'].entries()) {
+              send({ id: `approval-${index}`, method, params: { permissions: { network: { enabled: true } } } });
+            }
+          }
+          // Keep reading input while a member waits, so approval replies are still seen.
+          void fusionTurn(held, request.params.input[0].text, { resumed }).then(answer => {
+            if (fusionStep.cap) {
+              notify('turn/completed', { threadId: thread, turn: { id: 't1', status: 'failed', error: { codexErrorInfo: 'usageLimitExceeded' } } });
+              return;
+            }
+            if (mode === 'fusion-quote-error') {
+              const error = { codexErrorInfo: 'other', message: quoted(request.params.input[0].text) };
+              notify('turn/completed', { threadId: thread, turn: { id: 't1', status: 'failed', error } });
+              return;
+            }
+            notify('thread/tokenUsage/updated', { threadId: thread, turnId: 't1', tokenUsage: { total: { inputTokens: 200, outputTokens: 40 } } });
+            if (answer) notify('item/completed', { threadId: thread, item: { type: 'agentMessage', id: 'm1', text: answer } });
+            notify('turn/completed', { threadId: thread, turn: { id: 't1', status: 'completed' } });
+          });
+          break;
+        }
+        // Captured from Codex 0.180.0: the active model and level, repeated once the turn starts.
+        if (newer || mode.startsWith('adaptive-settings-')) notify('thread/settings/updated', { threadId, threadSettings: {
+          model: mode === 'adaptive-settings-model' ? 'other' : model,
+          effort: mode === 'adaptive-settings-level' ? 'other' : request.params.effort } });
         if (mode === 'adaptive-rerouted') notify('model/rerouted', { threadId, toModel: model });
         if (mode.startsWith('browser-')) await startBrowser();
         await gateTurn();
@@ -955,6 +1116,9 @@ child.unref();`;
   }
 } else if (provider === 'agy') {
   const prompt = switchArgs('-p');
+  const fixture = join(account, 'adaptive.json');
+  const adaptive = existsSync(fixture) && JSON.parse(readFileSync(fixture, 'utf8'));
+  if (adaptive) appendFileSync(join(account, 'agy-calls'), (prompt?.startsWith('/') ? prompt : prompt ? 'turn' : args[0]) + '\n');
   if (args[0] === '--help') {
     console.error(mode === 'inspect-no-add-dir' ? '  --model  Select model' : '  --add-dir  Add a workspace directory');
     if (mode !== 'inspect-no-plugin') console.error('  plugin  Manage plugins');
@@ -981,7 +1145,7 @@ child.unref();`;
       process.exit(3);
     }
     const capped = mode === 'cap' || mode === 'usage-fixture';
-    const data = {
+    const data = adaptive?.[name] ?? {
       usage: { groups: [
         { name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: capped ? 0 : 1, reset_time: new Date(reset * 1000).toISOString() }] },
         { name: 'Claude and GPT models', buckets: [{ remaining_fraction: 1 }] },
@@ -1033,8 +1197,22 @@ child.unref();`;
     const reply = contextModes.includes(mode) ? inspectContext(prompt, switchArgs('--conversation')) : 'ok';
     const privateUsage = mode === 'usage-private';
     const conversation_id = switchArgs('--conversation', privateUsage ? '781a3967-41cd-4893-a2d9-753834d6e2fb' : 'agy-session');
-    send({ event: 'init', conversation_id, init: { model: 'gemini-test' } });
-    if (mode === 'usage-final' || mode === 'usage-capped' || privateUsage) {
+    if (adaptive) {
+      const request = { model: switchArgs('--model'), effort: switchArgs('--effort'), settings: switchArgs('--settings') };
+      appendFileSync(join(account, 'agy-requests.jsonl'), JSON.stringify(request) + '\n');
+      if (adaptive.reject) console.error('unknown flag --effort');
+      const reports = adaptive.reports ?? [{ model: request.model, effort: request.effort }];
+      // A synthetic turn contract shared only with the injected test adapter.
+      writeFileSync(join(account, 'agy-reports.json'), JSON.stringify(reports));
+      for (const report of reports) send({ event: 'init', conversation_id, init: report });
+    } else send({ event: 'init', conversation_id, init: { model: 'gemini-test' } });
+    if (adaptive?.turnUsage) {
+      const usage = adaptive.turnUsage;
+      send({ event: 'step_update', step_update: {
+        conversation_id, step_index: 0, step_type: 'agent_response', text_delta: reply, usage,
+      } });
+      send({ event: 'result', result: { conversation_id, status: 'SUCCESS', response: reply, num_turns: adaptive.numTurns ?? 1, usage } });
+    } else if (mode === 'usage-final' || mode === 'usage-capped' || privateUsage) {
       const prefix = 'I1124 12:00:00.123456 1 http_helpers.go:100] URL: https://provider.example/v1:streamGenerateContent?alt=sse';
       const firstTrace = mode === 'usage-capped' ? 'trace_capped_01234' : 'trace_final_012345';
       writeFileSync(switchArgs('--log-file'), [
@@ -1107,6 +1285,9 @@ child.unref();`;
   fakeOpenCodeV2(args, mode);
 } else if (provider === 'opencode') {
   const sessionID = 'ses_go';
+  const fixture = mode === 'go-adaptive' ? JSON.parse(versionFile('go.json', '{}')) : undefined;
+  const assistant = { role: 'assistant', id: 'go-assistant', sessionID, parentID: 'user',
+    providerID: 'opencode-go', modelID: 'deepseek-v4.1-flash' };
   const firstStep = { type: 'step-finish', id: 'go-step-1', tokens: { input: 5, output: 8, cache: { read: 0 } } };
   const lastStep = { type: 'step-finish', id: 'go-step-2', tokens: { input: 9, output: 3, cache: { read: 2 } } };
   if (args[0] === 'auth' && args[1] === 'list') {
@@ -1118,12 +1299,18 @@ child.unref();`;
     console.log(signedOut ? '0 credentials' : '● OpenCode Go api\n└ 1 credential');
   } else if (args[0] === 'models') {
     console.log('opencode-go/deepseek-v4.1-flash');
-    console.log(JSON.stringify({ name: 'DeepSeek', variants: { low: {}, max: {} } }, null, 2));
+    const variants = Object.fromEntries((fixture?.levels ?? ['low', 'max']).map(level => [level, {}]));
+    console.log(JSON.stringify({ name: 'DeepSeek', variants }, null, 2));
+    if (fixture) {
+      console.log('opencode-go/disabled');
+      console.log(JSON.stringify({ enabled: false, variants }, null, 2));
+    }
   } else if (args[0] === 'export') {
     const reply = mode === 'inspect-context' ? readFileSync(`${process.env.XDG_STATE_HOME}/inspect.json`, 'utf8') : 'ok';
-    send({ messages: [
-      { info: { role: 'user', variant: 'max' }, parts: [] },
-      { info: { role: 'assistant', providerID: 'opencode-go', modelID: 'deepseek-v4.1-flash' },
+    const variant = fixture ? versionFile('requested', '') : 'max';
+    send({ info: { id: sessionID }, messages: [
+      { info: { role: 'user', variant, id: fixture?.stale ? 'old' : 'user', sessionID }, parts: [] },
+      { info: { ...assistant, ...(fixture && { variant, ...fixture.export }) },
         parts: [{ type: 'text', text: reply }, ...(mode === 'usage' ? [firstStep, lastStep] : [])] },
     ] });
   } else if (args[0] === 'serve') {
@@ -1215,7 +1402,15 @@ child.unref();`;
           } });
           sse.end();
         } else {
-          event('message.updated', { info: { role: 'assistant', id: 'go-assistant' } });
+          if (fixture) {
+            const { variant, model } = parsed;
+            appendFileSync(join(versionHome, 'requests'), JSON.stringify({ ...model, variant }) + '\n');
+            writeFileSync(join(versionHome, 'requested'), variant ?? '');
+            event('message.updated', { info: { role: 'user', id: 'user', sessionID, variant } });
+            event('session.created', { sessionID: 'child', info: { id: 'child', parentID: sessionID } });
+            event('message.updated', { sessionID: 'child', info: { ...assistant, sessionID: 'child', variant: 'low' } });
+            for (const patch of fixture.stream ?? [{}]) event('message.updated', { info: { ...assistant, variant, ...patch } });
+          } else event('message.updated', { info: { role: 'assistant', id: 'go-assistant' } });
           const part = fields => event('message.part.updated', { part: { messageID: 'go-assistant', sessionID, ...fields } });
           if (mode === 'usage') part(firstStep);
           if (mode === 'usage-private') {

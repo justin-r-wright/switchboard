@@ -1139,7 +1139,7 @@ test('all provider entry points list models and scrub caller billing variables',
   }
   for (const file of ['codex-turn', 'go-turn', 'agy-turn']) assert.equal(existsSync(join(f.cwd, file)), false);
   const env = Object.fromEntries(['ANTHROPIC_API_KEY', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'OPENCODE_API_KEY', 'GEMINI_API_KEY', 'AGY_ADC_AUTH', 'GOOGLE_APPLICATION_CREDENTIALS'].map(key => [key, 'test-value']));
-  for (const [name, model] of [['coding', 'claude-haiku-example'], ['codex', 'gpt-6.2-sol'], ['go', 'opencode-go/deepseek-v4.1-flash'], ['agy', 'gemini-resolved']]) {
+  for (const [name, model] of [['coding', 'claude-haiku-example'], ['codex', 'gpt-6.2-sol'], ['go', 'opencode-go/deepseek-v4.1-flash'], ['agy', undefined]]) {
     const result = await f.run(name, env);
     assert.equal(result.code, 0, result.stderr);
     assert.equal(result.stdout.trim(), 'ok');
@@ -5192,7 +5192,7 @@ test('Adaptive Thinking: both --effort forms keep the host level, plain shim and
   const { adaptiveConfig, requestedEfforts, seedTrial } = await import('./adaptive-fixtures.mjs');
   const { readAdaptive } = await import('../dist/adaptive-state.js');
   const { accounts, classes } = adaptiveConfig();
-  const f = fixture(t, accounts, classes, { nodeArgs: ['--import', new URL('./adaptive-fixtures.mjs', import.meta.url).href] });
+  const f = fixture(t, accounts, classes);
   seedTrial(join(f.root, 'state'), { pairs: 98, closed: false });
   const taken = () => readAdaptive().classes.coding.trial.pairs.flatMap(pair => pair.runs).filter(Boolean).length;
   for (const flags of [['--effort', 'high'], ['--effort=high']]) {
