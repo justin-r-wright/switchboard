@@ -122,7 +122,7 @@ test('settings require a browser cookie and a loopback Origin for mutations', as
   for (const [method, path] of [
     ['POST', 'account-check'], ['POST', 'account-sign-in'], ['POST', 'discover'],
     ['POST', 'route-status'], ['POST', 'usage'], ['POST', 'cli-versions'],
-    ['POST', 'cli-update'], ['POST', 'cli-dismiss'], ['POST', 'ui-stop'],
+    ['POST', 'cli-update'], ['POST', 'cli-update-cancel'], ['POST', 'cli-dismiss'], ['POST', 'ui-stop'],
     ['PUT', 'config'], ['DELETE', 'config'],
   ]) {
     const send = headers => fetch(origin + '/api/' + path, { method, headers });
@@ -1119,6 +1119,7 @@ test('provider usage recovery', async t => {
   activate(ui.byId('refresh-usage'));
   const [signedOut, failedAgain] = await lastRead();
   assert.equal(signedOut.recovery, 'sign_in');
+  assert.equal(signedOut.reason, undefined); // Sign-in and Extra Usage cards keep their own instructions.
   assert.equal(signedOut.attemptedAt, now);
   assert.equal(signedOut.updatedAt, verified.updatedAt);
   assert.deepEqual(signedOut.windows, verified.windows);
@@ -1179,6 +1180,17 @@ test('provider usage recovery', async t => {
   assert.deepEqual(missing.windows, []);
   assert.match(nodeText(card(1)), /Allowance unavailable.*No successful read/);
   assert.doesNotMatch(nodeText(card(1)), /Not signed in|Extra Usage/);
+  // The card names why the read failed, not only that it did.
+  assert.equal(missing.reason, 'Claude Code returned no subscription usage data');
+  assert.match(nodeText(card(1)), /Couldn’t read the Claude Code allowance\. Last error: Claude Code returned no subscription usage data/);
+  // A failed Check again speaks the same reason, not only the chip.
+  assert.equal(nodeText(ui.byId('announcer')),
+    'work-beta: Allowance unavailable. Last error: Claude Code returned no subscription usage data.');
+  // The card drops a reason's "<provider> usage could not be read: " prefix, which repeats the cause line.
+  const shown = reason => ui.evaluate(`usageReasonText('opencode-go', ${JSON.stringify(reason)})`);
+  assert.equal(shown('OpenCode Go usage could not be read: timed out after 5 s'), 'timed out after 5 s');
+  assert.equal(shown('opencode auth list failed (exit 1): uv_cwd'), 'opencode auth list failed (exit 1): uv_cwd');
+  assert.equal(ui.evaluate(`usageReasonText('claude', 'OpenCode Go usage could not be read: x')`), 'OpenCode Go usage could not be read: x');
   const { accounts: [unavailable] } = await (await api('account-check', 'POST', true, {
     account: ids[1], revision: snapshot.revision,
   })).json();
@@ -1194,6 +1206,9 @@ test('provider usage recovery', async t => {
   assert.equal(unknown.recovery, 'unknown');
   assert.equal(time(1), new Date(now).toISOString());
   assert.match(nodeText(card(1)), /Allowance unavailable.*Couldn’t read the Claude Code allowance.*Last attempted · just now/);
+  // A reason that already ends a sentence isn't given a second full stop.
+  assert.equal(nodeText(ui.byId('announcer')), 'work-beta: Allowance unavailable. Last error: ' +
+    'Claude route policy: the CLI did not confirm get_usage. Check the selected CLI and sign-in.');
   assert.doesNotMatch(JSON.stringify(unknown) + nodeText(card(1)), /synthetic-private-usage-marker|Not signed in|Extra Usage/);
 
   state(1, 'paid');
@@ -1203,6 +1218,7 @@ test('provider usage recovery', async t => {
   assert.equal(paid.recovery, 'paid_usage_enabled');
   assert.deepEqual(paid.windows, []);
   assert.match(nodeText(card(1)), /Extra Usage on.*Turn off Extra Usage in Claude → Settings → Usage.*Switchboard has blocked this account/);
+  assert.equal(nodeText(ui.byId('announcer')), 'work-beta: Extra Usage on.');
   const { accounts: [guarded] } = await (await api('account-check', 'POST', true, {
     account: ids[1], revision: snapshot.revision,
   })).json();
@@ -1590,9 +1606,61 @@ test('CLI notice polls an accepted update and presents the full failed result wi
     ['GET', '/api/cli-versions', undefined],
   ]);
   assert.match(nodeText(row()), /1\.0\.0 → 1\.1\.0 Update failed exit 1 Retry/);
-  assert.equal(row().children.at(-1).children[1].textContent, fullOutput);
+  assert.equal(row().children.at(-1).children.at(-1).children[1].textContent, fullOutput);
   t.mock.timers.tick(2000);
   assert.equal(calls.length, 3);
+});
+
+test('A failed Homebrew update names the untrusted tap and copies the trust command', async () => {
+  const output = '■  Homebrew could not install OpenCode\n│\n│  Error: Refusing to load formula example/tools/opencode-v2 from untrusted tap example/tools.';
+  const failed = (tool, provider, result) => ({
+    tool, provider, method: 'brew', installed: '2.5.1', latest: '2.6.4', behind: true, canUpdate: true,
+    status: 'failed', updateCommand: `${tool} upgrade`, result: { from: '2.5.1', to: '2.5.1', code: 1, output, ...result },
+  });
+  const copied = [];
+  const ui = loadUi({
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({
+      checkedAt: new Date().toISOString(),
+      tools: [
+        failed('opencode', 'opencode-go', {
+          reason: 'Refusing to load formula example/tools/opencode-v2 from untrusted tap example/tools.',
+          trust: { tap: 'example/tools', command: 'brew trust example/tools' },
+        }),
+        failed('codex', 'codex', { reason: 'No such file or directory @ rb_sysopen' }),
+      ],
+    }) }),
+    globals: { extra: { navigator: { clipboard: { writeText: async text => { copied.push(text); } } } } },
+  });
+  await ui.evaluate('readCliVersions()');
+  const rows = ui.byId('cli-updates').children[0].children[1].children;
+  assert.match(nodeText(rows[0]), /2\.5\.1 → 2\.6\.4 Update failed Homebrew doesn't trust example\/tools Retry/);
+  assert.match(nodeText(rows[0]), /Switchboard won't change what Homebrew trusts\. If you trust example\/tools ?, run this in Terminal, then click Retry ?\./);
+  // The tap shows in code style in the row note and in the trust hint (JRWP-1189).
+  const find = (node, test) => node?.children?.flatMap(child => [...(test(child) ? [child] : []), ...find(child, test)]) ?? [];
+  const codes = find(rows[0], node => node.tag === 'code').map(nodeText);
+  assert.deepEqual(codes, ['example/tools', 'example/tools']);
+  // Long failure text is cut to two lines in the note; the full text stays in the title.
+  const why = find(rows[0], node => node.className === 'cli-why');
+  assert.deepEqual(why.map(node => node.attrs.title), ["Homebrew doesn't trust example/tools"]);
+  assert.deepEqual(find(rows[1], node => node.className === 'cli-why').map(node => node.attrs.title),
+    ['No such file or directory @ rb_sysopen']);
+  // The log marks the start of the first line holding "Error:", so it can open there; the text is unchanged.
+  const log = find(rows[0], node => node.className === 'cli-log sign-in-command')[0];
+  const pre = log.children.find(node => node.tag === 'pre');
+  assert.deepEqual(pre.children.map(node => typeof node === 'string' ? node : node.className), [
+    '■  Homebrew could not install OpenCode\n│\n', 'cli-err',
+    '│  Error: Refusing to load formula example/tools/opencode-v2 from untrusted tap example/tools.']);
+  assert.equal(pre.children.filter(node => typeof node === 'string').join(''), output);
+  const copy = ui.byId('cli-trust-opencode');
+  assert.equal(copy.attrs['aria-label'], 'Copy brew trust example/tools');
+  copy.dispatch('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(copied, ['brew trust example/tools']);
+  ui.byId('cli-copy-opencode').dispatch('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(copied, ['brew trust example/tools', output]);
+  assert.match(nodeText(rows[1]), /Update failed No such file or directory @ rb_sysopen Retry/);
+  assert.equal(ui.byId('cli-trust-codex'), null);
 });
 
 test('CLI Update all runs sequentially with mixed results, excludes major rows, and locks row actions mid-batch', async t => {
@@ -2082,6 +2150,11 @@ test('Analytics records provider switch when preflight outage skips primary and 
 
   const api = await startUiApi(t);
   const frame = await (await api('analytics?period=today')).json();
+  const listed = await (await api('runs')).json();
+  for (const row of [frame.runs[0], listed[0]]) {
+    assert.deepEqual(row.attempts.map(a => a.routeIndex), [0, 1]);
+    assert.ok(row.attempts.every(a => !('routeKey' in a)));
+  }
   const { selectedAnalytics, analytics } = loadAnalyticsUi();
 
   analytics.provider = '';
@@ -2107,6 +2180,21 @@ test('Analytics records provider switch when preflight outage skips primary and 
   assert.deepEqual(claudeView.events.map(({ kind, label }) => ({ kind, label })), [
     { kind: 'switch', label: 'Antigravity → Claude Code' },
   ]);
+});
+
+test('Analytics counts time that Fusion members share once and never calls them a provider switch', () => {
+  const at = minute => new Date(Date.parse('2026-03-02T10:00:00Z') + minute * 60_000).toISOString();
+  const attempt = (provider, from, to, fusion) => ({ provider, account: provider, model: 'm', outcome: 'ok', reason: 'completed',
+    started: at(from), ended: at(to), fusion });
+  const frame = { from: at(-60), to: at(60), caps: [], runs: [{ run: 'r_fusion', class: 'coding', platform: 'cli', outcome: 'ok',
+    started: at(0), ended: at(10), attempts: [attempt('claude', 5, 10), attempt('claude', 0, 5, 'member'), attempt('claude', 0, 4, 'member'),
+      attempt('codex', 0, 3, 'member')] }] };
+  const { selectedAnalytics, analytics } = loadAnalyticsUi();
+  for (const [provider, minutes, attempts] of [['', 10, 4], ['claude', 10, 3], ['codex', 3, 1]]) {
+    analytics.provider = provider;
+    const { rows, events } = selectedAnalytics(frame);
+    assert.deepEqual([rows[0].elapsed / 60_000, rows[0].attempts.length, events], [minutes, attempts, []], provider || 'all');
+  }
 });
 
 test('Analytics reports token categories and coverage across providers, capped attempts, and retained timelines', async t => {
@@ -5051,4 +5139,167 @@ test('a save keeps only populated model lists that still offer the saved models 
   fill();
   ui.evaluate(`acceptConfig({ revision: 'r3', config: ${JSON.stringify(config('opus', 'home-b2'))} })`);
   assert.equal(kept(), '');
+});
+
+test('Automatic opt-in and route controls require authentication, confirmation and current revisions', async t => {
+  isolate(t);
+  const { adaptiveConfig, makeCodexHomes } = await import('./adaptive-fixtures.mjs');
+  const config = adaptiveConfig({ effort: 'high' });
+  saveConfig(config);
+  makeCodexHomes(process.env.XDG_CONFIG_HOME, config);
+  const call = await startUiApi(t);
+  await readStatus(call('models?account=codex'));
+  await readStatus(call('doctor'));
+  const view = async () => (await call('adaptive?class=coding')).json();
+  const put = (data, auth = true) => readStatus(call('adaptive', 'PUT', auth, data));
+  const { revision, configRevision } = await view();
+  const request = { class: 'coding', action: 'mode', mode: 'automatic', revision, configRevision, confirm: true };
+  assert.equal(await put(request, false), 401);
+  assert.equal(await put({ ...request, confirm: false }), 400);
+  assert.equal(await put({ ...request, evidence: '0'.repeat(16) }), 409);
+  assert.equal(await put(request), 200);
+  const v = await view();
+  const pin = { class: 'coding', action: 'policy', policy: 'pin', configRevision, revision: v.revision,
+    levels: ['high', 'medium'], catalogRevision: v.eligibility.catalogRevision, routeIndex: 0, confirm: true };
+  assert.equal(await put(pin, false), 401);
+  assert.equal(await put({ ...pin, routeIndex: undefined }), 400);
+  assert.equal(await put({ ...pin, levels: ['medium', 'high'] }), 400);
+  assert.equal(await put({ ...pin, catalogRevision: '0'.repeat(64) }), 409);
+  assert.equal(await put(pin), 200);
+  assert.equal(await put(pin), 409);
+  assert.deepEqual((await view()).automatic.pinned, pin.levels);
+});
+
+function fusionUi() {
+  const ui = loadUi({ fetch: () => new Promise(() => {}), timers: { setTimeout: () => 0, clearTimeout: () => {} } });
+  const account = (id, provider) => ({ id, provider, home: `home-${id}` });
+  const config = { version: 1,
+    accounts: [account('claude-a', 'claude'), account('claude-b', 'claude'), account('codex-a', 'codex'), account('go-a', 'opencode-go')],
+    groups: [{ name: 'pool', accounts: ['claude-a', 'claude-b'] }],
+    classes: [
+      { name: 'coding', routes: [{ account: 'claude-a', model: 'haiku', effort: 'high' }, { account: 'claude-b', model: 'haiku', effort: 'high' },
+        { account: 'codex-a', model: 'sol', effort: 'high' }], tools: [{ server: 'github' }] },
+      { name: 'research', routes: [{ account: 'go-a', model: 'opencode-go/glm', effort: 'high' }] },
+      { name: 'empty', routes: [] },
+    ] };
+  ui.evaluate(`acceptConfig({ revision: 'r1', config: ${JSON.stringify(config)} }); checkRoutes = () => {}; updateRouteCard = () => {}; render = () => {};
+    selected = draft.classes[0]; var one = draft.classes[0], go = draft.classes[1];`);
+  return { ...ui, json: code => JSON.parse(ui.evaluate(`JSON.stringify(${code})`) ?? 'null') };
+}
+
+test('turning on Panel fills the team from the routes, and turning it off and on again changes nothing', () => {
+  const { evaluate, json } = fusionUi();
+  evaluate('setFusion(one, "panel")');
+  assert.deepEqual(json('one.fusion'), { mode: 'panel', lead: { account: 'claude-a', model: 'haiku', effort: 'high' },
+    members: [{ account: 'claude-a', model: 'haiku', effort: 'high' }, { account: 'codex-a', model: 'sol', effort: 'high' }] });
+  // Seats are copies, so editing one never changes a saved route.
+  evaluate('one.fusion.members[0].model = "opus"');
+  assert.equal(json('one.routes[0].model'), 'haiku');
+  evaluate('setFusion(one, "off")');
+  assert.equal(json('isDirty()'), false);
+  evaluate('setFusion(one, "panel")');
+  assert.equal(json('one.fusion.members[0].model'), 'opus');
+
+  // OpenCode Go can lead but can't be a member, so both members wait for a choice.
+  evaluate('setFusion(go, "panel")');
+  assert.deepEqual(json('[go.fusion.lead.account, go.fusion.members.map(seat => seat.account)]'), ['go-a', ['', '']]);
+  assert.match(nodeText(evaluate('fusionSection(draft.classes[2], "classes[2]")')), /Add a route first\./);
+  evaluate('setFusion(go, "off"); draft.accounts = draft.accounts.filter(account => account.provider === "opencode-go")');
+  assert.match(nodeText(evaluate('fusionSection(go, "classes[1]")')), /needs? a Claude or Codex account/);
+});
+
+test('turning on Review picks a reviewer from another provider, and switching modes keeps the lead', () => {
+  const { evaluate, json } = fusionUi();
+  evaluate('setFusion(one, "review")');
+  assert.deepEqual(json('one.fusion'), { mode: 'review', lead: { account: 'claude-a', model: 'haiku', effort: 'high' },
+    reviewer: { account: 'codex-a', model: 'sol', effort: 'high' } });
+  evaluate('one.fusion.lead.model = "opus"; one.fusion.reviewer.effort = "low"; setFusion(one, "panel")');
+  assert.deepEqual(json('[one.fusion.mode, one.fusion.lead.model, one.fusion.members.map(seat => seat.account)]'), ['panel', 'opus', ['claude-a', 'codex-a']]);
+  evaluate('one.fusion.lead.effort = "max"; setFusion(one, "off"); setFusion(one, "review")');
+  assert.deepEqual(json('[one.fusion.lead, one.fusion.reviewer.effort]'), [{ account: 'claude-a', model: 'opus', effort: 'max' }, 'low']);
+  assert.deepEqual(json('one.routes[0]'), { account: 'claude-a', model: 'haiku', effort: 'high' });
+
+  // With one provider the reviewer is the first usable route, and with none it waits for a choice.
+  evaluate('one.routes.pop(); one.fusion = undefined; keptTeams.delete(one); setFusion(one, "review"); setFusion(go, "review")');
+  assert.equal(json('one.fusion.reviewer.account'), 'claude-a');
+  assert.deepEqual(json('[go.fusion.lead.account, go.fusion.reviewer.account]'), ['go-a', '']);
+  evaluate('validateDraft()');
+  assert.deepEqual(json('[...errors.keys()].filter(key => key.includes("fusion"))'), ['classes[1].fusion.reviewer.account']);
+  const section = nodeText(evaluate('fusionSection(one, "classes[0]")'));
+  assert.match(section, /2–3 turns.*In Multica it’s always 3.*The reviewer can read files.*a reviewer checks it.*Work.*Problems/s);
+  evaluate(`seatStatuses.set(one.fusion.reviewer, { state: 'capped' })`);
+  assert.match(nodeText(evaluate('teamDiagram(one, "classes[0]")')), /No review for now/);
+});
+
+test('one route or the lead is Next, and the lead is not tried twice', () => {
+  const { evaluate, json } = fusionUi();
+  evaluate('setFusion(one, "panel")');
+  const next = (lead, ...routes) => {
+    evaluate(`statuses = ${JSON.stringify(routes.map(state => ({ state })))}; if (one.fusion) seatStatuses.set(one.fusion.lead, { state: '${lead}' })`);
+    return json('nextRoute(one)');
+  };
+  assert.deepEqual(json('one.routes.map(route => isLead(one, route))'), [true, false, false]);
+  assert.equal(next('ready', 'ready', 'ready', 'ready'), -1);
+  assert.equal(next('capped', 'capped', 'ready', 'ready'), 1);
+  assert.equal(next('capped', 'capped', 'capped', 'ready'), 2);
+  assert.equal(next('capped', 'capped', 'capped', 'capped'), -1);
+  // The same account at another level is a real backup.
+  evaluate('one.routes[0].effort = "low"');
+  assert.equal(next('capped', 'ready', 'ready', 'ready'), 0);
+  evaluate('one.fusion = undefined');
+  assert.equal(next('ready', 'ready', 'ready', 'ready'), 0);
+});
+
+test('an empty Fusion seat blocks saving, and deleting a group leaves its seat on the group’s first account', () => {
+  const { evaluate, json } = fusionUi();
+  evaluate('setFusion(go, "panel"); validateDraft()');
+  assert.deepEqual(json('[...errors.keys()].filter(key => key.includes("fusion"))').map(key => key.replace(/\.(account|group)$/, '')),
+    ['classes[1].fusion.members[0]', 'classes[1].fusion.members[1]']);
+  evaluate('go.fusion.members = [{ group: "pool", model: "haiku", effort: "high" }, { account: "codex-a", model: "", effort: null }]; validateDraft()');
+  assert.deepEqual(json('[...errors.keys()].filter(key => key.includes("fusion"))'), ['classes[1].fusion.members[1].model']);
+  assert.deepEqual(json('groupClasses(draft.groups[0]).map(cls => cls.name)'), ['research']);
+  evaluate(`var told; confirmDelete = (_title, message, _trigger, remove) => { told = [message].flat(9).filter(Boolean).join(''); remove(); };
+    deleteGroup(draft.groups[0], groupClasses(draft.groups[0]), ['claude-b', 'claude-a'])`);
+  assert.match(evaluate('told'), /Fusion uses claude-a in its place\./);
+  assert.deepEqual(json('go.fusion.members[0]'), { model: 'haiku', effort: 'high', account: 'claude-a' });
+});
+
+test('Runs and Analytics show a Fusion run as a team', () => {
+  const { evaluate } = loadUi();
+  const at = second => new Date(Date.parse('2026-01-01T00:00:00Z') + second * 1000).toISOString();
+  const attempt = (provider, model, from, to, outcome = 'ok') => ({ provider, account: provider + '-a', model, effort: 'high', outcome,
+    reason: outcome, started: at(from), ended: at(to), tokens: { input: 1000, output: 100 } });
+  const claude = (from, to, outcome) => attempt('claude', 'opus', from, to, outcome);
+  const codex = (from, to, outcome) => attempt('codex', 'astra', from, to, outcome);
+  const member = (item, outcome = item.outcome) => ({ role: 'member', outcome, reason: outcome, started: item.started, ended: item.ended, attempts: [item] });
+  const run = (result, reason, members, attempts) => JSON.stringify({ run: 'r_team', class: 'coding', outcome: 'ok', started: at(0), ended: at(60),
+    attempts, fusion: { mode: 'panel', result, reason, members } });
+  const partial = run('partial', 'Member B capped', [member(claude(0, 20)), member(codex(0, 5, 'cap'))], [claude(20, 60)]);
+  const row = nodeText(evaluate(`runRow(${partial})`));
+  assert.match(row, /Panel.*Partial.*Member B capped/);
+  const block = nodeText(evaluate(`teamBlock(${partial}, [{ type: 'fusion_member', member: 1, role: 'member', outcome: 'ok', answer: 'Clear the timer first.' }])`));
+  assert.match(block, /Member A.*20s.*Answered.*Member B.*5s.*Capped.*Lead.*40s.*Completed.*Member A’s answer.*Clear the timer first\./s);
+  assert.doesNotMatch(block, /Member B’s answer/);
+  const names = item => evaluate(`teamNames(${item}, attempt => attempt.model)`);
+  assert.equal(names(partial), 'opus + astra, led by opus');
+  // An arrow appears only when a backup took over from the lead.
+  assert.equal(names(run('full', undefined, [member(claude(0, 20)), member(codex(0, 5))], [claude(20, 30, 'cap'), codex(30, 60)])),
+    'opus + astra, led by opus → astra');
+  assert.equal(names(run('solo', 'Follow-up message', [], [claude(0, 60)])), 'opus');
+
+  // The lead's two turns share a row, before and after the review.
+  const again = item => ({ ...item, fusionPass: 'finish' });
+  const reviewer = { role: 'reviewer', outcome: 'ok', reason: 'Found problems', started: at(20), ended: at(30), attempts: [codex(20, 30)] };
+  const review = attempts => JSON.stringify({ ...JSON.parse(run('full', undefined, [reviewer], attempts)), fusion: { mode: 'review', result: 'full', members: [reviewer] } });
+  const full = review([claude(0, 20), again(claude(30, 60))]);
+  assert.match(nodeText(evaluate(`teamBlock(${full}, [{ type: 'fusion_member', member: 1, role: 'reviewer', outcome: 'ok', answer: 'Wrong total.' }])`)),
+    /Lead.*50s.*Completed.*Reviewer.*10s.*Found problems.*Reviewer’s notes.*Wrong total\./s);
+  assert.equal(evaluate(`teamPath(${full}).getAttribute('aria-label')`), 'Lead completed, Reviewer found problems');
+  assert.equal(names(full), 'opus, reviewed by astra');
+  const backup = review([claude(0, 20), again(claude(30, 40, 'cap')), { ...again(codex(40, 60)), routeIndex: 1 }]);
+  assert.equal(evaluate(`teamPath(${backup}).getAttribute('aria-label')`), 'Lead capped, Reviewer found problems, Backup completed');
+  assert.match(nodeText(evaluate(`runRow(${backup})`)), /codex-a · astra/, 'Ran on names whoever finished');
+  const unreviewed = JSON.parse(review([claude(0, 20)]));
+  Object.assign(unreviewed.fusion, { result: 'solo', members: [{ ...reviewer, outcome: 'cap', reason: 'capped' }] });
+  assert.equal(names(JSON.stringify(unreviewed)), 'opus', 'a reviewer that capped reviewed nothing');
 });

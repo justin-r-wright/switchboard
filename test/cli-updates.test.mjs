@@ -1,24 +1,28 @@
 import assert from 'node:assert/strict';
 import { uiHeaders } from './ui-access.mjs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { fakeAgySignIn } from './fixtures/agy.mjs';
-import { detectMethod, lookupLatest } from '../dist/cli-versions.js';
+import { brewFailure, detectMethod, lookupLatest, plainTerminalText } from '../dist/cli-versions.js';
 import { saveConfig } from '../dist/config.js';
 import { runClass } from '../dist/router.js';
-import { activeRuns, statePath } from '../dist/state.js';
+import { activeRuns, appendRun, statePath } from '../dist/state.js';
 import { atomicJson } from '../dist/storage.js';
 import { createUiServer } from '../dist/ui/server.js';
 
 const fakeBin = fileURLToPath(new URL('./fake-cli/', import.meta.url));
 const fakeProvider = new URL('./fake-cli/provider.mjs', import.meta.url).href;
 const deadPid = 0x7fffffff;
+const servers = [];
+const stop = server => new Promise(resolve => server.close(resolve));
 
 function isolate(t) {
   const root = mkdtempSync(join(tmpdir(), 'switchboard-cli-updates-'));
@@ -37,7 +41,9 @@ function isolate(t) {
     }
   }
   apply(variables);
-  t.after(() => {
+  t.after(async () => {
+    // Stop the servers first: their update loop must never see the real state directory.
+    await Promise.all(servers.splice(0).map(stop));
     apply(previous);
     rmSync(root, { recursive: true, force: true });
   });
@@ -51,11 +57,11 @@ function isolate(t) {
   return { root, account };
 }
 
-async function serve(t, latest) {
-  const { server, connectKey } = createUiServer({ latest });
+async function serve(t, latest, cliIdle) {
+  const { server, connectKey } = createUiServer({ latest, cliIdle });
+  servers.push(server);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => new Promise(resolve => server.close(resolve)));
   const origin = `http://127.0.0.1:${server.address().port}`;
   const access = await uiHeaders(origin, connectKey);
   function request(route, method = 'GET', body, authorized = true) {
@@ -70,7 +76,7 @@ async function serve(t, latest) {
     assert.equal(response.status, 200);
     return response.json();
   }
-  return { request, versions };
+  return { request, versions, stop: () => stop(server) };
 }
 
 async function until(read, ready = Boolean) {
@@ -107,7 +113,7 @@ test('CLI latest lookup uses bounded official endpoints and the isolated agy upd
   globalThis.fetch = async (url, options) => {
     const [expected, data] = values.shift();
     assert.equal(url, expected);
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     assert.ok(options.signal instanceof AbortSignal);
     return typeof data === 'string' ? new Response(data) : Response.json(data);
   };
@@ -117,7 +123,14 @@ test('CLI latest lookup uses bounded official endpoints and the isolated agy upd
   assert.deepEqual(await lookupLatest({ bin: '/Caskroom/codex/1.0.0/codex', provider: 'codex' }), { method: 'brew-cask', latest: '1.4.4' });
   assert.equal(values.length, 0);
   globalThis.fetch = async () => new Response(' '.repeat(1024 * 1024 + 1));
-  await assert.rejects(lookupLatest({ bin: '/lib/node_modules/codex/index.js', provider: 'codex' }), /exceeded 1 MB/);
+  await assert.rejects(lookupLatest({ bin: '/lib/node_modules/codex/index.js', provider: 'codex' }),
+    { message: 'registry.npmjs.org sent more than 1 MB for the update check. Switchboard may need an update.' });
+  globalThis.fetch = async () => Response.json({ beta: '1.5.0' });
+  await assert.rejects(lookupLatest({ bin: '/lib/node_modules/codex/index.js', provider: 'codex' }),
+    { message: "registry.npmjs.org didn't return a version for the update check. Switchboard may need an update." });
+  globalThis.fetch = async () => new Response('class OpencodeV2 < Formula\nend');
+  await assert.rejects(lookupLatest({ bin: '/Cellar/opencode-v2/2.4.3/bin/opencode', provider: 'opencode-go' }),
+    { message: "raw.githubusercontent.com didn't return a version for the update check. Switchboard may need an update." });
 
   const agy = account('agy', 'agy');
   const tool = { account: agy, bin: '/bin/fixture', provider: 'agy' };
@@ -126,6 +139,98 @@ test('CLI latest lookup uses bounded official endpoints and the isolated agy upd
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'update_status.json'), JSON.stringify({ success: false, message: 'fixture error' }));
   assert.deepEqual(await lookupLatest(tool), { method: 'self', selfStatus: { success: false, message: 'fixture error' } });
+});
+
+test('CLI latest lookup follows same-site redirects, including a moved OpenCode tap', async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const moved = (location, status = 301) => new Response(null, { status, headers: { Location: location } });
+  const routes = new Map([
+    ['https://raw.githubusercontent.com/anomalyco/homebrew-tap/master/opencode-v2.rb',
+      () => moved('https://raw.githubusercontent.com/anomalyco/homebrew-tap-renamed/master/opencode-v2.rb')],
+    ['https://raw.githubusercontent.com/anomalyco/homebrew-tap-renamed/master/opencode-v2.rb',
+      () => new Response('class OpencodeV2 < Formula\n  version "2.6.0"\nend')],
+    ['https://formulae.brew.sh/api/formula/opencode.json', () => moved('/api/formula/opencode-ai.json', 308)],
+    ['https://formulae.brew.sh/api/formula/opencode-ai.json', () => Response.json({ versions: { stable: '1.9.0' } })],
+  ]);
+  const requested = [];
+  globalThis.fetch = async (url, options) => {
+    requested.push(url);
+    assert.equal(options.redirect, 'manual');
+    return routes.get(url)?.() ?? new Response(null, { status: 404 });
+  };
+  assert.deepEqual(await lookupLatest({ bin: '/Cellar/opencode-v2/2.4.3/bin/opencode', provider: 'opencode-go' }), { method: 'brew', latest: '2.6.0' });
+  assert.deepEqual(await lookupLatest({ bin: '/Cellar/opencode/1.0.0/bin/opencode', provider: 'opencode-go' }), { method: 'brew', latest: '1.9.0' });
+  assert.equal(requested.length, 4);
+
+  const opencode = { bin: '/Cellar/opencode/1.0.0/bin/opencode', provider: 'opencode-go' };
+  for (const location of ['https://example.com/opencode.json', 'http://formulae.brew.sh/api/formula/opencode.json']) {
+    routes.set('https://formulae.brew.sh/api/formula/opencode.json', () => moved(location));
+    await assert.rejects(lookupLatest(opencode),
+      { message: "formulae.brew.sh redirected the update check to an address Switchboard won't follow." });
+  }
+  routes.set('https://formulae.brew.sh/api/formula/opencode.json', () => new Response(null, { status: 302 }));
+  await assert.rejects(lookupLatest(opencode), { message: 'formulae.brew.sh sent a redirect without a valid address.' });
+  routes.set('https://formulae.brew.sh/api/formula/opencode.json', () => moved('/api/formula/opencode.json'));
+  await assert.rejects(lookupLatest(opencode), { message: 'formulae.brew.sh redirected the update check too many times.' });
+});
+
+test('CLI latest lookup names the real cause when a check fails', async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const claude = { bin: '/fixture/.local/share/claude/versions/2.1.0', provider: 'claude' };
+  const failWith = cause => { globalThis.fetch = async () => { throw new TypeError('fetch failed', { cause }); }; };
+  const certificate = Object.assign(new Error('unable to get local issuer certificate'), { code: 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY' });
+  failWith(certificate);
+  await assert.rejects(lookupLatest(claude), {
+    message: "Couldn't verify the certificate for registry.npmjs.org (UNABLE_TO_GET_ISSUER_CERT_LOCALLY). " +
+      "Check your proxy and any SSL_CERT_FILE in Switchboard's environment, then restart Switchboard.",
+  });
+  failWith(Object.assign(new Error('getaddrinfo ENOTFOUND registry.npmjs.org'), { code: 'ENOTFOUND' }));
+  await assert.rejects(lookupLatest(claude), { message: "Couldn't find registry.npmjs.org. Check your internet connection." });
+  failWith(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }));
+  await assert.rejects(lookupLatest(claude),
+    { message: "Couldn't connect to registry.npmjs.org (ECONNREFUSED). Check your internet connection or proxy." });
+  failWith(new Error('other side closed'));
+  await assert.rejects(lookupLatest(claude), { message: "Couldn't reach registry.npmjs.org: other side closed. Check your internet connection or proxy." });
+  globalThis.fetch = async () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); };
+  await assert.rejects(lookupLatest(claude), { message: "registry.npmjs.org didn't answer within 5 seconds. Try again later." });
+  globalThis.fetch = async () => new Response('missing', { status: 404 });
+  await assert.rejects(lookupLatest(claude), { message: 'registry.npmjs.org returned HTTP 404. Switchboard may need an update.' });
+  globalThis.fetch = async () => new Response('slow down', { status: 429 });
+  await assert.rejects(lookupLatest(claude), { message: 'registry.npmjs.org returned HTTP 429. Try again later.' });
+  globalThis.fetch = async () => new Response('busy', { status: 503 });
+  await assert.rejects(lookupLatest(claude), { message: 'registry.npmjs.org returned HTTP 503. Try again later.' });
+});
+
+test('CLI versions shows the named cause on the settings card', async t => {
+  const { account } = isolate(t);
+  saveConfig({ version: 1, classes: [], accounts: [account('codex', 'codex')] });
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async (url, options) => {
+    if (String(url).startsWith('http://127.0.0.1:')) return originalFetch(url, options);
+    throw new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' }) });
+  };
+  const { versions } = await serve(t, tool => lookupLatest({ ...tool, bin: '/lib/node_modules/@openai/codex/bin/codex' }));
+  const [codex] = (await versions('POST')).tools;
+  assert.equal(codex.installed, '1.0.0');
+  assert.equal(codex.latest, undefined);
+  assert.equal(codex.error, "Couldn't find registry.npmjs.org. Check your internet connection.");
+});
+
+test('Switchboard treats an empty SSL_CERT_FILE or SSL_CERT_DIR as unset', () => {
+  const cli = new URL('../dist/cli.js', import.meta.url).href;
+  const script = `await import(${JSON.stringify(cli)}); ` +
+    "console.log(JSON.stringify(['SSL_CERT_FILE', 'SSL_CERT_DIR', 'SSL_CERT_KEEP'].map(name => process.env[name] ?? null)))";
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', script, '--', 'switchboard', '--version'], {
+    env: { ...process.env, SSL_CERT_FILE: '', SSL_CERT_DIR: '', SSL_CERT_KEEP: '' }, encoding: 'utf8',
+  });
+  assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), [null, null, '']);
+  const kept = execFileSync(process.execPath, ['--input-type=module', '-e', script, '--', 'switchboard', '--version'], {
+    env: { ...process.env, SSL_CERT_FILE: '/fixture/cert.pem', SSL_CERT_DIR: '/fixture/certs' }, encoding: 'utf8',
+  });
+  assert.deepEqual(JSON.parse(kept.trim().split('\n').at(-1)).slice(0, 2), ['/fixture/cert.pem', '/fixture/certs']);
 });
 
 test('CLI versions deduplicate realpaths, cache lookups and flag only eligible updates', async t => {
@@ -491,4 +596,682 @@ if (process.argv[2] === '--version') {
   assert.ok(childPathEntries.length > 0);
   assert.ok(childPathEntries.every(entry => entry.length > 0 && entry.startsWith('/')));
   assert.deepEqual(childPathEntries, [absDir, join(root, 'bin')]);
+});
+
+const untrustedTapOutput = readFileSync(new URL('./fixtures/opencode-upgrade-untrusted-tap.txt', import.meta.url), 'utf8');
+
+test('CLI update output drops terminal escape codes and spinner redraws from captured clack output', () => {
+  assert.match(untrustedTapOutput, /\x1b\[\?25l/);
+  assert.match(untrustedTapOutput, /\x1b\[\?25h/);
+  const plain = plainTerminalText(untrustedTapOutput);
+  assert.doesNotMatch(plain, /[\x00-\x08\x0b-\x1f\x7f\x9b]|\[\?25[lh]/);
+  assert.deepEqual(plain.split('\n').slice(0, 10), [
+    '┌  Upgrade', '│', '●  Using method: brew', '│', '●  From 2.5.1 → 2.6.4', '│',
+    '■  Upgrade failed', '│', '■  Homebrew could not install OpenCode', '│',
+  ]);
+  assert.match(plain, /│ {2}Command {2}brew upgrade anomalyco\/tap\/opencode-v2\n/);
+  assert.equal(plainTerminalText('a\x1b]8;;https://example.test\x07link\x1b]8;;\x07 b\r\n\x1b[1;31mred\x1b[0m\tx'),
+    'alink b\nred\tx');
+  assert.equal(plainTerminalText('50%\r100%\ndone\r'), '100%\ndone');
+});
+
+test('Homebrew failures name the untrusted tap from brew output and never trust an unsafe name', () => {
+  assert.deepEqual(brewFailure(plainTerminalText(untrustedTapOutput)), {
+    reason: 'Refusing to load formula anomalyco/tap/opencode-v2 from untrusted tap anomalyco/tap. ' +
+      'Run `brew trust --formula anomalyco/tap/opencode-v2` or `brew trust anomalyco/tap` to trust it.',
+    trust: { tap: 'anomalyco/tap', command: 'brew trust anomalyco/tap' },
+  });
+  assert.deepEqual(brewFailure('Error: Refusing to load cask example/tools.v2/thing from untrusted tap example/tools.v2.\n'),
+    { reason: 'Refusing to load cask example/tools.v2/thing from untrusted tap example/tools.v2.',
+      trust: { tap: 'example/tools.v2', command: 'brew trust example/tools.v2' } });
+  assert.deepEqual(brewFailure('Error: Refusing to load formula x/y/z from untrusted tap x/y;touch$IFS/tmp/p.\n'),
+    { reason: 'Refusing to load formula x/y/z from untrusted tap x/y;touch$IFS/tmp/p.' });
+  assert.deepEqual(brewFailure('==> Upgrading 1 outdated package\nError: No such file or directory @ rb_sysopen\n\nmore'),
+    { reason: 'No such file or directory @ rb_sysopen' });
+  assert.deepEqual(brewFailure('Homebrew could not install OpenCode'), {});
+});
+
+function brewInstalledOpenCode(root, tap) {
+  const prefix = join(root, 'homebrew');
+  const bin = join(prefix, 'Cellar', 'opencode-v2', '2.5.1', 'bin', 'opencode');
+  const state = join(root, 'brew-fixture');
+  mkdirSync(join(prefix, 'bin'), { recursive: true });
+  mkdirSync(join(bin, '..'), { recursive: true });
+  mkdirSync(state);
+  const trusted = `const trusted = () => {
+  const home = process.env.XDG_CONFIG_HOME ? join(process.env.XDG_CONFIG_HOME, 'homebrew') : join(process.env.HOME, '.homebrew');
+  return existsSync(join(home, 'trust.json')) && JSON.parse(readFileSync(join(home, 'trust.json'), 'utf8')).trustedtaps?.includes(${JSON.stringify(tap)});
+};`;
+  writeFileSync(bin, `#!/usr/bin/env node
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+${trusted}
+const state = ${JSON.stringify(state)};
+const read = (name, fallback) => existsSync(join(state, name)) ? readFileSync(join(state, name), 'utf8') : fallback;
+if (process.argv[2] === '--version') console.log(read('version', '2.5.1'));
+else if (process.argv[2] === 'upgrade') {
+  appendFileSync(join(state, 'upgrade.jsonl'), JSON.stringify({ XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }) + '\\n');
+  if (!trusted()) {
+    process.stdout.write(read('mode', '') === 'bare'
+      ? '\\x1b[?25l│\\n■  Upgrade failed\\n\\x1b[?25h│\\n■  Homebrew could not install OpenCode\\n'
+      : ${JSON.stringify(untrustedTapOutput.replaceAll('anomalyco/tap', tap))});
+    process.exit(1);
+  }
+  writeFileSync(join(state, 'version'), '2.6.4');
+  console.log('Upgrade complete');
+}
+`, { mode: 0o755 });
+  writeFileSync(join(prefix, 'bin', 'brew'), `#!/usr/bin/env node
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+${trusted}
+appendFileSync(${JSON.stringify(join(state, 'brew.jsonl'))}, JSON.stringify({
+  args: process.argv.slice(2), noAutoUpdate: process.env.HOMEBREW_NO_AUTO_UPDATE,
+}) + '\\n');
+if (process.argv[2] !== 'info' || trusted()) process.exit(0);
+console.error('Error: Refusing to load formula ${tap}/opencode-v2 from untrusted tap ${tap}.');
+console.error('Run \`brew trust --formula ${tap}/opencode-v2\` or \`brew trust ${tap}\` to trust it.');
+process.exit(1);
+`, { mode: 0o755 });
+  const lines = name => existsSync(join(state, name))
+    ? readFileSync(join(state, name), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+  return { bin, state, lines };
+}
+
+function trustTap(tap) {
+  const home = join(process.env.XDG_CONFIG_HOME, 'homebrew');
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, 'trust.json'), JSON.stringify({ trustedtaps: [tap] }));
+}
+
+test('OpenCode update from an untrusted Homebrew tap offers the trust command, and Retry works after trusting', async t => {
+  const { root, account } = isolate(t);
+  const fixture = brewInstalledOpenCode(root, 'example/tools');
+  const go = account('go', 'opencode-go', 'brew', fixture.bin);
+  saveConfig({ version: 1, classes: [], accounts: [go] });
+  const { request, versions } = await serve(t, async () => ({ method: 'brew', latest: '2.6.4' }));
+  assert.equal((await request('cli-update', 'POST', { tool: 'opencode' })).status, 202);
+  const failed = await until(async () => (await versions()).tools[0], row => row.status === 'failed');
+  assert.equal(failed.result.code, 1);
+  assert.deepEqual(failed.result.trust, { tap: 'example/tools', command: 'brew trust example/tools' });
+  assert.match(failed.result.reason, /^Refusing to load formula example\/tools\/opencode-v2 from untrusted tap example\/tools\./);
+  assert.doesNotMatch(failed.result.output, /\x1b|\[\?25[lh]/);
+  assert.match(failed.result.output, /■ {2}Homebrew could not install OpenCode\n│\n│ {2}Error: Refusing to load formula/);
+  // brew's error was in OpenCode's output, so Switchboard didn't run brew at all, and it never runs brew trust.
+  assert.deepEqual(fixture.lines('brew.jsonl'), []);
+  // The update reads your own Homebrew settings, not the OpenCode account's config folder.
+  assert.deepEqual(fixture.lines('upgrade.jsonl'), [{ XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }]);
+
+  trustTap('example/tools');
+  assert.equal((await request('cli-update', 'POST', { tool: 'opencode' })).status, 202);
+  const done = await until(async () => (await versions()).tools[0], row => row.status === 'done');
+  assert.deepEqual([done.result.from, done.result.to, done.result.trust, done.result.reason], ['2.5.1', '2.6.4', undefined, undefined]);
+});
+
+test('A Homebrew update that hides brew\'s error asks brew info, read-only, for the reason', async t => {
+  const { root, account } = isolate(t);
+  const fixture = brewInstalledOpenCode(root, 'example/tools');
+  writeFileSync(join(fixture.state, 'mode'), 'bare');
+  const go = account('go', 'opencode-go', 'brew', fixture.bin);
+  saveConfig({ version: 1, classes: [], accounts: [go] });
+  const { request, versions } = await serve(t, async () => ({ method: 'brew', latest: '2.6.4' }));
+  assert.equal((await request('cli-update', 'POST', { tool: 'opencode' })).status, 202);
+  const failed = await until(async () => (await versions()).tools[0], row => row.status === 'failed');
+  assert.deepEqual(failed.result.trust, { tap: 'example/tools', command: 'brew trust example/tools' });
+  assert.match(failed.result.reason, /from untrusted tap example\/tools\./);
+  assert.equal(failed.result.output, '│\n■  Upgrade failed\n│\n■  Homebrew could not install OpenCode\n\n' +
+    'brew info opencode-v2\nError: Refusing to load formula example/tools/opencode-v2 from untrusted tap example/tools.\n' +
+    'Run `brew trust --formula example/tools/opencode-v2` or `brew trust example/tools` to trust it.');
+  assert.deepEqual(fixture.lines('brew.jsonl'), [{ args: ['info', 'opencode-v2'], noAutoUpdate: '1' }]);
+});
+
+// Wraps the fake CLI so each updater launch, and the version each run starts on, leaves a line behind.
+function waitFixture(t) {
+  const { root, account } = isolate(t);
+  const log = join(root, 'launches');
+  const starts = join(root, 'starts');
+  mkdirSync(join(root, 'cli'));
+  function install(provider, { id = provider, mode, installed = '1.0.0', next, dir = 'cli' } = {}) {
+    const name = provider === 'opencode-go' ? 'opencode' : provider;
+    const bin = join(root, dir, name);
+    const saved = account(id, provider, mode, bin);
+    mkdirSync(join(root, dir), { recursive: true });
+    writeFileSync(bin, `#!/usr/bin/env node
+import { appendFileSync, readFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+if (['update', 'upgrade'].includes(args[0])) appendFileSync(${JSON.stringify(log)}, ${JSON.stringify(id)} + ' ' + args.join(' ') + '\\n');
+else if (args[0] !== '--version') appendFileSync(${JSON.stringify(starts)}, readFileSync(${JSON.stringify(join(saved.home, 'cli-version'))}, 'utf8') + '\\n');
+await import(${JSON.stringify(fakeProvider)});
+`, { mode: 0o755 });
+    writeFileSync(join(saved.home, 'cli-version'), installed);
+    if (next) writeFileSync(join(saved.home, 'cli-next'), next);
+    return saved;
+  }
+  const lines = path => existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n') : [];
+  return { root, install, launches: () => lines(log), starts: () => lines(starts) };
+}
+
+const quick = { everyMs: 20, quietMs: 150, freshMs: 50 };
+const settle = () => delay(quick.quietMs * 4);
+const npm = latest => ({ method: 'npm', latest });
+const installedVersion = account => readFileSync(join(account.home, 'cli-version'), 'utf8');
+const savedWaits = () => JSON.parse(readFileSync(statePath('cli-update-waits.json'), 'utf8'));
+const markers = () => readdirSync(statePath('updating'));
+
+function startRun(run, fields = {}) {
+  const active = { run, pid: process.pid, class: 'coding', started: new Date().toISOString(), ...fields };
+  const path = statePath(`active/${run}.json`);
+  atomicJson(path, active);
+  return { active, end: () => rmSync(path) };
+}
+
+async function post(server, route, body, status) {
+  const response = await server.request(route, 'POST', body);
+  assert.equal(response.status, status);
+  return response.json();
+}
+
+const row = async (server, tool = 'claude') => (await server.versions()).tools.find(row => row.tool === tool);
+const waitFor = (server, tool, options) => post(server, 'cli-update', { tool, whenIdle: true, ...options }, 202);
+
+test('CLI update wait starts at once when nothing is running and validates the request', async t => {
+  const { install, launches } = waitFixture(t);
+  saveConfig({ version: 1, classes: [], accounts: [install('claude')] });
+  const server = await serve(t, async () => npm('1.1.0'));
+  await post(server, 'cli-update', { tool: 'claude', whenIdle: 'true' }, 400);
+  await post(server, 'cli-update', { tool: 'claude', whenIdle: true, confirmActive: true }, 400);
+  await post(server, 'cli-update', { tool: 'other', whenIdle: true }, 400);
+  assert.deepEqual(launches(), []);
+  // The default quiet time is 30 seconds, so finishing here means nothing was waited for.
+  assert.deepEqual(await waitFor(server, 'claude', { confirmActive: false }), { tool: 'claude' });
+  const done = await until(() => row(server), row => row.status === 'done');
+  assert.equal(done.installed, '1.1.0');
+  assert.equal(done.waiting, undefined);
+  assert.deepEqual(launches(), ['claude update']);
+});
+
+test('CLI update wait holds for active runs, then installs without another request', async t => {
+  const { install, launches } = waitFixture(t);
+  const claude = install('claude');
+  saveConfig({ version: 1, classes: [], accounts: [claude] });
+  const server = await serve(t, async () => npm('1.1.0'), quick);
+  const run = startRun('running', { provider: 'claude', account: 'claude' });
+  const other = startRun('other', { provider: 'codex', account: 'codex' });
+  const before = Date.now();
+  const reply = await waitFor(server, 'claude');
+  assert.ok(Date.parse(reply.waiting.since) >= before && Date.parse(reply.waiting.since) <= Date.now());
+  assert.deepEqual(reply, { tool: 'claude', waiting: { since: reply.waiting.since }, activeRuns: [run.active] });
+  assert.deepEqual(await waitFor(server, 'claude'), reply);
+  assert.equal(savedWaits().length, 1);
+  assert.equal(statSync(statePath('cli-update-waits.json')).mode & 0o777, 0o600);
+  await settle();
+  const waiting = await row(server);
+  assert.deepEqual([waiting.status, waiting.waiting, waiting.activeRuns, waiting.error],
+    ['waiting', reply.waiting, [run.active], undefined]);
+  assert.deepEqual(launches(), []);
+  assert.deepEqual(markers(), []);
+
+  run.end();
+  await until(() => installedVersion(claude) === '1.1.0' && !markers().length);
+  const done = await row(server);
+  assert.deepEqual([done.status, done.installed, done.waiting, done.result.from, done.result.to],
+    ['done', '1.1.0', undefined, '1.0.0', '1.1.0']);
+  assert.deepEqual(launches(), ['claude update']);
+  assert.deepEqual(savedWaits(), []);
+  other.end();
+});
+
+test('CLI update wait restarts its quiet time for a new run, even one with no provider yet', async t => {
+  const { install, launches } = waitFixture(t);
+  saveConfig({ version: 1, classes: [], accounts: [install('claude')] });
+  const quietMs = 600;
+  const server = await serve(t, async () => npm('1.1.0'), { ...quick, quietMs });
+  const run = startRun('first', { provider: 'claude', account: 'claude' });
+  await waitFor(server, 'claude');
+  run.end();
+  await delay(quietMs / 2);
+  const starting = startRun('starting');
+  await delay(quietMs * 1.5);
+  assert.deepEqual(launches(), []);
+  assert.deepEqual((await row(server)).activeRuns, [starting.active]);
+  starting.end();
+  const ended = performance.now();
+  await until(() => launches().length);
+  assert.ok(performance.now() - ended >= quietMs);
+  await until(() => row(server), row => row.status === 'done');
+});
+
+// Logs a finished run without an active entry, like one that started and ended between two passes.
+async function logRun(attempts, fields = {}) {
+  const ended = new Date().toISOString();
+  await appendRun({ run: `r_${Math.random().toString(36).slice(2)}`, class: 'coding', platform: 'cli', started: ended, ended,
+    outcome: 'ok', attempts: attempts.map(attempt => ({ account: attempt.provider, model: 'haiku', effort: 'low', outcome: 'ok', reason: '', ...attempt })),
+    ...fields });
+  return Date.parse(ended);
+}
+
+for (const { name, attempts, fields } of [
+  { name: 'a run', attempts: [{ provider: 'claude' }] },
+  { name: 'a run that skipped it and then failed', attempts: [{ provider: 'claude', outcome: 'skipped' }, { provider: 'codex', outcome: 'skipped' }] },
+  { name: 'a run that never picked a provider', attempts: [] },
+  { name: 'a team member', attempts: [{ provider: 'codex' }], fields: () => ({ fusion: { mode: 'panel', result: 'full', members: [
+    { role: 'member', outcome: 'ok', reason: '', started: new Date().toISOString(), ended: new Date().toISOString(), attempts: [{ provider: 'claude' }] },
+  ] } }) },
+]) {
+  test(`CLI update wait restarts its quiet time for ${name} that no pass saw`, async t => {
+    const { install, launches } = waitFixture(t);
+    saveConfig({ version: 1, classes: [], accounts: [install('claude')] });
+    const quietMs = 600;
+    let during;
+    const server = await serve(t, async () => {
+      await during?.();
+      return npm('1.1.0');
+    }, { ...quick, quietMs });
+    const run = startRun('first', { provider: 'claude', account: 'claude' });
+    await waitFor(server, 'claude');
+    let ended;
+    // The second run lands after the quiet time was checked, during the version check.
+    during = async () => {
+      during = undefined;
+      ended = await logRun(attempts, fields?.());
+    };
+    run.end();
+    await delay(quietMs / 2);
+    const first = await logRun(attempts, fields?.());
+    await until(() => ended);
+    assert.ok(ended - first >= quietMs);
+    await until(() => launches().length);
+    assert.ok(Date.now() - ended >= quietMs);
+    await until(() => row(server), row => row.status === 'done');
+    assert.deepEqual(launches(), ['claude update']);
+  });
+}
+
+test('CLI update wait is not held up by runs that finished on another provider', async t => {
+  const { install, launches } = waitFixture(t);
+  saveConfig({ version: 1, classes: [], accounts: [install('claude')] });
+  const server = await serve(t, async () => npm('1.1.0'), quick);
+  const run = startRun('first', { provider: 'claude', account: 'claude' });
+  await waitFor(server, 'claude');
+  run.end();
+  const earlier = new Date(Date.now() - 60_000).toISOString();
+  await until(async () => {
+    await logRun([{ provider: 'claude', outcome: 'skipped' }, { provider: 'codex', started: earlier }]);
+    return launches().length;
+  });
+  await until(() => row(server), row => row.status === 'done');
+});
+
+test('CLI update wait is kept when it is requested again during the quiet time', async t => {
+  const { install, launches } = waitFixture(t);
+  const go = install('opencode-go', { installed: '1.19.6', next: '2.4.3' });
+  saveConfig({ version: 1, classes: [], accounts: [go] });
+  let release = '1.20.0';
+  const server = await serve(t, async () => npm(release), { ...quick, quietMs: 1500 });
+  const run = startRun('running', { provider: 'opencode-go', account: 'opencode-go' });
+  const { waiting } = await waitFor(server, 'opencode');
+  run.end();
+  release = '2.4.3';
+  await server.versions('POST');
+  assert.deepEqual(await waitFor(server, 'opencode', { confirmMajor: true }), { tool: 'opencode', waiting, activeRuns: [] });
+  assert.equal((await row(server, 'opencode')).status, 'waiting');
+  assert.deepEqual(launches(), []);
+  assert.deepEqual(savedWaits().map(wait => [wait.since, wait.confirmedMajor]), [[waiting.since, '2']]);
+  await until(() => row(server, 'opencode'), row => row.status === 'done');
+  assert.deepEqual(launches(), ['opencode-go upgrade --major']);
+});
+
+test('CLI update wait stays when a run or a config change lands during the version check', async t => {
+  const { install, launches } = waitFixture(t);
+  const claude = install('claude');
+  const config = { version: 1, classes: [], accounts: [claude] };
+  saveConfig(config);
+  let during;
+  const server = await serve(t, async () => {
+    during?.();
+    return npm('1.1.0');
+  }, quick);
+  const run = startRun('running', { provider: 'claude', account: 'claude' });
+  await waitFor(server, 'claude');
+  let late;
+  during = () => { late ??= startRun('late', { provider: 'claude', account: 'claude' }); };
+  run.end();
+  await until(() => late);
+  await settle();
+  assert.deepEqual(launches(), []);
+  assert.deepEqual(markers(), []);
+  assert.equal((await row(server)).status, 'waiting');
+
+  let changes = 0;
+  during = () => {
+    changes++;
+    saveConfig({ ...config, classes: [{ name: `changed-${changes}`, routes: [{ account: 'claude', model: 'haiku', effort: 'low' }] }] });
+  };
+  late.end();
+  await until(() => changes > 1);
+  assert.deepEqual(launches(), []);
+  assert.equal(savedWaits().length, 1);
+  during = undefined;
+  await until(() => row(server), row => row.status === 'done');
+  assert.deepEqual(launches(), ['claude update']);
+});
+
+test('CLI update wait makes a new run wait for the update and leaves running processes alone', async t => {
+  const { root, install, launches, starts } = waitFixture(t);
+  const claude = install('claude', { mode: 'ok', installed: '2.1.333', next: '2.1.334' });
+  writeFileSync(join(claude.home, 'cli-update-delay'), '700');
+  saveConfig({ version: 1, accounts: [claude],
+    classes: [{ name: 'coding', routes: [{ account: 'claude', model: 'haiku', effort: 'low' }] }] });
+  const server = await serve(t, async () => npm('2.1.334'), quick);
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  t.after(() => child.kill());
+  startRun('codex', { provider: 'codex', account: 'codex', pid: child.pid });
+  const run = startRun('running', { provider: 'claude', account: 'claude' });
+  await waitFor(server, 'claude');
+  run.end();
+  await until(() => launches().length);
+  assert.equal(installedVersion(claude), '2.1.333');
+  const cwd = join(root, 'job');
+  mkdirSync(cwd);
+  const earlier = starts().length; // The server reads Claude's model list when it starts.
+  const { log } = await runClass('coding', { cwd, platform: 'cli', prompt: 'fixture prompt', runId: 'r_new', signal: AbortSignal.timeout(10_000) });
+  assert.equal(log.outcome, 'ok');
+  assert.deepEqual([...new Set(starts().slice(earlier))], ['2.1.334']);
+  assert.equal((await row(server)).status, 'done');
+  assert.deepEqual([child.exitCode, child.signalCode], [null, null]);
+});
+
+test('CLI update wait can be cancelled once and then never installs', async t => {
+  const { install, launches } = waitFixture(t);
+  saveConfig({ version: 1, classes: [], accounts: [install('claude')] });
+  const server = await serve(t, async () => npm('1.1.0'), quick);
+  await post(server, 'cli-update-cancel', { tool: 'claude' }, 409);
+  await post(server, 'cli-update-cancel', { tool: ['claude'] }, 400);
+  const run = startRun('running', { provider: 'claude', account: 'claude' });
+  await waitFor(server, 'claude');
+  assert.deepEqual(await post(server, 'cli-update-cancel', { tool: 'claude' }, 200), { cancelled: true });
+  run.end();
+  await settle();
+  assert.deepEqual(launches(), []);
+  const idle = await row(server);
+  assert.deepEqual([idle.status, idle.waiting, idle.canUpdate], ['idle', undefined, true]);
+  assert.match((await post(server, 'cli-update-cancel', { tool: 'claude' }, 409)).error, /no waiting update/);
+});
+
+test('CLI update wait ends when the same update is started by hand', async t => {
+  const { install, launches } = waitFixture(t);
+  const claude = install('claude');
+  writeFileSync(join(claude.home, 'cli-update-delay'), '300');
+  saveConfig({ version: 1, classes: [], accounts: [claude] });
+  const server = await serve(t, async () => npm('1.1.0'), quick);
+  const run = startRun('running', { provider: 'claude', account: 'claude' });
+  await waitFor(server, 'claude');
+  assert.deepEqual(await post(server, 'cli-update', { tool: 'claude', confirmActive: true }, 202), { tool: 'claude' });
+  assert.equal((await row(server)).status, 'updating');
+  await post(server, 'cli-update-cancel', { tool: 'claude' }, 409);
+  await post(server, 'cli-update', { tool: 'claude', whenIdle: true }, 409);
+  await until(() => row(server), row => row.status === 'done');
+  run.end();
+  await settle();
+  assert.deepEqual(launches(), ['claude update']);
+});
+
+test('CLI update wait survives a restart, and two servers launch it once', async t => {
+  const { install, launches } = waitFixture(t);
+  const claude = install('claude');
+  saveConfig({ version: 1, classes: [], accounts: [claude] });
+  const latest = async () => npm('1.1.0');
+  const first = await serve(t, latest, quick);
+  let run = startRun('running', { provider: 'claude', account: 'claude' });
+  const { waiting } = await waitFor(first, 'claude');
+  await first.stop();
+  run.end();
+  await settle();
+  assert.deepEqual(launches(), []);
+  const second = await serve(t, latest, quick);
+  assert.deepEqual((await row(second)).waiting, waiting);
+  await until(() => row(second), row => row.status === 'done');
+  assert.deepEqual(launches(), ['claude update']);
+
+  await serve(t, latest, { ...quick, everyMs: 5 });
+  await serve(t, latest, { ...quick, everyMs: 5 });
+  for (const count of [2, 3, 4]) {
+    writeFileSync(join(claude.home, 'cli-version'), '1.0.0');
+    await second.versions('POST');
+    run = startRun('running', { provider: 'claude', account: 'claude' });
+    await waitFor(second, 'claude');
+    run.end();
+    await until(() => installedVersion(claude) === '1.1.0' && !markers().length);
+    await settle();
+    assert.equal(launches().length, count);
+  }
+});
+
+test('CLI update wait never launches once a cancel or another server took it during the version check', async t => {
+  const { install, launches } = waitFixture(t);
+  const claude = install('claude');
+  saveConfig({ version: 1, classes: [], accounts: [claude] });
+  // This server reads version 1.0.0, then stalls in its release lookup while the wait is taken from under it.
+  let stalled;
+  let answer;
+  let stall = false;
+  const slow = await serve(t, async () => {
+    if (stall) {
+      stall = false;
+      stalled = true;
+      await new Promise(resolve => { answer = resolve; });
+    }
+    return npm('1.1.0');
+  }, quick);
+  async function stallWithWait() {
+    stalled = false;
+    const run = startRun('running', { provider: 'claude', account: 'claude' });
+    await waitFor(slow, 'claude');
+    await delay(quick.freshMs);
+    stall = true;
+    run.end();
+    await until(() => stalled);
+  }
+
+  await stallWithWait();
+  await post(slow, 'cli-update-cancel', { tool: 'claude' }, 200);
+  answer();
+  await settle();
+  assert.deepEqual(launches(), []);
+  assert.deepEqual(markers(), []);
+
+  await stallWithWait();
+  const fast = await serve(t, async () => npm('1.1.0'), quick);
+  await until(() => row(fast), row => row.status === 'done');
+  answer();
+  await settle();
+  assert.deepEqual(launches(), ['claude update']);
+  assert.deepEqual(markers(), []);
+});
+
+for (const { name, provider = 'opencode-go', installed = '1.19.6', from, confirmMajor, to, reconfirm, launched = [] } of [
+  { name: 'installs a newer minor version that came out while waiting',
+    provider: 'claude', installed: '1.0.0', from: '1.1.0', to: '1.2.0', launched: ['claude update'] },
+  { name: 'ends when an untested major version came out while waiting',
+    provider: 'claude', installed: '1.0.0', from: '1.1.0', to: '2.0.0' },
+  { name: 'ends when a tested major version came out that was never confirmed', from: '1.20.0', confirmMajor: true, to: '2.4.3' },
+  { name: 'ends when a different major version came out than the confirmed one', from: '2.4.3', confirmMajor: true, to: '3.0.0' },
+  { name: 'installs a confirmed tested major version', from: '2.4.3', confirmMajor: true, to: '2.4.4', launched: ['opencode-go upgrade --major'] },
+  { name: 'installs a major version confirmed by a later request', from: '1.20.0', to: '2.4.3', reconfirm: true,
+    launched: ['opencode-go upgrade --major'] },
+]) {
+  test(`CLI update wait ${name}`, async t => {
+    const { install, launches } = waitFixture(t);
+    const account = install(provider, { installed, next: to });
+    saveConfig({ version: 1, classes: [], accounts: [account] });
+    const tool = provider === 'claude' ? 'claude' : 'opencode';
+    let release = from;
+    const server = await serve(t, async () => npm(release), quick);
+    const run = startRun('running', { provider, account: account.id });
+    if (from.startsWith('2.')) await post(server, 'cli-update', { tool, whenIdle: true }, 400);
+    const { waiting } = await waitFor(server, tool, { confirmMajor });
+    release = to;
+    if (reconfirm) {
+      await server.versions('POST');
+      await post(server, 'cli-update', { tool, whenIdle: true }, 400);
+      assert.deepEqual((await waitFor(server, tool, { confirmMajor: true })).waiting, waiting);
+    }
+    run.end();
+    await until(() => !savedWaits().length && !markers().length);
+    if (!launched.length) await settle();
+    assert.deepEqual(launches(), launched);
+    assert.equal(installedVersion(account), launched.length ? to : installed);
+    const ended = await row(server, tool);
+    assert.deepEqual([ended.status, ended.waiting], [launched.length ? 'done' : 'idle', undefined]);
+  });
+}
+
+test('CLI update wait outlasts a failed version check without holding up the next CLI', async t => {
+  const { install, launches } = waitFixture(t);
+  const [claude, codex] = [install('claude'), install('codex')];
+  saveConfig({ version: 1, classes: [], accounts: [claude, codex] });
+  let offline = false;
+  const server = await serve(t, async ({ provider }) => {
+    if (offline && provider === 'claude') throw new Error('fixture lookup failed');
+    return npm('1.1.0');
+  }, quick);
+  const run = startRun('starting');
+  await waitFor(server, 'claude');
+  await waitFor(server, 'codex');
+  offline = true;
+  run.end();
+  await until(() => row(server, 'codex'), row => row.status === 'done');
+  const failed = await until(() => row(server), row => row.error);
+  assert.deepEqual([failed.status, failed.error, failed.canUpdate], ['waiting', 'fixture lookup failed', false]);
+  assert.deepEqual(launches(), ['codex update']);
+  offline = false;
+  await until(() => row(server), row => row.status === 'done');
+  assert.deepEqual(launches(), ['codex update', 'claude update']);
+});
+
+test('CLI update wait installs one CLI at a time, oldest request first', async t => {
+  const { install, launches } = waitFixture(t);
+  const [claude, codex] = [install('claude'), install('codex')];
+  writeFileSync(join(codex.home, 'cli-update-delay'), '600');
+  saveConfig({ version: 1, classes: [], accounts: [claude, codex] });
+  const server = await serve(t, async () => npm('1.1.0'), quick);
+  const run = startRun('starting');
+  await waitFor(server, 'codex');
+  await delay(5);
+  await waitFor(server, 'claude');
+  run.end();
+  await until(() => launches().length);
+  await delay(300);
+  assert.deepEqual(launches(), ['codex update']);
+  assert.deepEqual([(await row(server, 'codex')).status, (await row(server)).status], ['updating', 'waiting']);
+  await until(() => row(server), row => row.status === 'done');
+  assert.deepEqual(launches(), ['codex update', 'claude update']);
+});
+
+test('CLI update wait reports a failed update and does not try it again', async t => {
+  const { install, launches } = waitFixture(t);
+  saveConfig({ version: 1, classes: [], accounts: [install('codex', { mode: 'update-fail' })] });
+  const server = await serve(t, async () => npm('1.1.0'), quick);
+  let run = startRun('running', { provider: 'codex', account: 'codex' });
+  await waitFor(server, 'codex');
+  run.end();
+  const failed = await until(() => row(server, 'codex'), row => row.status === 'failed');
+  assert.match(failed.result.output, /fake update error: permission denied/);
+  assert.deepEqual(savedWaits(), []);
+  await settle();
+  assert.deepEqual(launches(), ['codex update']);
+
+  // Waiting again replaces the old result until this wait ends.
+  run = startRun('running', { provider: 'codex', account: 'codex' });
+  await waitFor(server, 'codex');
+  const waiting = await row(server, 'codex');
+  assert.deepEqual([waiting.status, waiting.result], ['waiting', undefined]);
+  await post(server, 'cli-update-cancel', { tool: 'codex' }, 200);
+  assert.equal((await row(server, 'codex')).status, 'failed');
+  run.end();
+});
+
+test('CLI update wait ends when its version is dismissed or its account changes', async t => {
+  const { root, install, launches } = waitFixture(t);
+  const claude = install('claude');
+  const config = { version: 1, classes: [], accounts: [claude] };
+  saveConfig(config);
+  let release = '1.1.0';
+  const server = await serve(t, async () => npm(release), quick);
+  const run = startRun('running', { provider: 'claude', account: 'claude' });
+  await waitFor(server, 'claude');
+  await post(server, 'cli-dismiss', { tool: 'claude', version: '1.1.0' }, 200);
+  assert.deepEqual(savedWaits(), []);
+  assert.deepEqual([(await row(server)).status, (await row(server)).dismissed], ['idle', true]);
+
+  release = '1.2.0';
+  await server.versions('POST');
+  const moved = join(root, 'moved');
+  mkdirSync(moved);
+  writeFileSync(join(moved, 'cli-version'), '1.0.0');
+  for (const accounts of [[], [{ ...claude, home: moved }]]) {
+    saveConfig(config);
+    await waitFor(server, 'claude');
+    assert.equal(savedWaits().length, 1);
+    saveConfig({ ...config, accounts });
+    await until(() => !savedWaits().length);
+  }
+  assert.equal((await row(server)).status, 'idle');
+  run.end();
+  await settle();
+  assert.deepEqual(launches(), []);
+});
+
+test('CLI update wait is kept while another update has moved its executable', async t => {
+  const { root, install, launches } = waitFixture(t);
+  const [first, other] = [install('claude', { id: 'first' }), install('claude', { id: 'other', dir: 'other' })];
+  saveConfig({ version: 1, classes: [], accounts: [first, other] });
+  const server = await serve(t, async () => npm('1.1.0'), quick);
+  const run = startRun('running', { provider: 'claude', account: 'other' });
+  await waitFor(server, 'claude:other');
+  const marker = statePath('updating/claude.json');
+  atomicJson(marker, { pid: process.pid, tool: 'claude:first', started: new Date().toISOString() });
+  // With one executable gone, the remaining install is listed as plain "claude".
+  renameSync(first.bin, join(root, 'moved'));
+  run.end();
+  await settle();
+  assert.equal(savedWaits().length, 1);
+  assert.deepEqual(launches(), []);
+  renameSync(join(root, 'moved'), first.bin);
+  rmSync(marker);
+  await until(() => row(server, 'claude:other'), row => row.status === 'done');
+  assert.deepEqual(launches(), ['other update']);
+});
+
+test('CLI update wait ignores a corrupt or hand-edited file', async t => {
+  const { root, install, launches } = waitFixture(t);
+  const claude = install('claude');
+  saveConfig({ version: 1, classes: [], accounts: [claude] });
+  const server = await serve(t, async () => npm('1.1.0'), quick);
+  const path = statePath('cli-update-waits.json');
+  const since = new Date().toISOString();
+  const script = join(root, 'planted');
+  const planted = join(root, 'planted-ran');
+  writeFileSync(script, `#!/bin/sh\ntouch ${JSON.stringify(planted)}\n`, { mode: 0o755 });
+  const run = startRun('running', { provider: 'claude', account: 'claude' });
+  for (const content of ['{', 'null', '{"tool":"claude"}', JSON.stringify([
+    null, 5, { tool: 'claude' }, { tool: 'claude', key: 'claude', since: 'never' },
+    { tool: 'claude', key: JSON.stringify(['claude', 'claude', script, claude.home]), since, bin: script },
+    { tool: script, key: script, since },
+  ])]) {
+    writeFileSync(path, content, { mode: 0o644 });
+    assert.equal((await row(server)).status, 'idle');
+    await waitFor(server, 'claude');
+    assert.equal((await row(server)).status, 'waiting');
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+    await post(server, 'cli-update-cancel', { tool: 'claude' }, 200);
+  }
+  writeFileSync(path, JSON.stringify([
+    { tool: 'claude', key: JSON.stringify(['claude', 'claude', script, claude.home]), since, bin: script },
+  ]));
+  run.end();
+  await until(() => !savedWaits().length);
+  await settle();
+  assert.deepEqual(launches(), []);
+  assert.equal(existsSync(planted), false);
 });
