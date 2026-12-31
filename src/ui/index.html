@@ -5462,8 +5462,8 @@ function teamBlock(run, events = []) {
       total !== undefined && el('span', { class: 'sum' }, tokens(total) + ' tokens')),
     el('ul', { class: 'tmrs', role: 'list' }, teamOrder(run, members, leads).map(row)),
     finished.length > 0 && el('div', { class: 'ansbox' }, answers, unsaved && el('p', { class: 'muted small' }, run.fusion.mode === 'review'
-      ? 'Reviewer’s notes aren’t saved, because they can quote your changes or the issue.'
-      : 'Members’ answers aren’t saved, because they can quote the issue.')));
+      ? 'Switchboard didn’t save these notes because they could quote your changes or the issue.'
+      : 'Switchboard didn’t save the panel’s answers because they could quote the issue.')));
 }
 
 async function saveAccountNow(account, focusId) {

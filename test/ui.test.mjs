@@ -5793,13 +5793,13 @@ test('Runs and Analytics show a Fusion run as a team', () => {
   assert.match(row, /Panel.*Partial.*Member B capped/);
   const block = nodeText(evaluate(`teamBlock(${partial}, [{ type: 'fusion_member', member: 1, role: 'member', outcome: 'ok', answer: 'Clear the timer first.' }])`));
   assert.match(block, /Member A.*20s.*Answered.*Member B.*5s.*Capped.*Lead.*40s.*Completed.*Member A’s answer.*Clear the timer first\./s);
-  assert.doesNotMatch(block, /Member B’s answer|aren’t saved/);
+  assert.doesNotMatch(block, /Member B’s answer|didn’t save/);
   // Someone who finished without a saved answer gets a reason. A capped member, or an expired timeline, doesn't.
   const team = (item, ...events) => nodeText(evaluate(`teamBlock(${item}, ${JSON.stringify(events.map(event => ({ type: 'fusion_member', member: 1, ...event })))})`));
   const answered = { role: 'member', outcome: 'ok' };
-  assert.equal(team(partial, answered, { ...answered, member: 2 }).match(/Members’ answers aren’t saved, because they can quote the issue\./g).length, 1);
-  assert.doesNotMatch(team(partial, { role: 'member', outcome: 'cap' }), /aren’t saved/);
-  assert.doesNotMatch(team(partial), /aren’t saved/);
+  assert.equal(team(partial, answered, { ...answered, member: 2 }).match(/Switchboard didn’t save the panel’s answers because they could quote the issue\./g).length, 1);
+  assert.doesNotMatch(team(partial, { role: 'member', outcome: 'cap' }), /didn’t save/);
+  assert.doesNotMatch(team(partial), /didn’t save/);
   const names = item => evaluate(`teamNames(${item}, attempt => attempt.model)`);
   assert.equal(names(partial), 'opus + astra, led by opus');
   // An arrow appears only when a backup took over from the lead.
@@ -5815,11 +5815,11 @@ test('Runs and Analytics show a Fusion run as a team', () => {
   assert.match(nodeText(evaluate(`teamBlock(${full}, [{ type: 'fusion_member', member: 1, role: 'reviewer', outcome: 'ok', answer: 'Wrong total.' }])`)),
     /Lead.*50s.*Completed.*Reviewer.*10s.*Found problems.*Reviewer’s notes.*Wrong total\./s);
   const reviewed = { role: 'reviewer', outcome: 'ok' };
-  assert.match(team(full, reviewed), /Reviewer’s notes aren’t saved, because they can quote your changes or the issue\./);
-  assert.doesNotMatch(team(full, { ...reviewed, outcome: 'timeout' }), /aren’t saved/);
+  assert.match(team(full, reviewed), /Switchboard didn’t save these notes because they could quote your changes or the issue\./);
+  assert.doesNotMatch(team(full, { ...reviewed, outcome: 'timeout' }), /didn’t save/);
   const notes = team(full, { ...reviewed, answer: 'Wrong total.\n**VERDICT: PROBLEMS**' });
   assert.match(notes, /Wrong total\./);
-  assert.doesNotMatch(notes, /VERDICT|aren’t saved/);
+  assert.doesNotMatch(notes, /VERDICT|didn’t save/);
   assert.match(team(full, { ...reviewed, answer: 'Wrong total.\nVERDICT: MOSTLY CLEAN' }), /VERDICT: MOSTLY CLEAN/, 'an unclear verdict stays');
   assert.equal(evaluate(`teamPath(${full}).getAttribute('aria-label')`), 'Lead completed, Reviewer found problems');
   assert.equal(names(full), 'opus, reviewed by astra');
