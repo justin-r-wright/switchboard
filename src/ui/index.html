@@ -7186,6 +7186,11 @@ function cliWaitLabel(since) {
   return age === 'just now' ? 'Waiting' : `Waiting ${age.replace(/ ago$/, '')}`;
 }
 
+// Whether a row's result came from an update that finished after this wait began.
+function cliFinishedSince(tool, { since }) {
+  return Date.parse(tool.result?.finishedAt) > Date.parse(since);
+}
+
 function cliUpToDate(tool, version) {
   return `${cliLabel(tool)} is already up to date (${version}).`;
 }
@@ -7496,7 +7501,7 @@ async function readCliVersions(force = false) {
   try {
     const snapshot = await api('cli-versions', { method: force ? 'POST' : 'GET' });
     if (expired || generation !== cliReadGeneration) return;
-    const messages = [], toasts = [];
+    const messages = [], toasts = new Map();
     for (const tool of snapshot.tools) {
       const previous = cliTools.find(row => row.tool === tool.tool);
       if (tool.status === 'updating' || tool.status === 'done' || !tool.canUpdate || tool.dismissed) {
@@ -7524,12 +7529,12 @@ async function readCliVersions(force = false) {
       };
       const upToDate = version => {
         const message = cliUpToDate(tool, version);
-        if (!inBatch) toasts.push(message);
+        if (!inBatch) toasts.set(tool.tool, message);
         messages.push(message);
         settle('upToDate');
       };
       // When a wait ends without an update, the row goes back to an older result. That one isn't news.
-      const isNew = !previous.waiting || Date.parse(tool.result?.finishedAt) > Date.parse(previous.waiting.since);
+      const isNew = !previous.waiting || cliFinishedSince(tool, previous.waiting);
       if (isNew && tool.status === 'failed') {
         messages.push(`${label} update failed.`);
         settle('failed');
@@ -7544,7 +7549,7 @@ async function readCliVersions(force = false) {
         if (!tool.behind && !tool.canUpdate && !tool.error) upToDate(tool.installed);
         else if (tool.behind && tool.major && previous.waitedFor && previous.waitedFor.split('.')[0] !== tool.latest.split('.')[0]) {
           const message = `${label} stopped waiting. ${tool.latest} is a major update.`;
-          toasts.push(message);
+          toasts.set(tool.tool, message);
           messages.push(message);
         }
       }
@@ -7555,8 +7560,9 @@ async function readCliVersions(force = false) {
     }
     cliTools = snapshot.tools;
     cliCheckedAt = snapshot.checkedAt;
-    if (toasts.length) toast(toasts.join(' '));
+    if (toasts.size) toast([...toasts.values()].join(' '));
     if (messages.length) announce(messages.join(' '));
+    return toasts;
   } catch {
     if (!expired && force) toast("Couldn't check for CLI updates.");
   } finally {
@@ -7583,8 +7589,13 @@ function confirmCliMajor(title, messages, label, trigger, action) {
 }
 
 function cliRunSummary(tool, runs) {
-  const count = runs.length || 'No';
-  return `${count} Switchboard ${runs.length === 1 ? 'run is' : 'runs are'} using ${providers[tool.provider]}.`;
+  // A run that hasn't picked an account yet may end up on another provider, so it isn't using this one.
+  const starting = runs.filter(run => !run.provider).length;
+  const using = runs.length - starting;
+  const count = number => `${number || 'No'} Switchboard ${number === 1 ? 'run is' : 'runs are'}`;
+  if (starting && !using) return `${count(starting)} starting.`;
+  return `${count(using)} using ${providers[tool.provider]}.` +
+    (starting ? ` ${starting} more ${starting === 1 ? 'is' : 'are'} starting.` : '');
 }
 
 function cliRunItems(runs) {
@@ -7734,9 +7745,17 @@ async function cancelCliWait(tool) {
   } catch (error) {
     if (expired) return;
     if (error.status === 409) {
-      changeCliRow(id, { status: 'updating' });
-      toast(`Too late to cancel. The ${cliLabel(tool)} update has started.`);
-      await readCliVersions();
+      // Nothing was waiting: the update may have started, or the wait ended some other way. The refresh tells which.
+      const explained = await readCliVersions();
+      if (expired || explained?.has(id)) return;
+      const row = cliTools.find(row => row.tool === id);
+      const finished = Boolean(row) && cliFinishedSince(row, tool.waiting);
+      const message = finished || row?.status === 'updating'
+        ? `Too late to cancel. The ${cliLabel(tool)} update has started.`
+        : `The ${cliLabel(tool)} update is no longer waiting.`;
+      toast(message);
+      // A finished update has already been announced with its result.
+      if (!finished) announce(message);
     } else toast(error.message);
   } finally {
     cliRequests.delete(id);

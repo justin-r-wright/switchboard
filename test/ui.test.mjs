@@ -2124,6 +2124,8 @@ function waitingCli(t, tools, answers = {}) {
       const endpoint = url.replace('/api/', '');
       if (endpoint === 'cli-versions') {
         server.reads++;
+        const failure = answers[endpoint]?.();
+        if (failure) return reply(...failure);
         return reply(200, { checkedAt: '2026-12-30T11:55:00Z', tools: server.tools });
       }
       server.posts.push([endpoint, data]);
@@ -2304,7 +2306,78 @@ test('CLI cancel ends the wait and brings back an earlier failure, or says when 
   await page.click('cli-act-claude');
   assert.equal(page.toasted(), 'Too late to cancel. The Claude Code update has started.');
   assert.equal(page.row('claude').attrs['aria-busy'], 'true');
-  assert.equal(page.said(), 'Claude Code will update when its Switchboard runs finish.');
+  assert.equal(page.said(), page.toasted());
+});
+
+test('CLI late cancel says the update started only when the refresh shows it', async t => {
+  const waiting = { since: '2026-12-30T11:34:00Z' };
+  const failed = finishedAt => ({ from: '1.0.0', to: '1.0.0', code: 1, output: 'fake update error', finishedAt });
+  const gone = 'The Claude Code update is no longer waiting.';
+  const late = 'Too late to cancel. The Claude Code update has started.';
+  // [what the refresh shows, the toast, the announcement, the row]
+  const cases = [
+    // Cancelled in another tab, with and without an earlier failure to go back to.
+    [{ status: 'idle' }, gone, gone, /1\.1\.0 Update ✕$/],
+    [{ status: 'failed', result: failed('2026-12-30T11:00:00Z') }, gone, gone, /Update failed exit 1 Retry/],
+    [{ status: 'updating' }, late, late, /New runs wait Updating…/],
+    [{ status: 'failed', result: failed('2026-12-30T11:59:59Z') }, late, 'Claude Code update failed.', /Update failed exit 1 Retry/],
+    // The refresh already gives a better reason.
+    [{ status: 'idle', latest: '2.0.0', major: true, canUpdate: false },
+      ...Array(2).fill('Claude Code stopped waiting. 2.0.0 is a major update.'), /Major Not yet tested/],
+  ];
+  const page = waitingCli(t, [cliFixture('claude', 'claude')]);
+  for (const [change, toasted, said, row] of cases) {
+    page.server.tools = [cliFixture('claude', 'claude', { status: 'waiting', waiting })];
+    await page.ui.evaluate('readCliVersions()');
+    page.server.tools = [cliFixture('claude', 'claude', change)];
+    await page.click('cli-act-claude');
+    assert.deepEqual(page.server.posts.at(-1), ['cli-update-cancel', { tool: 'claude' }]);
+    assert.equal(page.toasted(), toasted);
+    assert.equal(page.said(), said);
+    assert.match(nodeText(page.row('claude')), row);
+  }
+});
+
+test('CLI late cancel makes no claim about the update when the refresh fails', async t => {
+  let fail = false;
+  const page = waitingCli(t, [cliFixture('claude', 'claude', { status: 'waiting', waiting: { since: '2026-12-30T11:34:00Z' } })],
+    { 'cli-versions': () => fail && [500, { error: 'Fixture failure' }] });
+  await page.ui.evaluate('readCliVersions()');
+  page.set('claude', { status: 'updating', waiting: undefined });
+  fail = true;
+  await page.click('cli-act-claude');
+  assert.equal(page.toasted(), 'The Claude Code update is no longer waiting.');
+  assert.equal(page.said(), page.toasted());
+  assert.equal(page.row('claude').attrs['aria-busy'], undefined);
+  // The next poll settles the row.
+  fail = false;
+  await page.step(5000);
+  assert.equal(page.row('claude').attrs['aria-busy'], 'true');
+  assert.equal(page.said(), 'Updating Claude Code.');
+});
+
+test('CLI dialogs count a starting run apart from the runs using the CLI', async t => {
+  const starting = run => ({ run, pid: 1, class: 'coding', started: '2026-12-30T11:59:00Z' });
+  const using = [cliRun('a', 'claude'), cliRun('b', 'claude')];
+  const cases = [
+    [[using[0], starting('s')], '1 Switchboard run is using Claude Code. 1 more is starting.'],
+    [[...using, starting('s'), starting('t')], '2 Switchboard runs are using Claude Code. 2 more are starting.'],
+    [[starting('s')], '1 Switchboard run is starting.'],
+    [[starting('s'), starting('t')], '2 Switchboard runs are starting.'],
+    [using, '2 Switchboard runs are using Claude Code.'],
+  ];
+  const page = waitingCli(t, [cliFixture('claude', 'claude')]);
+  const summary = () => nodeText(page.ui.byId('cli-run-summary'));
+  for (const [activeRuns, text] of cases) {
+    page.server.tools = [cliFixture('claude', 'claude', { activeRuns })];
+    await page.ui.evaluate('readCliVersions()');
+    await page.click('cli-act-claude');
+    assert.equal(summary(), text);
+    await page.press(2);
+    await page.click('cli-now-claude');
+    assert.equal(summary(), text);
+    await page.press(0);
+  }
 });
 
 test('CLI Update now stays live, confirms only what it shows, and keeps the wait when a run just started', async t => {
