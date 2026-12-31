@@ -303,7 +303,7 @@ function assertNoSymlinkComponents(targetPath: string, stopAt?: string) {
 
 type ProjectSettings = Extract<ClaudeSettingsRefusal, { source: 'project' }>;
 
-function inspectSettings(settings: Settings, source: string, allowAccountHooks = false, project?: ProjectSettings) {
+function inspectSettings(settings: Settings, source: string, allowAccountHooks = false, project?: ProjectSettings, inHome = false) {
   if (settings.env !== undefined && !dictionary(settings.env)) throw invalidSettings(source);
   const keys = Object.keys(settings).filter(key => routingSetting.test(key));
   for (const [key, value] of Object.entries(settings.env ?? {})) {
@@ -318,8 +318,10 @@ function inspectSettings(settings: Settings, source: string, allowAccountHooks =
   const blockedKey = Object.keys(settings).find(key => executionSetting.test(key) && !(allowAccountHooks && key === 'hooks'));
   if (blockedKey) {
     const key = executionSettings.find(allowed => allowed === blockedKey);
-    throw claudeRefusal(`remove hooks and MCP server settings from ${source} settings.`, 'route_policy',
+    const refusal = claudeRefusal(`remove hooks and MCP server settings from ${source} settings.`, 'route_policy',
       project && { ...project, key });
+    if (inHome) refusal.failure.claudeHomeSettings = true;
+    throw refusal;
   }
 }
 
@@ -543,7 +545,8 @@ function localSettings(account: Account, cwd: string, workspace: boolean, userHo
   if (user) inspectEffort(user.settings);
   if (user) inspectSettings(user.settings, 'account user', true);
   if (!workspace) return;
-  const hostHome = user && exists(userHome) ? realpathSync(userHome) : undefined;
+  const homeRoot = exists(userHome) ? realpathSync(userHome) : undefined;
+  const hostHome = user ? homeRoot : undefined;
   let sharedHomeSignature: string | undefined;
   const roots = new Set<string>();
   for (let dir = cwd; !roots.has(dir); dir = dirname(dir)) roots.add(dir);
@@ -565,7 +568,7 @@ function localSettings(account: Account, cwd: string, workspace: boolean, userHo
         source: 'project', path: root === cwd ? `.claude/${name}` : root === hostHome ? `~/.claude/${name}` : undefined,
       };
       inspectEffort(candidate.settings);
-      inspectSettings(candidate.settings, source, false, project);
+      inspectSettings(candidate.settings, source, false, project, root === homeRoot && root !== cwd);
     }
   }
   const { mainCheckouts } = gitCheckoutRoots(cwd, () => environment(account), roots);

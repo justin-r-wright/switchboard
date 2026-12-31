@@ -11,7 +11,9 @@ const provider = basename(process.argv[1]);
 const args = process.argv.slice(2);
 const modes = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME', opencode: 'XDG_CONFIG_HOME', agy: 'HOME' };
 const account = process.env[modes[provider]];
-const mode = provider === 'opencode' ? basename(account.replace(/\/config$/, '')) : basename(account);
+const mode = provider === 'opencode' ? basename(account.replace(/\/config$/, '')) : basename(account).replace(/-newer$/, '');
+// A `-newer` Codex account runs the same scenario on a later release.
+const newer = provider === 'codex' && basename(account).endsWith('-newer');
 if (provider === 'claude' && mode.startsWith('policy-') && existsSync(account)) {
   appendFileSync(join(account, 'launches'), `${args[0] ?? ''}\n`);
 }
@@ -818,7 +820,8 @@ child.unref();`;
         const changed = mode === 'adaptive-version-change' && existsSync(join(account, 'sessions'));
         const userAgent = mode === 'adaptive-unconfirmed' || changed ? 'switchboard/0.173.0'
           : mode === 'adaptive-no-version' ? undefined
-          : mode === 'adaptive-unknown-version' ? 'switchboard/0.177.40'
+          : mode === 'adaptive-unknown-version' ? 'switchboard/0.180.0-alpha.1'
+          : newer ? 'switchboard/0.180.0 (fixture)'
           : 'switchboard/0.177.4 (fixture)';
         respond(request, { userAgent });
         break;
@@ -916,12 +919,12 @@ child.unref();`;
         if (mode.startsWith('adaptive')) {
           // Echo the requested level, and record it so tests can count requests per level.
           const effort = request.params.config?.model_reasoning_effort ?? null;
-          appendFileSync('codex-efforts.jsonl', JSON.stringify({ mode, model, effort }) + '\n');
+          appendFileSync('codex-efforts.jsonl', JSON.stringify({ mode: basename(account), model, effort }) + '\n');
           respond(request, { thread: { id: threadId, model: mode === 'adaptive-conflict-model' ? 'other' : model,
             reasoningEffort: mode === 'adaptive-conflict-level' ? 'other' : effort },
-            model: mode === 'adaptive-no-model' ? undefined : mode === 'adaptive-wrong-model' ? 'other' : model,
+            model: mode === 'adaptive-no-model' ? undefined : mode === 'adaptive-empty-model' ? '' : mode === 'adaptive-wrong-model' ? 'other' : model,
             modelProvider: 'openai', reasoningEffort: mode === 'adaptive-mismatch' ? 'medium'
-              : mode === 'adaptive-no-level' ? undefined : effort });
+              : mode === 'adaptive-no-level' ? undefined : mode === 'adaptive-empty-level' ? '' : effort });
           break;
         }
         respond(request, { thread: { id: threadId }, model, modelProvider: 'openai',
@@ -959,6 +962,10 @@ child.unref();`;
           });
           break;
         }
+        // Captured from Codex 0.180.0: the active model and level, repeated once the turn starts.
+        if (newer || mode.startsWith('adaptive-settings-')) notify('thread/settings/updated', { threadId, threadSettings: {
+          model: mode === 'adaptive-settings-model' ? 'other' : model,
+          effort: mode === 'adaptive-settings-level' ? 'other' : request.params.effort } });
         if (mode === 'adaptive-rerouted') notify('model/rerouted', { threadId, toModel: model });
         if (mode.startsWith('browser-')) await startBrowser();
         await gateTurn();

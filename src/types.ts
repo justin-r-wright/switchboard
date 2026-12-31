@@ -67,6 +67,8 @@ export type Failure = {
   watchdogTimeout?: true;
   claudeRefusalKind?: ClaudeRefusalKind;
   claudeSettingsRefusal?: ClaudeSettingsRefusal;
+  /** The refused settings are in the home folder, so they reach every project under it. Never logged. */
+  claudeHomeSettings?: true;
   claudeUsageDiagnostic?: string;
   usageFailure?: UsageFailure;
 };

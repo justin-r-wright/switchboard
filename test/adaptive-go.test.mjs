@@ -17,7 +17,8 @@ import { uiAccess } from '../dist/ui/access.js';
 import { usageCacheMs } from '../dist/usage.js';
 import { uiHeaders } from './ui-access.mjs';
 
-const proof = JSON.parse(readFileSync(new URL('./fixtures/opencode-go-2.5.1.json', import.meta.url)));
+const [proof, latest] = ['2.5.1', '2.7.0'].map(version =>
+  JSON.parse(readFileSync(new URL('./fixtures/opencode-go-' + version + '.json', import.meta.url))));
 const provider = 'opencode-go';
 const model = 'opencode-go/deepseek-v4.1-flash';
 const route = { account: 'go', model, effort: 'max' };
@@ -107,7 +108,8 @@ for (const major of [1, 2]) {
 
 test('Go v2 confirms both observed root steps against the corresponding assistant export', async t => {
   const f = fixture(t, 2);
-  for (const turn of proof.turns) {
+  for (const { version, turns } of [proof, latest]) for (const turn of turns) {
+    writeFileSync(join(f.account.home, 'cli-version'), version);
     const step = turn['session.step.started.data.model'];
     f.setup({ stream: [step], export: turn['assistant.model'] });
     const result = await adapters[provider].run(f.account, { ...route, effort: step.variant },
@@ -116,14 +118,38 @@ test('Go v2 confirms both observed root steps against the corresponding assistan
     assert.deepEqual([result.modelRan, result.effortRan, result.modelConfirmed, result.effortConfirmed],
       [model, step.variant, true, true]);
   }
-  assert.deepEqual(f.sent().map(r => r.variant), levels);
+  assert.deepEqual(f.sent().map(r => r.variant), [...levels, ...levels]);
 });
+
+for (const [major, version] of [[1, '1.20.0'], [2, latest.version], [2, 'opencode v2.10.0']]) {
+  test('Go ' + version + ' confirms matching reports and rejects missing or conflicting ones', async t => {
+    const f = fixture(t, major);
+    writeFileSync(join(f.account.home, 'cli-version'), version);
+    const id = major === 1 ? 'modelID' : 'id';
+    assert.equal((await adapters[provider].listModels(f.account))[0].comparison.confirmable, true);
+    for (const [patch, modelConfirmed, effortConfirmed] of [
+      [{}, true, true],
+      [{ stream: [{ variant: null }] }, true, false],
+      [{ export: { variant: null } }, true, false],
+      [{ export: { variant: '' } }, true, false],
+      [{ stream: [{ variant: 'low' }, {}] }, true, false],
+      [{ stream: [{ [id]: null }] }, false, true],
+      [{ stream: [{ [id]: 'other' }, {}] }, false, true],
+      [{ stream: [] }, false, false],
+      [{ stale: true }, false, false],
+    ]) {
+      f.setup(patch);
+      const [attempt] = (await f.job()).attempts;
+      assert.deepEqual([attempt.modelConfirmed, attempt.effortConfirmed], [modelConfirmed, effortConfirmed], JSON.stringify(patch));
+    }
+  });
+}
 
 test('unverified Go v2 versions remain advisory and cannot confirm a matching variant', async t => {
   const f = fixture(t, 2);
   const adapter = adapters[provider];
   const version = join(f.account.home, 'cli-version');
-  for (const value of ['opencode v2.4.3', 'opencode v2.5.1-rc.1', 'opencode v2.5.2']) {
+  for (const value of ['opencode v2.4.3', 'opencode v2.5.0', 'opencode v2.5.1-rc.1', 'opencode v2.7.0-rc.1']) {
     writeFileSync(version, value);
     const facts = { catalog: await adapter.listModels(f.account), capacity: { remaining: 90 } };
     const view = adaptiveView('coding', facts);
@@ -232,10 +258,35 @@ for (const major of [1, 2]) {
   });
 }
 
-test('Go v2 pauses before assignment when the verified CLI changes', async t => {
+test('a Go update keeps the trial running, and an unverified version pauses it until a verified one returns', async t => {
+  const f = await trial(t, 2);
+  const version = join(f.account.home, 'cli-version');
+  await f.start();
+  const { id } = f.view().trial;
+  await f.job();
+  writeFileSync(version, latest.version);
+  const [updated] = (await f.job()).attempts;
+  assert.deepEqual([updated.adaptive.pair, updated.cliVersion, updated.modelConfirmed, updated.effortConfirmed], [0, '2.7.0', true, true]);
+  assert.equal(f.view().trial.pairs.complete, 1);
+  const { pairs } = readAdaptive().classes.coding.trial;
+  assert.deepEqual(pairs[0].cliVersions, ['2.5.1', '2.7.0']);
+  writeFileSync(version, 'opencode v2.4.3');
+  const [paused] = (await f.job()).attempts;
+  assert.deepEqual([paused.adaptive, paused.effortConfirmed], [undefined, false]);
+  assert.equal(f.view().paused.code, 'unsupported');
+  await assert.rejects(f.act({ action: 'resume' }, { ...f.facts, catalog: await adapters[provider].listModels(f.account) }), AdaptiveConflict);
+  writeFileSync(version, latest.version);
+  await f.act({ action: 'resume' }, { ...f.facts, catalog: await adapters[provider].listModels(f.account) });
+  const resumed = readAdaptive().classes.coding.trial;
+  assert.equal(resumed.id, id);
+  assert.deepEqual(resumed.pairs, pairs);
+  assert.equal((await f.job()).attempts[0].adaptive.pair, 1);
+});
+
+test('Go v2 pauses before assignment when the CLI drops below the verified version', async t => {
   const f = await trial(t, 2);
   await f.start();
-  writeFileSync(join(f.account.home, 'cli-version'), 'opencode v2.5.2');
+  writeFileSync(join(f.account.home, 'cli-version'), 'opencode v2.5.0');
   const [attempt] = (await f.job()).attempts;
   assert.equal(attempt.adaptive, undefined);
   assert.equal(f.view().paused.code, 'unsupported');
@@ -247,7 +298,7 @@ test('Go rechecks the version, pair and Extra Usage guard before assignment and 
   const f = await trial(t);
   const adapter = adapters[provider];
   await f.start();
-  writeFileSync(join(f.account.home, 'cli-version'), '1.19.6');
+  writeFileSync(join(f.account.home, 'cli-version'), '1.19.4');
   assert.equal((await adapter.listModels(f.account))[0].comparison.confirmable, false);
   assert.equal((await f.job()).attempts[0].adaptive, undefined);
   assert.equal(f.view().paused.code, 'unsupported');

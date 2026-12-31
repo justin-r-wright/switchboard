@@ -122,7 +122,7 @@ test('settings require a browser cookie and a loopback Origin for mutations', as
   for (const [method, path] of [
     ['POST', 'account-check'], ['POST', 'account-sign-in'], ['POST', 'discover'],
     ['POST', 'route-status'], ['POST', 'usage'], ['POST', 'cli-versions'],
-    ['POST', 'cli-update'], ['POST', 'cli-dismiss'], ['POST', 'ui-stop'],
+    ['POST', 'cli-update'], ['POST', 'cli-update-cancel'], ['POST', 'cli-dismiss'], ['POST', 'ui-stop'],
     ['PUT', 'config'], ['DELETE', 'config'],
   ]) {
     const send = headers => fetch(origin + '/api/' + path, { method, headers });
@@ -720,6 +720,11 @@ function loadUi({ fetch, timers, globals } = {}) {
   FakeNode.prototype = {
     get id() { return this.attrs.id; },
     set id(value) { this.setAttribute('id', value); },
+    get className() { return this.classes; },
+    set className(value) {
+      this.classes = value;
+      for (const name of String(value).split(/\s+/).filter(Boolean)) this.classList.add(name);
+    },
     get isConnected() {
       for (let node = this; node; node = node.parent) {
         if (node === body || (node.attrs.id && nodes.get(node.attrs.id) === node)) return true;
@@ -731,6 +736,7 @@ function loadUi({ fetch, timers, globals } = {}) {
         usageAge: this.attrs['data-usage-age'],
         prefix: this.attrs['data-prefix'],
         cliTool: this.attrs['data-cli-tool'],
+        cliWait: this.attrs['data-cli-wait'],
         tab: this.attrs['data-tab'],
       };
     },
@@ -832,11 +838,14 @@ function loadUi({ fetch, timers, globals } = {}) {
     }
     return nodes.get(id);
   };
+  const withAttribute = (root, name) => root.children.flatMap(child => child instanceof FakeNode
+    ? [...(child.getAttribute(name) === null ? [] : [child]), ...withAttribute(child, name)] : []);
   const body = stubNode('body');
   const document = Object.assign(stubNode('document'), {
     body, getElementById: byId, querySelector: () => null,
     querySelectorAll: selector => selector === '[data-usage-age]'
-      ? [...nodes.values()].filter(node => node.getAttribute('data-usage-age') !== null) : [],
+      ? [...nodes.values()].filter(node => node.getAttribute('data-usage-age') !== null)
+      : selector === '[data-cli-wait]' ? [...nodes.values()].flatMap(node => withAttribute(node, 'data-cli-wait')) : [],
     createElement: tag => stubNode(tag), createElementNS: (_ns, tag) => stubNode(tag),
     activeElement: body, hidden: false,
     ...globals?.document,
@@ -1663,7 +1672,7 @@ test('A failed Homebrew update names the untrusted tap and copies the trust comm
   assert.equal(ui.byId('cli-trust-codex'), null);
 });
 
-test('CLI Update all runs sequentially with mixed results, excludes major rows, and locks row actions mid-batch', async t => {
+test('CLI Update all runs sequentially with mixed results, leaves a busy CLI waiting, and excludes major rows', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const baseTools = [
     { tool: 'claude', provider: 'claude', method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, canUpdate: true, status: 'idle', updateCommand: 'claude update' },
@@ -1682,14 +1691,11 @@ test('CLI Update all runs sequentially with mixed results, excludes major rows, 
         return { ok: true, status: 200, json: async () => ({ checkedAt: new Date().toISOString(), tools: structuredClone(tools) }) };
       }
       if (url === '/api/cli-update') {
-        if (parsed.tool === 'agy' && !parsed.confirmActive) {
-          return {
-            ok: false,
-            status: 409,
-            json: async () => ({
-              activeRuns: [{ run: 'r1', class: 'coding', provider: 'agy', account: 'agy-a', started: new Date().toISOString() }],
-            }),
-          };
+        if (parsed.tool === 'agy') {
+          const waiting = { since: new Date().toISOString() };
+          const activeRuns = [{ run: 'r1', class: 'coding', provider: 'agy', account: 'agy-a', started: new Date().toISOString() }];
+          tools = tools.map(row => row.tool === 'agy' ? { ...row, status: 'waiting', waiting, activeRuns } : row);
+          return { ok: true, status: 202, json: async () => ({ tool: 'agy', waiting, activeRuns }) };
         }
         tools = tools.map(row => row.tool === parsed.tool ? { ...row, status: 'updating' } : row);
         return { ok: true, status: 202, json: async () => ({ tool: parsed.tool }) };
@@ -1707,7 +1713,7 @@ test('CLI Update all runs sequentially with mixed results, excludes major rows, 
   assert.equal(allBtn().children[0], 'Update all (3)');
   assert.equal(allBtn().className, 'btn sm pri');
   assert.equal(allBtn().attrs['aria-label'], 'Update all 3 CLIs');
-  assert.equal(allBtn().attrs.title, 'Updates Claude Code, Codex and Antigravity, one at a time. Skips untested major updates and CLIs with active runs.');
+  assert.equal(allBtn().attrs.title, 'Updates Claude Code, Codex and Antigravity, one at a time. Any with Switchboard runs wait until those finish. Skips untested major updates.');
   assert.equal(
     row('opencode').children[3].children[0].attrs.title,
     "Switchboard hasn't been tested with this major version yet, so it won't run this update for you.",
@@ -1744,7 +1750,7 @@ test('CLI Update all runs sequentially with mixed results, excludes major rows, 
   assert.equal(row('codex').attrs['aria-busy'], 'true');
   assert.deepEqual(calls.filter(([, url]) => url === '/api/cli-update').map(([,, b]) => b.tool), ['claude', 'codex']);
 
-  // Fail Codex -> Antigravity POSTs and gets 409 activeRuns -> skipped, Retry on Codex is locked while batch runs.
+  // Fail Codex -> Antigravity is busy, so it waits and the batch ends without waiting for it.
   tools = tools.map(r => r.tool === 'codex' ? {
     ...r, status: 'failed',
     result: { from: '1.0.0', to: '1.0.0', code: 1, output: 'fake update error', finishedAt: '2026-12-01T00:00:02Z' },
@@ -1753,23 +1759,18 @@ test('CLI Update all runs sequentially with mixed results, excludes major rows, 
   await flush();
   await flush();
 
-  // After Antigravity 409, batch ends with summary toast + announcer, focus stays on Update all (2).
-  assert.equal(allBtn().children[0], 'Update all (2)');
+  // The summary counts it, Update all (1) leaves it out, and focus stays put.
+  assert.equal(allBtn().children[0], 'Update all (1)');
   assert.equal(allBtn().attrs['aria-disabled'], undefined);
   assert.equal(ui.document.activeElement.id, 'cli-all');
   assert.match(nodeText(row('codex')), /1\.0\.0 → 1\.1\.0 Update failed exit 1 Retry/);
-  assert.match(nodeText(row('agy')), /1\.0\.0 Skipped 1 active run Update/);
+  assert.match(nodeText(row('agy')), /1\.0\.0 Waiting for 1 Switchboard run Cancel Update now$/);
   assert.equal(ui.byId('dialog').open, undefined);
   assert.equal(ui.byId('toast').hidden, false);
-  assert.equal(nodeText(ui.byId('toast')), '1 updated · 1 failed · 1 skipped · 1 left for manual update');
-  assert.equal(ui.byId('announcer').textContent, '1 updated · 1 failed · 1 skipped · 1 left for manual update');
-  assert.equal(calls.some(([, url, b]) => url === '/api/cli-update' && b.tool === 'opencode'), false);
-
-  // Clicking Update on Skipped Antigravity after batch opens confirm dialog.
-  ui.byId('cli-act-agy').dispatch('click');
-  await flush();
-  assert.equal(ui.byId('dialog').open, true);
-  assert.match(nodeText(ui.byId('dialog')), /Update Antigravity anyway\?/);
+  assert.equal(nodeText(ui.byId('toast')), '1 updated · 1 failed · 1 waiting · 1 left for manual update');
+  assert.equal(ui.byId('announcer').textContent, '1 updated · 1 failed · 1 waiting · 1 left for manual update');
+  assert.deepEqual(calls.filter(([, url]) => url === '/api/cli-update').map(([,, body]) => body),
+    ['claude', 'codex', 'agy'].map(tool => ({ tool, whenIdle: true, confirmMajor: false })));
 });
 
 test('CLI batch locks row Retry/Update mid-batch, excludes dismissed rows, and supports tested majors via canUpdate', async t => {
@@ -1807,7 +1808,7 @@ test('CLI batch locks row Retry/Update mid-batch, excludes dismissed rows, and s
   await ui.evaluate('readCliVersions()');
   // Dismissed agy is excluded; tested major opencode (canUpdate: true) is included.
   assert.equal(ui.byId('cli-all').children[0], 'Update all (3)');
-  assert.equal(ui.byId('cli-all').attrs.title, 'Updates Codex, Claude Code and OpenCode Go, one at a time. Skips untested major updates and CLIs with active runs.');
+  assert.equal(ui.byId('cli-all').attrs.title, 'Updates Codex, Claude Code and OpenCode Go, one at a time. Any with Switchboard runs wait until those finish. Skips untested major updates.');
 
   ui.byId('cli-all').focus();
   ui.byId('cli-all').dispatch('click');
@@ -1883,7 +1884,7 @@ test('tested OpenCode major asks for explicit confirmation for a row and for Upd
   ui.byId('cli-act-opencode').dispatch('click');
   buttons()[1].dispatch('click');
   await flush();
-  assert.match(nodeText(dialog()), /Update OpenCode Go anyway\?/);
+  assert.match(nodeText(dialog()), /When should OpenCode Go update\?/);
   buttons()[1].dispatch('click');
   await flush();
   buttons()[0].dispatch('click');
@@ -1892,7 +1893,8 @@ test('tested OpenCode major asks for explicit confirmation for a row and for Upd
   assert.equal(posts.length, 2);
   buttons()[1].dispatch('click');
   await flush();
-  assert.deepEqual(posts, [false, true, false].map(confirmActive => ({ tool: 'opencode', confirmActive, confirmMajor: true })));
+  assert.deepEqual(posts, [{ confirmActive: false }, { confirmActive: true }, { whenIdle: true }]
+    .map(choice => ({ tool: 'opencode', ...choice, confirmMajor: true })));
 });
 
 test('CLI Update all hides when no eligible rows exist, blocks during single update, and moves focus to Check on finish', async t => {
@@ -2089,7 +2091,7 @@ test('CLI Update all blocks immediately while a single-row update POST is still 
   assert.equal(ui.byId('cli-all').children[0], 'Update all (2)');
   assert.equal(ui.byId('cli-all').attrs['aria-disabled'], undefined);
   assert.equal(ui.byId('dialog').open, true);
-  assert.match(nodeText(ui.byId('dialog')), /Update Antigravity anyway\?/);
+  assert.match(nodeText(ui.byId('dialog')), /When should Antigravity update\?/);
   ui.byId('dialog').close();
 
   // Part 3: Sole eligible row hides Update all while held and restores it on 400 error.
@@ -2107,6 +2109,476 @@ test('CLI Update all blocks immediately while a single-row update POST is still 
   await flush();
   assert.equal(ui.byId('cli-all').children[0], 'Update all (1)');
   assert.equal(ui.byId('cli-all').attrs['aria-disabled'], undefined);
+});
+
+// A page against a stand-in server that holds updates the way the real one does. Tests change `server.tools` and
+// step the clock; `poll` runs the page's own timer, so nothing here clicks Check.
+function waitingCli(t, tools, answers = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.parse('2026-12-30T12:00:00Z') });
+  const server = { tools: structuredClone(tools), posts: [], reads: 0 };
+  const set = (id, change) => { server.tools = server.tools.map(row => row.tool === id ? { ...row, ...change } : row); };
+  const reply = (status, data) => ({ ok: status < 400, status, json: async () => structuredClone(data) });
+  const ui = loadUi({
+    fetch: async (url, { body }) => {
+      const data = body && JSON.parse(body);
+      const endpoint = url.replace('/api/', '');
+      if (endpoint === 'cli-versions') {
+        server.reads++;
+        const failure = answers[endpoint]?.();
+        if (failure) return reply(...failure);
+        return reply(200, { checkedAt: '2026-12-30T11:55:00Z', tools: server.tools });
+      }
+      server.posts.push([endpoint, data]);
+      const answer = answers[endpoint]?.(data);
+      if (answer) return reply(...answer);
+      const row = server.tools.find(row => row.tool === data.tool);
+      if (endpoint === 'cli-update-cancel') {
+        if (row.status !== 'waiting') return reply(409, { error: 'This CLI has no waiting update.' });
+        set(data.tool, { status: row.earlier ? 'failed' : 'idle', waiting: undefined, result: row.earlier });
+        return reply(200, { cancelled: true });
+      }
+      if (row.activeRuns.length && data.whenIdle) {
+        const waiting = { since: new Date().toISOString() };
+        set(data.tool, { status: 'waiting', waiting, result: undefined, earlier: row.result });
+        return reply(202, { tool: data.tool, waiting, activeRuns: row.activeRuns });
+      }
+      if (row.activeRuns.length && !data.confirmActive) return reply(409, { activeRuns: row.activeRuns });
+      set(data.tool, { status: 'updating', waiting: undefined });
+      return reply(202, { tool: data.tool });
+    },
+  });
+  const settle = async () => { for (let turn = 0; turn < 4; turn++) await new Promise(resolve => setImmediate(resolve)); };
+  const step = async ms => { t.mock.timers.tick(ms); await settle(); };
+  const row = id => ui.byId('cli-updates').children[0]?.children[1].children.find(node => node.dataset.cliTool === id);
+  const click = async id => { ui.byId(id).focus(); ui.byId(id).dispatch('click'); await settle(); };
+  const dialog = () => ui.byId('dialog');
+  const choices = () => dialog().children[0].children.at(-1).children;
+  const press = async index => { choices()[index].dispatch('click'); await settle(); };
+  const said = () => ui.byId('announcer').textContent;
+  const toasted = () => ui.byId('toast').hidden === false ? nodeText(ui.byId('toast')) : undefined;
+  return { ui, server, set, settle, step, row, click, dialog, choices, press, said, toasted };
+}
+
+const cliFixture = (tool, provider, change = {}) => ({
+  tool, provider, method: 'npm', installed: '1.0.0', latest: '1.1.0', behind: true, major: false, canUpdate: true,
+  status: 'idle', activeRuns: [], updateCommand: `${tool} update`, ...change,
+});
+const cliRun = (run, provider, cls = 'coding') => ({
+  run, pid: 1, class: cls, started: '2026-12-30T11:22:00Z', provider, account: `${provider}-fixture`,
+});
+const cliDone = (from, to, finishedAt) => ({ from, to, code: 0, output: 'Updated', finishedAt });
+
+test('CLI busy dialog offers to wait, and the waiting row counts runs and time without being rebuilt', async t => {
+  const page = waitingCli(t, [cliFixture('claude', 'claude', { activeRuns: [cliRun('a', 'claude'), cliRun('b', 'claude', 'review')] })]);
+  await page.ui.evaluate('readCliVersions()');
+  await page.click('cli-act-claude');
+  assert.match(nodeText(page.dialog()), new RegExp('^When should Claude Code update\\? 2 Switchboard runs are using Claude Code\\. ' +
+    'coding .*Started 38 min ago review .*Started 38 min ago ' +
+    'When runs finish Starts by itself\\. You can close this page\\. Now Current runs keep going\\. New ones wait\\. ' +
+    'Only runs started by Switchboard are listed\\. Cancel Update anyway Update when runs finish$'));
+  assert.deepEqual(page.choices().map(node => node.className), ['btn', 'btn', 'btn pri']);
+  assert.equal(page.ui.document.activeElement, page.choices()[0]);
+
+  await page.press(2);
+  assert.deepEqual(page.server.posts.at(-1), ['cli-update', { tool: 'claude', whenIdle: true, confirmMajor: false }]);
+  assert.match(nodeText(page.row('claude')), /1\.0\.0 → 1\.1\.0 Waiting for 2 Switchboard runs Cancel Update now$/);
+  assert.equal(page.said(), 'Claude Code will update when its Switchboard runs finish.');
+  assert.equal(page.toasted(), undefined);
+  assert.equal(page.ui.document.activeElement.id, 'cli-act-claude');
+  assert.equal(page.ui.document.activeElement.attrs['aria-label'], 'Cancel the waiting Claude Code update');
+  assert.equal(page.ui.byId('cli-x-claude'), null);
+  assert.equal(page.ui.byId('cli-all'), null);
+
+  // A poll that changes nothing leaves the buttons in place, so a press that spans it still lands.
+  const pressed = page.ui.byId('cli-now-claude');
+  const reads = page.server.reads;
+  await page.step(4999);
+  assert.equal(page.server.reads, reads);
+  await page.step(1);
+  assert.equal(page.server.reads, reads + 1);
+  page.set('claude', { activeRuns: [cliRun('a', 'claude'), cliRun('c', 'claude')] });
+  await page.step(5000);
+  assert.equal(page.ui.byId('cli-now-claude'), pressed);
+
+  // The time still counts up in the row that wasn't rebuilt.
+  await page.step(12 * 60_000);
+  page.ui.evaluate('updateAges()');
+  assert.match(nodeText(page.row('claude')), /Waiting 12 min for 2 Switchboard runs/);
+  assert.equal(page.ui.byId('cli-now-claude'), pressed);
+  await page.step(110 * 60_000);
+  page.ui.evaluate('updateAges()');
+  assert.match(nodeText(page.row('claude')), /Waiting 2 hr for/);
+
+  // A run ending shows within one poll, and focus stays on the same control.
+  page.set('claude', { activeRuns: [cliRun('a', 'claude')] });
+  await page.step(5000);
+  assert.match(nodeText(page.row('claude')), /for 1 Switchboard run Cancel/);
+  assert.equal(page.ui.document.activeElement, page.ui.byId('cli-act-claude'));
+  page.set('claude', { activeRuns: [] });
+  await page.step(5000);
+  assert.match(nodeText(page.row('claude')), /1\.1\.0 Starting soon No Switchboard runs Cancel Update now$/);
+  assert.equal(page.said(), 'Claude Code will update when its Switchboard runs finish.');
+});
+
+test('CLI waiting update moves to updating and updated by itself and announces each step', async t => {
+  const page = waitingCli(t, [
+    cliFixture('claude:one', 'claude', { activeRuns: [cliRun('a', 'claude')] }),
+    cliFixture('claude:two', 'claude', { behind: false, canUpdate: false, installed: '1.1.0' }),
+  ]);
+  await page.ui.evaluate('readCliVersions()');
+  await page.click('cli-act-claude:one');
+  assert.match(nodeText(page.dialog()), /When should Claude Code \(one\) update\? 1 Switchboard run is using Claude Code\./);
+  await page.press(2);
+  assert.equal(page.said(), 'Claude Code (one) will update when its Switchboard runs finish.');
+  page.ui.byId('cli-now-claude:one').focus();
+
+  page.set('claude:one', { status: 'updating', waiting: undefined, activeRuns: [] });
+  await page.step(5000);
+  assert.equal(page.row('claude:one').attrs['aria-busy'], 'true');
+  assert.equal(page.said(), 'Updating Claude Code (one).');
+  assert.equal(page.ui.document.activeElement.id, 'cli-act-claude:one');
+
+  const result = cliDone('1.0.0', '1.1.0', '2026-12-30T12:01:00Z');
+  page.set('claude:one', { status: 'done', installed: '1.1.0', behind: false, canUpdate: false, result });
+  await page.step(2000);
+  assert.match(nodeText(page.row('claude:one')), /1\.0\.0 → 1\.1\.0 Updated/);
+  assert.equal(page.said(), 'Claude Code (one) updated to 1.1.0.');
+  assert.equal(page.ui.document.activeElement.id, 'cli-x-claude:one');
+  assert.equal(page.toasted(), undefined);
+  const { reads } = page.server;
+  await page.step(20_000);
+  assert.equal(page.server.reads, reads);
+});
+
+test('CLI waiting update that finishes between polls still announces its result', async t => {
+  const waiting = { since: '2026-12-30T11:48:00Z' };
+  const page = waitingCli(t, [cliFixture('claude', 'claude', { status: 'waiting', waiting }), cliFixture('codex', 'codex', { status: 'waiting', waiting })]);
+  await page.ui.evaluate('readCliVersions()');
+  assert.match(nodeText(page.row('claude')), /Starting soon/);
+  const failed = { from: '1.0.0', to: '1.0.0', code: 1, output: 'fake update error', finishedAt: '2026-12-30T12:00:02Z' };
+  page.set('claude', { status: 'done', waiting: undefined, installed: '1.1.0', behind: false, canUpdate: false,
+    result: cliDone('1.0.0', '1.1.0', '2026-12-30T12:00:03Z') });
+  page.set('codex', { status: 'failed', waiting: undefined, result: failed });
+  await page.step(5000);
+  assert.equal(page.said(), 'Claude Code updated to 1.1.0. Codex update failed.');
+  assert.match(nodeText(page.row('codex')), /Update failed exit 1 Retry ✕ codex update Copy output fake update error/);
+});
+
+test('CLI cancel ends the wait and brings back an earlier failure, or says when it is too late', async t => {
+  const result = { from: '1.0.0', to: '1.0.0', code: 1, output: 'fake update error', finishedAt: '2026-12-30T11:00:00Z' };
+  const runs = [cliRun('a', 'claude')];
+  const page = waitingCli(t, [
+    cliFixture('claude', 'claude', { activeRuns: runs }),
+    cliFixture('codex', 'codex', { activeRuns: [cliRun('b', 'codex')], status: 'failed', result }),
+  ]);
+  await page.ui.evaluate('readCliVersions()');
+  for (const id of ['claude', 'codex']) {
+    await page.click(`cli-act-${id}`);
+    await page.press(2);
+    assert.match(nodeText(page.row(id)), /Waiting for 1 Switchboard run/);
+    assert.doesNotMatch(nodeText(page.row(id)), /Update failed/);
+    await page.click(`cli-act-${id}`);
+    assert.deepEqual(page.server.posts.at(-1), ['cli-update-cancel', { tool: id }]);
+    assert.equal(page.ui.document.activeElement.id, `cli-act-${id}`);
+    assert.ok(page.ui.byId(`cli-x-${id}`));
+  }
+  assert.match(nodeText(page.row('claude')), /1\.1\.0 Update ✕$/);
+  assert.match(nodeText(page.row('codex')), /Update failed exit 1 Retry/);
+  // The old failure coming back isn't news.
+  assert.equal(page.said(), 'Codex update cancelled.');
+  assert.equal(page.toasted(), undefined);
+  const { reads } = page.server;
+  await page.step(20_000);
+  assert.equal(page.server.reads, reads);
+
+  // Cancelled in another tab: the row goes back without announcing the old failure again.
+  await page.click('cli-act-codex');
+  await page.press(2);
+  page.set('codex', { status: 'failed', waiting: undefined, result });
+  await page.step(5000);
+  assert.match(nodeText(page.row('codex')), /Update failed exit 1 Retry/);
+  assert.equal(page.said(), 'Codex will update when its Switchboard runs finish.');
+  assert.equal(page.toasted(), undefined);
+
+  await page.click('cli-act-claude');
+  await page.press(2);
+  page.set('claude', { status: 'updating', waiting: undefined, activeRuns: [] });
+  await page.click('cli-act-claude');
+  assert.equal(page.toasted(), 'Too late to cancel. The Claude Code update has started.');
+  assert.equal(page.row('claude').attrs['aria-busy'], 'true');
+  assert.equal(page.said(), page.toasted());
+});
+
+test('CLI late cancel says the update started only when the refresh shows it', async t => {
+  const waiting = { since: '2026-12-30T11:34:00Z' };
+  const failed = finishedAt => ({ from: '1.0.0', to: '1.0.0', code: 1, output: 'fake update error', finishedAt });
+  const gone = 'The Claude Code update is no longer waiting.';
+  const late = 'Too late to cancel. The Claude Code update has started.';
+  // [what the refresh shows, the toast, the announcement, the row]
+  const cases = [
+    // Cancelled in another tab, with and without an earlier failure to go back to.
+    [{ status: 'idle' }, gone, gone, /1\.1\.0 Update ✕$/],
+    [{ status: 'failed', result: failed('2026-12-30T11:00:00Z') }, gone, gone, /Update failed exit 1 Retry/],
+    [{ status: 'updating' }, late, late, /New runs wait Updating…/],
+    [{ status: 'failed', result: failed('2026-12-30T11:59:59Z') }, late, 'Claude Code update failed.', /Update failed exit 1 Retry/],
+    // The refresh already gives a better reason.
+    [{ status: 'idle', latest: '2.0.0', major: true, canUpdate: false },
+      ...Array(2).fill('Claude Code stopped waiting. 2.0.0 is a major update.'), /Major Not yet tested/],
+  ];
+  const page = waitingCli(t, [cliFixture('claude', 'claude')]);
+  for (const [change, toasted, said, row] of cases) {
+    page.server.tools = [cliFixture('claude', 'claude', { status: 'waiting', waiting })];
+    await page.ui.evaluate('readCliVersions()');
+    page.server.tools = [cliFixture('claude', 'claude', change)];
+    await page.click('cli-act-claude');
+    assert.deepEqual(page.server.posts.at(-1), ['cli-update-cancel', { tool: 'claude' }]);
+    assert.equal(page.toasted(), toasted);
+    assert.equal(page.said(), said);
+    assert.match(nodeText(page.row('claude')), row);
+  }
+});
+
+test('CLI late cancel makes no claim about the update when the refresh fails', async t => {
+  let fail = false;
+  const page = waitingCli(t, [cliFixture('claude', 'claude', { status: 'waiting', waiting: { since: '2026-12-30T11:34:00Z' } })],
+    { 'cli-versions': () => fail && [500, { error: 'Fixture failure' }] });
+  await page.ui.evaluate('readCliVersions()');
+  page.set('claude', { status: 'updating', waiting: undefined });
+  fail = true;
+  await page.click('cli-act-claude');
+  assert.equal(page.toasted(), 'The Claude Code update is no longer waiting.');
+  assert.equal(page.said(), page.toasted());
+  assert.equal(page.row('claude').attrs['aria-busy'], undefined);
+  // The next poll settles the row.
+  fail = false;
+  await page.step(5000);
+  assert.equal(page.row('claude').attrs['aria-busy'], 'true');
+  assert.equal(page.said(), 'Updating Claude Code.');
+});
+
+test('CLI dialogs count a starting run apart from the runs using the CLI', async t => {
+  const starting = run => ({ run, pid: 1, class: 'coding', started: '2026-12-30T11:59:00Z' });
+  const using = [cliRun('a', 'claude'), cliRun('b', 'claude')];
+  const cases = [
+    [[using[0], starting('s')], '1 Switchboard run is using Claude Code. 1 more is starting.'],
+    [[...using, starting('s'), starting('t')], '2 Switchboard runs are using Claude Code. 2 more are starting.'],
+    [[starting('s')], '1 Switchboard run is starting.'],
+    [[starting('s'), starting('t')], '2 Switchboard runs are starting.'],
+    [using, '2 Switchboard runs are using Claude Code.'],
+  ];
+  const page = waitingCli(t, [cliFixture('claude', 'claude')]);
+  const summary = () => nodeText(page.ui.byId('cli-run-summary'));
+  for (const [activeRuns, text] of cases) {
+    page.server.tools = [cliFixture('claude', 'claude', { activeRuns })];
+    await page.ui.evaluate('readCliVersions()');
+    await page.click('cli-act-claude');
+    assert.equal(summary(), text);
+    await page.press(2);
+    await page.click('cli-now-claude');
+    assert.equal(summary(), text);
+    await page.press(0);
+  }
+});
+
+test('CLI Update now stays live, confirms only what it shows, and keeps the wait when a run just started', async t => {
+  const run = cliRun('a', 'claude');
+  let late = false;
+  const page = waitingCli(t, [cliFixture('claude', 'claude', { activeRuns: [run] })], {
+    'cli-update': () => {
+      if (!late) return;
+      late = false;
+      return [409, { activeRuns: [cliRun('late', 'claude', 'planning')] }];
+    },
+  });
+  await page.ui.evaluate('readCliVersions()');
+  await page.click('cli-act-claude');
+  await page.press(2);
+
+  const posts = page.server.posts.length;
+  await page.click('cli-now-claude');
+  assert.equal(page.server.posts.length, posts);
+  const shown = () => page.dialog().children[0].children.filter(node => !node.hidden).map(nodeText);
+  assert.deepEqual(shown().filter((_, index) => index !== 2), [
+    'Update Claude Code now?', '1 Switchboard run is using Claude Code.',
+    'Current runs keep going. New ones wait until it finishes.', 'Only runs started by Switchboard are listed.',
+    'Keep waiting Update anyway']);
+  const [keep, confirm] = page.choices();
+  assert.equal(page.ui.document.activeElement, keep);
+
+  // The last run ends while the dialog is open.
+  page.set('claude', { activeRuns: [] });
+  confirm.focus();
+  await page.step(5000);
+  assert.deepEqual(shown(), ['Update Claude Code now?', 'No Switchboard runs are using Claude Code.',
+    'New runs wait until it finishes.', 'Keep waiting Update now']);
+  assert.equal(page.choices()[1], confirm);
+  assert.equal(page.ui.document.activeElement, confirm);
+
+  // A run started a moment ago: the server refuses, so the dialog comes back with that run.
+  late = true;
+  page.set('claude', { activeRuns: [cliRun('late', 'claude', 'planning')] });
+  await page.press(1);
+  assert.deepEqual(page.server.posts.at(-1), ['cli-update', { tool: 'claude', confirmActive: false, confirmMajor: false }]);
+  assert.equal(page.dialog().open, true);
+  assert.match(shown().join(' '), /1 Switchboard run is using Claude Code\. planning .* Keep waiting Update anyway$/);
+  assert.match(nodeText(page.row('claude')), /for 1 Switchboard run/);
+  await page.press(1);
+  assert.deepEqual(page.server.posts.at(-1), ['cli-update', { tool: 'claude', confirmActive: true, confirmMajor: false }]);
+  assert.equal(page.dialog().open, false);
+  assert.equal(page.row('claude').attrs['aria-busy'], 'true');
+  assert.equal(page.said(), 'Updating Claude Code.');
+
+  // It closes by itself once the row stops waiting, and focus goes to the row.
+  page.set('claude', { status: 'waiting', waiting: { since: '2026-12-30T11:59:00Z' } });
+  await page.step(2000);
+  await page.click('cli-now-claude');
+  assert.equal(page.dialog().open, true);
+  page.set('claude', { status: 'updating', waiting: undefined });
+  await page.step(5000);
+  assert.equal(page.dialog().open, false);
+  assert.equal(page.ui.document.activeElement.id, 'cli-act-claude');
+});
+
+test('CLI major is confirmed once before the wait, and again only for Update now', async t => {
+  const page = waitingCli(t, [cliFixture('opencode', 'opencode-go', { installed: '1.19.6', latest: '2.4.3', major: true, tested: true,
+    activeRuns: [cliRun('a', 'opencode-go', 'planning')] })]);
+  await page.ui.evaluate('readCliVersions()');
+  await page.click('cli-act-opencode');
+  assert.match(nodeText(page.dialog()), /Update OpenCode Go to 2\.4\.3\? This is a major update/);
+  assert.deepEqual(page.server.posts, []);
+  await page.press(1);
+  assert.match(nodeText(page.dialog()), /When should OpenCode Go update\?/);
+  await page.press(2);
+  assert.deepEqual(page.server.posts.at(-1), ['cli-update', { tool: 'opencode', whenIdle: true, confirmMajor: true }]);
+  assert.match(nodeText(page.row('opencode')), /1\.19\.6 → 2\.4\.3 Waiting for 1 Switchboard run Major Cancel Update now$/);
+
+  await page.click('cli-now-opencode');
+  assert.match(nodeText(page.dialog()), new RegExp('^Update OpenCode Go now\\? Major 1\\.19\\.6 → 2\\.4\\.3 ' +
+    "Tested with Switchboard\\. Switchboard can't roll it back\\. 1 Switchboard run is using OpenCode Go\\."));
+  assert.equal(page.dialog().getAttribute('aria-describedby'), 'cli-now-major cli-run-summary');
+  await page.press(0);
+  assert.equal(page.ui.document.activeElement.id, 'cli-now-opencode');
+  await page.click('cli-now-opencode');
+  await page.press(1);
+  assert.deepEqual(page.server.posts.at(-1), ['cli-update', { tool: 'opencode', confirmActive: true, confirmMajor: true }]);
+
+  // It installs without asking again.
+  page.set('opencode', { status: 'done', installed: '2.4.3', behind: false, major: false, canUpdate: false,
+    result: cliDone('1.19.6', '2.4.3', '2026-12-30T12:05:00Z') });
+  await page.step(2000);
+  assert.equal(page.dialog().open, false);
+  assert.equal(page.said(), 'OpenCode Go updated to 2.4.3.');
+});
+
+test('CLI waiting row says when the version check fails or another CLI is updating', async t => {
+  const waiting = { since: '2026-12-30T11:34:00Z' };
+  const error = 'Lookup failed <b>registry.npmjs.org</b>';
+  const page = waitingCli(t, [
+    cliFixture('claude', 'claude', { status: 'waiting', waiting, latest: undefined, behind: false, canUpdate: false, error }),
+    cliFixture('codex', 'codex', { status: 'waiting', waiting, installed: undefined, behind: false, canUpdate: false, error }),
+    // Antigravity always carries an error after a failed self-update, and can still update.
+    cliFixture('agy', 'agy', { method: 'self', status: 'waiting', waiting, latest: undefined, behind: false, error: 'Self-update failed' }),
+  ]);
+  await page.ui.evaluate('readCliVersions()');
+  for (const [id, version] of [['claude', '1\\.0\\.0'], ['codex', '—']]) {
+    assert.match(nodeText(page.row(id)), new RegExp(`${version} Waiting 26 min Couldn't check the version\\. Trying again\\. Cancel Update now$`));
+    const now = page.ui.byId(`cli-now-${id}`);
+    assert.equal(now.attrs['aria-disabled'], 'true');
+    assert.equal(now.attrs.title, 'Available once the version check works.');
+    now.dispatch('click');
+    assert.equal(page.dialog().open, undefined);
+  }
+  const [chip, why] = page.row('claude').children[3].children;
+  assert.equal(chip.className, 'chip todo');
+  assert.equal(why.attrs.title, error);
+  assert.match(nodeText(page.row('agy')), /1\.0\.0 Starting soon No Switchboard runs/);
+  assert.equal(page.ui.byId('cli-now-agy').attrs['aria-disabled'], undefined);
+
+  page.set('codex', { status: 'updating', waiting: undefined, installed: '1.0.0', behind: true, canUpdate: true, error: undefined });
+  await page.step(5000);
+  assert.match(nodeText(page.row('agy')), /Waiting 26 min for the Codex update to finish Cancel Update now$/);
+  assert.equal(page.ui.byId('cli-now-agy').attrs['aria-disabled'], undefined);
+});
+
+test('CLI wait that ends without an update says why only when the page can tell', async t => {
+  const waiting = { since: '2026-12-30T11:34:00Z' };
+  const page = waitingCli(t, [
+    cliFixture('claude', 'claude', { status: 'waiting', waiting }),
+    cliFixture('codex', 'codex', { status: 'waiting', waiting }),
+    cliFixture('opencode', 'opencode-go', { status: 'waiting', waiting, installed: '1.19.6', latest: '2.4.3', major: true, tested: true }),
+  ]);
+  await page.ui.evaluate('readCliVersions()');
+  // A confirmed major cancelled elsewhere: its major didn't change, so no reason is given.
+  page.set('opencode', { status: 'idle', waiting: undefined });
+  await page.step(5000);
+  assert.equal(page.toasted(), undefined);
+  assert.equal(page.said(), undefined);
+
+  // A failed check and a new major both arrive while Claude waits.
+  page.set('claude', { latest: undefined, behind: false, canUpdate: false, error: 'Lookup failed' });
+  await page.step(5000);
+  page.set('claude', { latest: '2.0.0', behind: true, major: true, error: undefined });
+  await page.step(5000);
+  assert.match(nodeText(page.row('claude')), /1\.0\.0 → 2\.0\.0 .*Major Cancel Update now$/);
+  assert.match(page.ui.byId('cli-now-claude').attrs.title, /hasn't been tested with this major version yet/);
+  page.set('claude', { status: 'idle', waiting: undefined });
+  await page.step(5000);
+  assert.equal(page.toasted(), 'Claude Code stopped waiting. 2.0.0 is a major update.');
+  assert.equal(page.said(), page.toasted());
+
+  page.set('codex', { status: 'idle', waiting: undefined, installed: '1.1.0', behind: false, canUpdate: false });
+  await page.step(5000);
+  assert.equal(page.toasted(), 'Codex is already up to date (1.1.0).');
+  assert.equal(page.said(), page.toasted());
+});
+
+test('CLI wait ended by a new tested major says so, though the row can still update', async t => {
+  const waiting = { since: '2026-12-30T11:34:00Z' };
+  const page = waitingCli(t, [
+    cliFixture('opencode', 'opencode-go', { status: 'waiting', waiting, installed: '1.19.6', latest: '1.20.0' }),
+    cliFixture('claude', 'claude', { status: 'waiting', waiting }),
+    cliFixture('agy', 'agy', { method: 'self', status: 'waiting', waiting, latest: undefined, behind: false, error: 'Self-update failed' }),
+  ]);
+  await page.ui.evaluate('readCliVersions()');
+  // A minor update and a failed self-update cancelled elsewhere can still update too, and give no reason.
+  page.set('claude', { status: 'idle', waiting: undefined });
+  page.set('agy', { status: 'idle', waiting: undefined });
+  await page.step(5000);
+  assert.equal(page.toasted(), undefined);
+  assert.equal(page.said(), undefined);
+
+  page.set('opencode', { status: 'idle', waiting: undefined, latest: '2.4.3', major: true, tested: true });
+  await page.step(5000);
+  assert.equal(page.toasted(), 'OpenCode Go stopped waiting. 2.4.3 is a major update.');
+  assert.equal(page.said(), page.toasted());
+  assert.match(nodeText(page.row('opencode')), /1\.19\.6 → 2\.4\.3 Major Tested with Switchboard Update ✕$/);
+});
+
+test('CLI Update all leaves waiting CLIs to finish by themselves, and Cancel works while it runs', async t => {
+  const page = waitingCli(t, [
+    cliFixture('claude', 'claude', { activeRuns: [cliRun('a', 'claude')] }),
+    cliFixture('codex', 'codex', { activeRuns: [cliRun('b', 'codex')] }),
+    cliFixture('agy', 'agy'),
+  ]);
+  await page.ui.evaluate('readCliVersions()');
+  await page.click('cli-all');
+  assert.deepEqual(page.server.posts.map(([, { tool }]) => tool), ['claude', 'codex', 'agy']);
+  assert.match(nodeText(page.row('claude')), /Waiting for 1 Switchboard run/);
+  assert.equal(page.row('agy').attrs['aria-busy'], 'true');
+  const now = page.ui.byId('cli-now-claude');
+  assert.equal(now.attrs['aria-disabled'], 'true');
+  assert.equal(now.attrs.title, 'Wait for Update all to finish.');
+
+  await page.click('cli-act-codex');
+  assert.deepEqual(page.server.posts.at(-1), ['cli-update-cancel', { tool: 'codex' }]);
+  assert.match(nodeText(page.row('codex')), /1\.1\.0 Update ✕$/);
+
+  page.set('agy', { status: 'done', installed: '1.1.0', behind: false, canUpdate: false, result: cliDone('1.0.0', '1.1.0', '2026-12-30T12:01:00Z') });
+  await page.step(2000);
+  assert.equal(page.toasted(), '1 updated · 1 waiting');
+  assert.equal(page.said(), '1 updated · 1 waiting');
+  assert.equal(page.ui.byId('cli-all').children[0], 'Update all (1)');
+  assert.equal(page.ui.byId('cli-now-claude').attrs['aria-disabled'], undefined);
 });
 
 test('Analytics records provider switch when preflight outage skips primary and fallback completes', async t => {

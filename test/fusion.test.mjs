@@ -41,7 +41,8 @@ function fixture(t, accounts, { routes, fusion, ...rest } = {}) {
   return { root, cwd, config, configPath: join(root, 'config', 'switchboard', 'config.json'), home: id => join(root, 'config', 'switchboard', id) };
 }
 
-const jsonl = path => existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+// A poll can catch a fake CLI between creating the file and writing to it, so read only finished lines.
+const jsonl = path => existsSync(path) ? readFileSync(path, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line)) : [];
 const turns = f => jsonl(join(f.cwd, 'fusion.jsonl'));
 
 const allProviders = [account('claude'), account('codex', 'codex'), account('go', 'opencode-go'), account('agy', 'agy')];
