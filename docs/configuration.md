@@ -268,8 +268,22 @@ Switchboard started with (or `~/.homebrew` when it's unset), not from the
 OpenCode account folder, so a tap you trust in Terminal is trusted for the
 update too.
 
-Switchboard asks for confirmation when a Switchboard run is using that provider.
-Running tasks continue, and new attempts on the provider wait for the update.
+When Switchboard runs are using that provider, **Update** lists them and asks
+when to update:
+
+- **Update when runs finish** holds the update until the provider has had no
+  Switchboard runs for about 30 seconds, then installs it. You can close the
+  page. The row shows **Waiting**, with **Cancel** and **Update now**. The wait
+  continues after the settings server restarts, but nothing is installed while
+  the server is stopped.
+- **Update anyway** starts now. Running tasks continue, and new attempts on the
+  provider wait for the update.
+
+**Update all** leaves a CLI with Switchboard runs waiting in the same way and
+moves on to the next. A tested major version is confirmed before the wait
+starts. If a different major version comes out during the wait, the wait ends
+without installing it. An untested major version is never installed.
+
 CLIs started outside Switchboard are outside this check.
 
 ## Settings server environment
