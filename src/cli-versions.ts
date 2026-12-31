@@ -9,7 +9,8 @@ import { absoluteAccount } from './config.js';
 import { childCwd, childPath, resolveExecutable } from './executables.js';
 import { createStreamRedactor, redact } from './redact.js';
 import {
-  activeRuns, clearUpdating, cliUpdateTimeoutMs, markUpdating, statePath, updatingProvider, type ActiveRun,
+  activeRuns, clearUpdating, cliUpdateTimeoutMs, markUpdating, readRuns, statePath, updatingProvider,
+  type ActiveRun, type RunLog,
 } from './state.js';
 import { atomicJson, readPrivate, withLock } from './storage.js';
 import type { Account, Config, Provider } from './types.js';
@@ -439,6 +440,26 @@ function usesProvider(run: ActiveRun, provider: Provider) {
   return !run.provider || run.provider === provider;
 }
 
+/** When a finished run last used the provider, or undefined if it never did. */
+function lastUse({ attempts, ended }: Pick<RunLog, 'attempts' | 'ended'>, provider: Provider): string | undefined {
+  // Like an active run, one that never picked a provider counts for all of them.
+  if (!attempts.length) return ended;
+  // An attempt holds its provider until the next one launches, and the last attempt until the run ends.
+  const last = attempts.findLastIndex(attempt => attempt.provider === provider);
+  return last === -1 ? undefined : attempts.slice(last + 1).find(attempt => attempt.started)?.started ?? ended;
+}
+
+// Finds runs too short for a pass to have seen. A run is logged before it stops being active, so read activeRuns() first.
+function usedWithin(provider: Provider, ms: number) {
+  const now = Date.now();
+  return readRuns(Number.MAX_SAFE_INTEGER, { readOnly: true, logOrder: true })
+    .flatMap(run => [run, ...run.fusion?.members ?? []])
+    .some(run => {
+      const age = now - Date.parse(lastUse(run, provider) ?? '');
+      return age >= 0 && age < ms;
+    });
+}
+
 const alreadyUpdating = { status: 409, data: { error: 'A CLI update is already running for this provider' } };
 
 export function cliVersions(lookup: LatestLookup = lookupLatest, onUpgrade?: (provider: Provider) => void) {
@@ -518,7 +539,8 @@ export function cliVersions(lookup: LatestLookup = lookupLatest, onUpgrade?: (pr
     if (!canUpdate) return { status: 400, data: { error: 'This CLI update is unavailable.' } };
     if (major && !confirmMajor) return { status: 400, data: { error: 'Confirm the major update first.' } };
     return startUpdate(reading, isCurrent, async activeRuns => {
-      if (activeRuns.length && whenIdle) {
+      // Asking again keeps a wait that is only seeing out its quiet time.
+      if (whenIdle && (activeRuns.length || readWaits().some(wait => isWaitFor(wait, reading.tool)))) {
         const { since } = await saveWait(reading.tool, major ? latestMajor(reading) : undefined);
         return { status: 202, data: { tool, waiting: { since }, activeRuns } };
       }
@@ -644,7 +666,8 @@ export function cliVersions(lookup: LatestLookup = lookupLatest, onUpgrade?: (pr
       const gone = waits.filter(wait => !waiting.some(item => item.wait === wait));
       if (gone.length) await removeWaits(wait => gone.some(item => isDeepStrictEqual(item, wait)));
 
-      const due = waiting.filter(({ provider }) => now - (quietSince.get(provider) ?? now) >= quietMs);
+      const due = waiting.filter(({ provider }) =>
+        now - (quietSince.get(provider) ?? now) >= quietMs && !usedWithin(provider, quietMs));
       if (!due.length) return;
       const { readings } = await check(config.accounts, freshMs);
       for (const { wait, provider } of due) {
@@ -661,7 +684,7 @@ export function cliVersions(lookup: LatestLookup = lookupLatest, onUpgrade?: (pr
         }
         await startUpdate(reading, () => !closed && read().revision === revision, async activeRuns => {
           if (activeRuns.length) quietSince.delete(provider);
-          return activeRuns.length || !await claim() ? 'held' : undefined;
+          return activeRuns.length || usedWithin(provider, quietMs) || !await claim() ? 'held' : undefined;
         });
         return;
       }

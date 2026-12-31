@@ -14,7 +14,7 @@ import { fakeAgySignIn } from './fixtures/agy.mjs';
 import { brewFailure, detectMethod, lookupLatest, plainTerminalText } from '../dist/cli-versions.js';
 import { saveConfig } from '../dist/config.js';
 import { runClass } from '../dist/router.js';
-import { activeRuns, statePath } from '../dist/state.js';
+import { activeRuns, appendRun, statePath } from '../dist/state.js';
 import { atomicJson } from '../dist/storage.js';
 import { createUiServer } from '../dist/ui/server.js';
 
@@ -839,6 +839,86 @@ test('CLI update wait restarts its quiet time for a new run, even one with no pr
   await until(() => launches().length);
   assert.ok(performance.now() - ended >= quietMs);
   await until(() => row(server), row => row.status === 'done');
+});
+
+// Logs a finished run without an active entry, like one that started and ended between two passes.
+async function logRun(attempts, fields = {}) {
+  const ended = new Date().toISOString();
+  await appendRun({ run: `r_${Math.random().toString(36).slice(2)}`, class: 'coding', platform: 'cli', started: ended, ended,
+    outcome: 'ok', attempts: attempts.map(attempt => ({ account: attempt.provider, model: 'haiku', effort: 'low', outcome: 'ok', reason: '', ...attempt })),
+    ...fields });
+  return Date.parse(ended);
+}
+
+for (const { name, attempts, fields } of [
+  { name: 'a run', attempts: [{ provider: 'claude' }] },
+  { name: 'a run that skipped it and then failed', attempts: [{ provider: 'claude', outcome: 'skipped' }, { provider: 'codex', outcome: 'skipped' }] },
+  { name: 'a run that never picked a provider', attempts: [] },
+  { name: 'a team member', attempts: [{ provider: 'codex' }], fields: () => ({ fusion: { mode: 'panel', result: 'full', members: [
+    { role: 'member', outcome: 'ok', reason: '', started: new Date().toISOString(), ended: new Date().toISOString(), attempts: [{ provider: 'claude' }] },
+  ] } }) },
+]) {
+  test(`CLI update wait restarts its quiet time for ${name} that no pass saw`, async t => {
+    const { install, launches } = waitFixture(t);
+    saveConfig({ version: 1, classes: [], accounts: [install('claude')] });
+    const quietMs = 600;
+    let during;
+    const server = await serve(t, async () => {
+      await during?.();
+      return npm('1.1.0');
+    }, { ...quick, quietMs });
+    const run = startRun('first', { provider: 'claude', account: 'claude' });
+    await waitFor(server, 'claude');
+    let ended;
+    // The second run lands after the quiet time was checked, during the version check.
+    during = async () => {
+      during = undefined;
+      ended = await logRun(attempts, fields?.());
+    };
+    run.end();
+    await delay(quietMs / 2);
+    const first = await logRun(attempts, fields?.());
+    await until(() => ended);
+    assert.ok(ended - first >= quietMs);
+    await until(() => launches().length);
+    assert.ok(Date.now() - ended >= quietMs);
+    await until(() => row(server), row => row.status === 'done');
+    assert.deepEqual(launches(), ['claude update']);
+  });
+}
+
+test('CLI update wait is not held up by runs that finished on another provider', async t => {
+  const { install, launches } = waitFixture(t);
+  saveConfig({ version: 1, classes: [], accounts: [install('claude')] });
+  const server = await serve(t, async () => npm('1.1.0'), quick);
+  const run = startRun('first', { provider: 'claude', account: 'claude' });
+  await waitFor(server, 'claude');
+  run.end();
+  const earlier = new Date(Date.now() - 60_000).toISOString();
+  await until(async () => {
+    await logRun([{ provider: 'claude', outcome: 'skipped' }, { provider: 'codex', started: earlier }]);
+    return launches().length;
+  });
+  await until(() => row(server), row => row.status === 'done');
+});
+
+test('CLI update wait is kept when it is requested again during the quiet time', async t => {
+  const { install, launches } = waitFixture(t);
+  const go = install('opencode-go', { installed: '1.19.6', next: '2.4.3' });
+  saveConfig({ version: 1, classes: [], accounts: [go] });
+  let release = '1.20.0';
+  const server = await serve(t, async () => npm(release), { ...quick, quietMs: 1500 });
+  const run = startRun('running', { provider: 'opencode-go', account: 'opencode-go' });
+  const { waiting } = await waitFor(server, 'opencode');
+  run.end();
+  release = '2.4.3';
+  await server.versions('POST');
+  assert.deepEqual(await waitFor(server, 'opencode', { confirmMajor: true }), { tool: 'opencode', waiting, activeRuns: [] });
+  assert.equal((await row(server, 'opencode')).status, 'waiting');
+  assert.deepEqual(launches(), []);
+  assert.deepEqual(savedWaits().map(wait => [wait.since, wait.confirmedMajor]), [[waiting.since, '2']]);
+  await until(() => row(server, 'opencode'), row => row.status === 'done');
+  assert.deepEqual(launches(), ['opencode-go upgrade --major']);
 });
 
 test('CLI update wait stays when a run or a config change lands during the version check', async t => {
