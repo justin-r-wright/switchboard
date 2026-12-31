@@ -91,9 +91,9 @@ input.big{height:40px;font:600 var(--fs-5) var(--font-mono);padding:0 var(--s3)}
 .chip{--c:var(--muted);justify-self:start;align-self:center;display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:var(--r-pill);font-size:var(--fs-1);font-weight:500;white-space:nowrap;color:var(--c);background:color-mix(in srgb,var(--c) 12%,var(--surface))}
 .chip::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
 .chip.nodot::before{display:none}
-.chip.ok{--c:var(--ok)} .chip.warn{--c:var(--warn)} .chip.risk{--c:var(--risk)} .chip.acc{--c:var(--accent)}
+.chip.ok{--c:var(--ok)} .chip.warn{--c:var(--warn)} .chip.risk{--c:var(--risk)} .chip:is(.acc,.wait){--c:var(--accent)}
 .chip.todo{--c:var(--warn)}
-.chip.todo::before{flex:none;width:7px;height:7px;background:transparent;box-shadow:inset 0 0 0 1.5px currentColor}
+.chip:is(.todo,.wait)::before{flex:none;width:7px;height:7px;background:transparent;box-shadow:inset 0 0 0 1.5px currentColor}
 .chip.tag{--c:var(--fg);background:var(--surface-2)} .chip.tag::before{display:none}
 .chip.tag.muted{--c:var(--muted)}
 .chip{max-width:100%} .chip>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -119,9 +119,10 @@ input.big{height:40px;font:600 var(--fs-5) var(--font-mono);padding:0 var(--s3)}
 .savebar{position:sticky;bottom:0;display:flex;align-items:center;gap:var(--s3);padding:var(--s3) var(--s5);background:var(--surface);border-top:1px solid var(--line);box-shadow:var(--shadow-1);z-index:2}
 html:has(#savebar:not([hidden])){scroll-padding-bottom:72px}
 .savebar .sp{flex:1}
-.toast{position:fixed;left:50%;translate:-50% 0;bottom:var(--s5);z-index:3;white-space:nowrap;display:flex;gap:var(--s2);align-items:center;padding:var(--s2) var(--s3);background:var(--fg);color:var(--bg);border-radius:var(--r1);font-size:var(--fs-2);box-shadow:var(--shadow-1)}
+.toast{position:fixed;left:50%;translate:-50% 0;bottom:var(--s5);z-index:3;width:max-content;max-width:calc(100vw - 2*var(--s4));display:flex;gap:var(--s2);align-items:center;padding:var(--s2) var(--s3);background:var(--fg);color:var(--bg);border-radius:var(--r1);font-size:var(--fs-2);box-shadow:var(--shadow-1)}
 body:has(#savebar:not([hidden])) .toast{bottom:72px}
 .toast .undo{color:inherit;font-weight:600;text-decoration:underline}
+.toast :is(.undo,.undo-hint){flex:none;white-space:nowrap}
 
 /* Accounts */
 .alist{display:flex;flex-direction:column;gap:var(--s3)}
@@ -795,6 +796,7 @@ button[aria-pressed=true],button.btn[aria-pressed=true]{background:var(--accent-
 .cli-row>.btn{grid-area:a}
 .cli-row>.ib{grid-area:x}
 .cli-row[aria-busy=true]>.ib{visibility:hidden}
+.cli-acts{grid-area:a;display:flex;gap:var(--s2)}
 .cli-out{grid-area:o;display:grid;gap:var(--s2);margin-top:var(--s1)}
 .cli-out p{margin:0}
 .cli-out p code{color:var(--fg)}
@@ -802,12 +804,21 @@ button[aria-pressed=true],button.btn[aria-pressed=true]{background:var(--accent-
 .cli-out .between .btn{white-space:nowrap}
 .cli-log h3{font-family:var(--font-mono);font-weight:500;overflow-wrap:anywhere}
 .cli-log pre{max-height:200px;overflow:auto;user-select:text;font-size:var(--fs-1)}
-.cli-runs{list-style:none;margin:0;padding:0;max-height:min(240px,40dvh);overflow:auto;border:1px solid var(--line);border-radius:var(--r1)}
-.cli-runs li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) auto;gap:var(--s1) var(--s3);align-items:center;padding:var(--s2) var(--s3);font-size:var(--fs-2)}
+.cli-runs{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) auto;list-style:none;margin:0;padding:0;max-height:min(240px,40dvh);overflow:auto;border:1px solid var(--line);border-radius:var(--r1)}
+.cli-runs li{display:grid;grid-template-columns:subgrid;grid-column:1/-1;gap:var(--s1) var(--s3);align-items:center;padding:var(--s2) var(--s3);font-size:var(--fs-2)}
 .cli-runs li+li{border-top:1px solid var(--line)}
 .cli-runs b{font-weight:600;overflow-wrap:anywhere}
 .cli-runs .who{display:flex;align-items:center;gap:var(--s2);min-width:0}
-.cli-runs .when{color:var(--muted);font-size:var(--fs-1)}
+.cli-runs .when{color:var(--muted);font-size:var(--fs-1);text-align:right}
+.cli-choices{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s2) var(--s3);margin:0;font-size:var(--fs-2)}
+.cli-choices dt{font-weight:600}
+.cli-choices dd{margin:0;color:var(--muted)}
+.cli-major{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2)}
+.cli-major .small{flex-basis:100%}
+@media (min-width:641px) and (max-width:959px){
+  .cli-row.waiting{grid-template-areas:"t n v m m m" "t n v a a a"}
+  .cli-row.waiting .cli-acts{margin-top:var(--s1)}
+}
 @media (max-width:640px){
   .cli-head:has(#cli-all){display:grid;grid-template-columns:1fr 1fr}
   .cli-head:has(#cli-all)>span{justify-self:end;text-align:right}
@@ -815,7 +826,14 @@ button[aria-pressed=true],button.btn[aria-pressed=true]{background:var(--accent-
   .cli-row{grid-template-columns:24px minmax(0,1fr) auto 44px;grid-template-areas:"t n a x" "t v a x" ". m m m" ". o o o";gap:0 var(--s2);min-height:60px}
   .cli-row>.pv{align-self:start;margin-top:var(--s1)}
   .cli-note,.cli-out{margin-top:var(--s2)}
-  .cli-runs li{grid-template-columns:minmax(0,1fr) auto}
+  .cli-row.waiting{grid-template-areas:"t n n n" "t v v v" ". m m m" ". a a a"}
+  .cli-acts{margin-top:var(--s2)}
+  .cli-acts,.cli-cta{display:grid;grid-template-columns:1fr 1fr}
+  :is(.cli-acts,.cli-cta) .btn{justify-content:center;padding-inline:var(--s2)}
+  .cli-cta .btn:nth-child(3){grid-column:1/-1}
+  .cli-choices{grid-template-columns:minmax(0,1fr);gap:0}
+  .cli-choices dd+dt{margin-top:var(--s2)}
+  .cli-runs{grid-template-columns:minmax(0,1fr) auto}
   .cli-runs .who{grid-column:1/-1;grid-row:2}
 }
 
@@ -3054,6 +3072,7 @@ function updateAges() {
     const age = ageLabel(Number(node.dataset.usageAge));
     node.textContent = node.dataset.prefix === 'Usage from ' && age === 'just now' ? 'Usage just now' : node.dataset.prefix + age;
   });
+  document.querySelectorAll('[data-cli-wait]').forEach(node => { node.textContent = cliWaitLabel(Number(node.dataset.cliWait)); });
 }
 setInterval(updateAges, 1000);
 
@@ -3719,13 +3738,13 @@ document.addEventListener('click', event => {
   if (openMenu && !openMenu.trigger.parentElement.contains(event.target)) hideMenu();
 });
 
-function showDialog(title, content, trigger, fallbackFocusId, descriptionId) {
+function showDialog(title, content, trigger, fallbackFocusIds, descriptionId) {
   dialog.replaceChildren(el('div', { class: 'dlg' }, el('h2', { id: 'dialog-title' }, title), content));
   if (descriptionId) dialog.setAttribute('aria-describedby', descriptionId);
   dialog.showModal();
   dialog.addEventListener('close', () => {
     if (descriptionId) dialog.removeAttribute('aria-describedby');
-    const target = (trigger?.id ? byId(trigger.id) : trigger) ?? byId(fallbackFocusId);
+    const target = (trigger?.id ? byId(trigger.id) : trigger) ?? [fallbackFocusIds].flat().map(id => byId(id)).find(Boolean);
     if (target?.isConnected && !panel.contains(document.activeElement)) target.focus();
   }, { once: true });
 }
@@ -7148,6 +7167,7 @@ const cliPostErrors = new Map();
 const cliDismissing = new Map();
 const cliPendingUpdates = new Map();
 let cliTools = [], cliCheckedAt, cliChecking = false, cliPollTimer, cliReadGeneration = 0, cliBatch;
+let cliShown, refreshCliNow;
 
 function joinCliNames(names) {
   if (names.length <= 1) return names[0] ?? '';
@@ -7155,8 +7175,45 @@ function joinCliNames(names) {
   return `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 }
 
+// Two installs of one CLI are told apart by account. Text about runs uses the plain name: runs count per provider.
+function cliLabel(tool) {
+  const account = tool.tool.split(':')[1];
+  return account ? `${providers[tool.provider]} (${account})` : providers[tool.provider];
+}
+
+function cliWaitLabel(since) {
+  const age = ageLabel(since);
+  return age === 'just now' ? 'Waiting' : `Waiting ${age.replace(/ ago$/, '')}`;
+}
+
+// Whether a row's result came from an update that finished after this wait began.
+function cliFinishedSince(tool, { since }) {
+  return Date.parse(tool.result?.finishedAt) > Date.parse(since);
+}
+
+function cliUpToDate(tool, version) {
+  return `${cliLabel(tool)} is already up to date (${version}).`;
+}
+
+const cliUntestedMajor = "Switchboard hasn't been tested with this major version yet, so it won't run this update for you.";
+
+function cliTestedMajor(tool) {
+  return `Switchboard has been tested with ${providers[tool.provider]} ${tool.latest.split('.')[0]}.x.`;
+}
+
+// Why a waiting row can't offer Update now, or undefined when it can.
+function cliNowBlocked(tool) {
+  if (cliBatch) return 'Wait for Update all to finish.';
+  const updating = cliTools.find(row => row.provider === tool.provider && row.status === 'updating');
+  if (updating) return `Wait for the ${cliLabel(updating)} update to finish.`;
+  if (tool.canUpdate) return;
+  if (tool.error) return 'Available once the version check works.';
+  return tool.behind && tool.major ? cliUntestedMajor : cliUpToDate(tool, tool.installed);
+}
+
 function cliRowState(tool) {
   if (tool.status === 'updating') return 'updating';
+  if (tool.status === 'waiting') return 'waiting';
   if (tool.dismissed || tool.method === 'unknown' ||
       /^\d+\.\d+\.\d+-/.test(tool.latest ?? '')) return;
   if (cliHidden.has(tool.tool) && (!tool.canUpdate || !tool.installed)) return;
@@ -7174,7 +7231,7 @@ function cliEligibleTools() {
   return cliTools.filter(tool => {
     if (!tool.canUpdate || cliPendingUpdates.has(tool.tool)) return false;
     const state = cliRowState(tool);
-    return Boolean(state && state !== 'updating' && state !== 'done');
+    return Boolean(state && !['updating', 'waiting', 'done'].includes(state));
   });
 }
 
@@ -7192,9 +7249,9 @@ function cliRow(tool, state) {
     if (cliBatch) return;
     const trigger = event.currentTarget;
     if (tool.major) {
-      confirmCliMajor(`Update ${name} to ${latest}?`, [
+      confirmCliMajor(`Update ${cliLabel(tool)} to ${latest}?`, [
         `This is a major update (${installed} → ${latest}). Switchboard has been tested with ${name} ${latest.split('.')[0]}.x. Switchboard can't roll it back.`,
-      ], 'Update', trigger, () => void updateCli(tool, trigger, false, true));
+      ], 'Update', trigger, () => void updateCli(tool, trigger, { confirmMajor: true }));
     } else void updateCli(tool, trigger);
   };
   const updateAttrs = batchRunning
@@ -7206,16 +7263,43 @@ function cliRow(tool, state) {
       el('span', { title: `New ${name} runs wait until this finishes, up to 10 min. Running tasks keep going.` }, 'New runs wait'),
     ];
     action = act('Updating…', `Updating ${name}`, undefined, { 'aria-disabled': 'true' });
+  } else if (state === 'waiting') {
+    const label = cliLabel(tool);
+    const runs = tool.activeRuns.length;
+    const other = cliTools.find(row => row.status === 'updating');
+    const since = `Waiting since ${nowLabel(tool.waiting.since, true)}`;
+    const waitChip = look => el('span', { class: `chip ${look}`, title: since },
+      el('span', { 'data-cli-wait': Date.parse(tool.waiting.since) }, cliWaitLabel(Date.parse(tool.waiting.since))));
+    to = tool.behind ? latest : undefined;
+    if (runs) {
+      note = [waitChip('wait'), el('span', {
+        title: `Updates once ${name} has no Switchboard runs. You can close this page.`,
+      }, `for ${runs} Switchboard ${runs === 1 ? 'run' : 'runs'}`)];
+    } else if (tool.error && !tool.canUpdate) {
+      note = [waitChip('todo'), el('span', { title: tool.error }, "Couldn't check the version. Trying again.")];
+    } else if (other) {
+      note = [waitChip('wait'), el('span', {}, `for the ${cliLabel(other)} update to finish`)];
+    } else {
+      note = [chip('Starting soon', 'acc', `${since}. A new Switchboard run on ${name} makes it wait again.`),
+        el('span', {}, 'No Switchboard runs')];
+    }
+    if (tool.major) {
+      tone = 'warn';
+      note.push(chip('Major', 'warn', tool.canUpdate ? cliTestedMajor(tool) : cliUntestedMajor));
+    }
+    const blocked = cliNowBlocked(tool);
+    action = el('div', { class: 'cli-acts' },
+      act('Cancel', `Cancel the waiting ${label} update`, () => void cancelCliWait(tool), {
+        title: 'Cancels this update. Runs keep going.',
+      }),
+      button('Update now', blocked ? undefined : event => updateCliNowDialog(tool.tool, event.currentTarget), {
+        id: `cli-now-${tool.tool}`, 'aria-label': `Update ${label} now`,
+        'aria-disabled': blocked ? 'true' : undefined, title: blocked ?? 'Shows its Switchboard runs first.',
+      }));
   } else if (state === 'queued') {
     note = [chip('Queued', 'tag muted')];
   } else if (state === 'skipped') {
-    const skip = cliSkipped.get(tool.tool);
-    const reason = skip.alreadyUpdating
-      ? el('span', {}, 'Update already running')
-      : el('span', {
-        title: `Switchboard runs are using ${name}. Update lists them and lets you update anyway.`,
-      }, `${skip.activeRuns} active ${skip.activeRuns === 1 ? 'run' : 'runs'}`);
-    note = [chip('Skipped', 'warn'), reason];
+    note = [chip('Skipped', 'warn'), el('span', {}, 'Update already running')];
     action = act('Update', latest ? `Update ${name} to ${latest}` : `Update ${name}`, update, updateAttrs);
   } else if (state === 'done') {
     from = result.from;
@@ -7265,12 +7349,12 @@ function cliRow(tool, state) {
     output = el('div', { class: 'cli-out' }, fix, log);
   } else if (state === 'major') {
     tone = 'warn';
-    note = [chip('Major', 'warn', "Switchboard hasn't been tested with this major version yet, so it won't run this update for you."),
+    note = [chip('Major', 'warn', cliUntestedMajor),
       el('span', {}, 'Not yet tested with Switchboard. Update manually when ready: ', el('code', {}, updateCommand))];
     action = act('Copy', `Copy ${updateCommand}`, () => void copy(updateCommand, 'Command copied.'));
   } else if (state === 'major-tested') {
     tone = 'warn';
-    note = [chip('Major', 'warn', `Switchboard has been tested with ${name} ${latest.split('.')[0]}.x.`),
+    note = [chip('Major', 'warn', cliTestedMajor(tool)),
       el('span', {}, 'Tested with Switchboard')];
     action = act('Update', `Update ${name} to ${latest}`, update, updateAttrs);
   } else if (state === 'error') {
@@ -7281,9 +7365,10 @@ function cliRow(tool, state) {
     action = act('Update', latest ? `Update ${name} to ${latest}` : `Update ${name}`, update, updateAttrs);
   }
   const version = state !== 'error' ? latest ?? installed : undefined;
-  const dismiss = icon('✕', `Dismiss ${name}${version ? ' ' + version : ''}`,
+  // Beside Cancel, a ✕ would read as a second cancel, but it also hides the version until the next release.
+  const dismiss = state !== 'waiting' && icon('✕', `Dismiss ${name}${version ? ' ' + version : ''}`,
     () => { if (!busy) void dismissCli(tool, version); }, { id: `cli-x-${tool.tool}` });
-  return el('li', { class: 'cli-row', 'data-cli-tool': tool.tool, 'aria-busy': busy ? 'true' : undefined },
+  return el('li', { class: state === 'waiting' ? 'cli-row waiting' : 'cli-row', 'data-cli-tool': tool.tool, 'aria-busy': busy ? 'true' : undefined },
     tile(provider, false, true),
     el('span', { class: 'cli-name', title: tool.bin }, name, account && el('small', {}, account)),
     el('span', { class: `cli-ver ${tone}`, title: cliVersionSources[tool.method] }, from ?? '—',
@@ -7293,6 +7378,21 @@ function cliRow(tool, state) {
 
 function renderCliUpdates() {
   if (expired) return;
+  // Rebuilding replaces every button and loses a press that's under way, so only rebuild when the list shows
+  // something new. Ages tick in place, and only the number of runs shows here.
+  const shown = JSON.stringify([
+    cliTools.map(({ activeRuns, ...tool }) => [tool, activeRuns?.length, cliRowState(tool)]),
+    cliCheckedAt, cliChecking, cliBatch && [cliBatch.index, cliBatch.total],
+    [...cliPendingUpdates.keys()], [...cliSkipped], [...cliPostErrors],
+  ]);
+  if (shown !== cliShown) {
+    cliShown = shown;
+    renderCliList();
+  }
+  refreshCliNow?.();
+}
+
+function renderCliList() {
   const active = document.activeElement;
   const hadFocus = cliUpdates.contains(active);
   const activeRow = hadFocus ? active.closest('.cli-row') : null;
@@ -7318,13 +7418,9 @@ function renderCliUpdates() {
         title: `Wait for the ${providers[updating.provider]} update to finish.`,
       });
     } else {
-      const names = eligible.map(tool => {
-        const account = tool.tool.split(':')[1];
-        return account ? `${providers[tool.provider]} (${account})` : providers[tool.provider];
-      });
       updateAllButton = button(`Update all (${count})`, event => updateAllClis(event.currentTarget), {
         class: 'btn sm pri', id: 'cli-all', 'aria-label': ariaLabel,
-        title: `Updates ${joinCliNames(names)}, one at a time. Skips untested major updates and CLIs with active runs.`,
+        title: `Updates ${joinCliNames(eligible.map(cliLabel))}, one at a time. Any with Switchboard runs wait until those finish. Skips untested major updates.`,
       });
     }
   }
@@ -7387,9 +7483,10 @@ function openCliLogs(previous) {
 
 function scheduleCliPoll() {
   clearTimeout(cliPollTimer);
-  if (!expired && cliTools.some(tool => tool.status === 'updating')) {
-    cliPollTimer = setTimeout(() => void readCliVersions(), 2000);
-  }
+  if (expired) return;
+  const delay = cliTools.some(tool => tool.status === 'updating') ? 2000
+    : cliTools.some(tool => tool.status === 'waiting') ? 5000 : undefined;
+  if (delay) cliPollTimer = setTimeout(() => void readCliVersions(), delay);
 }
 
 async function readCliVersions(force = false) {
@@ -7404,8 +7501,9 @@ async function readCliVersions(force = false) {
   try {
     const snapshot = await api('cli-versions', { method: force ? 'POST' : 'GET' });
     if (expired || generation !== cliReadGeneration) return;
-    const messages = [];
+    const messages = [], toasts = new Map();
     for (const tool of snapshot.tools) {
+      const previous = cliTools.find(row => row.tool === tool.tool);
       if (tool.status === 'updating' || tool.status === 'done' || !tool.canUpdate || tool.dismissed) {
         cliSkipped.delete(tool.tool);
         cliPostErrors.delete(tool.tool);
@@ -7413,21 +7511,46 @@ async function readCliVersions(force = false) {
         if (cliSkipped.get(tool.tool)?.previousFailedAt !== tool.result?.finishedAt) cliSkipped.delete(tool.tool);
         if (cliPostErrors.get(tool.tool)?.previousFailedAt !== tool.result?.finishedAt) cliPostErrors.delete(tool.tool);
       }
-      if (!cliTools.some(previous => previous.tool === tool.tool && previous.status === 'updating')) continue;
-      const name = providers[tool.provider];
-      if (tool.status === 'failed') {
-        messages.push(`${name} update failed.`);
-        if (cliBatch?.current === tool.tool) batchOutcome = 'failed';
+      if (tool.status === 'waiting') {
+        // The version this wait began with, to tell later whether a new major ended it.
+        tool.waitedFor = (previous?.waiting?.since === tool.waiting.since ? previous.waitedFor : undefined) ?? tool.latest;
+        continue;
       }
-      if (tool.status === 'done') {
+      if (previous?.status !== 'updating' && previous?.status !== 'waiting') continue;
+      const label = cliLabel(tool);
+      if (tool.status === 'updating') {
+        if (previous.status === 'waiting') messages.push(`Updating ${label}.`);
+        continue;
+      }
+      const inBatch = cliBatch?.current === tool.tool || cliBatch?.waiting.has(tool.tool);
+      const settle = outcome => {
+        if (cliBatch?.current === tool.tool) batchOutcome = outcome;
+        else if (cliBatch?.waiting.delete(tool.tool)) cliBatch.counts[outcome]++;
+      };
+      const upToDate = version => {
+        const message = cliUpToDate(tool, version);
+        if (!inBatch) toasts.set(tool.tool, message);
+        messages.push(message);
+        settle('upToDate');
+      };
+      // When a wait ends without an update, the row goes back to an older result. That one isn't news.
+      const isNew = !previous.waiting || cliFinishedSince(tool, previous.waiting);
+      if (isNew && tool.status === 'failed') {
+        messages.push(`${label} update failed.`);
+        settle('failed');
+      } else if (isNew && tool.status === 'done') {
         const { from, to } = tool.result;
-        if (from !== undefined && from === to) {
-          if (!cliBatch) toast(`${name} is already up to date (${to}).`);
-          messages.push(`${name} is already up to date.`);
-          if (cliBatch?.current === tool.tool) batchOutcome = 'upToDate';
-        } else {
-          messages.push(to ? `${name} updated to ${to}.` : `${name} updated.`);
-          if (cliBatch?.current === tool.tool) batchOutcome = 'updated';
+        if (from !== undefined && from === to) upToDate(to);
+        else {
+          messages.push(to ? `${label} updated to ${to}.` : `${label} updated.`);
+          settle('updated');
+        }
+      } else if (previous.status === 'waiting') {
+        if (!tool.behind && !tool.canUpdate && !tool.error) upToDate(tool.installed);
+        else if (tool.behind && tool.major && previous.waitedFor && previous.waitedFor.split('.')[0] !== tool.latest.split('.')[0]) {
+          const message = `${label} stopped waiting. ${tool.latest} is a major update.`;
+          toasts.set(tool.tool, message);
+          messages.push(message);
         }
       }
     }
@@ -7437,7 +7560,9 @@ async function readCliVersions(force = false) {
     }
     cliTools = snapshot.tools;
     cliCheckedAt = snapshot.checkedAt;
+    if (toasts.size) toast([...toasts.values()].join(' '));
     if (messages.length) announce(messages.join(' '));
+    return toasts;
   } catch {
     if (!expired && force) toast("Couldn't check for CLI updates.");
   } finally {
@@ -7463,32 +7588,114 @@ function confirmCliMajor(title, messages, label, trigger, action) {
   cancel.focus();
 }
 
+function cliRunSummary(tool, runs) {
+  // A run that hasn't picked an account yet may end up on another provider, so it isn't using this one.
+  const starting = runs.filter(run => !run.provider).length;
+  const using = runs.length - starting;
+  const count = number => `${number || 'No'} Switchboard ${number === 1 ? 'run is' : 'runs are'}`;
+  if (starting && !using) return `${count(starting)} starting.`;
+  return `${count(using)} using ${providers[tool.provider]}.` +
+    (starting ? ` ${starting} more ${starting === 1 ? 'is' : 'are'} starting.` : '');
+}
+
+function cliRunItems(runs) {
+  return [...runs].sort((a, b) => Date.parse(a.started) - Date.parse(b.started)).map(run => {
+    const who = run.provider
+      ? [tile(run.provider, true, true), el('span', { class: 'mono break' }, run.account)]
+      : chip('Starting', 'tag muted', "Hasn't started on an account yet");
+    return el('li', {}, el('b', {}, run.class), el('span', { class: 'who' }, who),
+      el('span', { class: 'when num', title: nowLabel(run.started, true),
+        'data-usage-age': Date.parse(run.started), 'data-prefix': 'Started ' },
+      `Started ${ageLabel(Date.parse(run.started))}`));
+  });
+}
+
 function updateCliDialog(tool, runs, trigger, confirmMajor) {
-  const name = providers[tool.provider];
   const cancel = button('Cancel', () => dialog.close(), { autofocus: true });
-  const confirm = button('Update anyway', () => {
+  const choose = (text, choice, attrs) => button(text, () => {
     dialog.close();
-    void updateCli(tool, trigger, true, confirmMajor);
-  }, { class: 'btn pri' });
-  showDialog(`Update ${name} anyway?`, [
-    el('p', { id: 'cli-run-summary' }, `${runs.length} Switchboard ${runs.length === 1 ? 'run is' : 'runs are'} using ${name}.`),
-    el('ul', { class: 'cli-runs' }, [...runs].sort((a, b) => Date.parse(a.started) - Date.parse(b.started)).map(run => {
-      const who = run.provider
-        ? [tile(run.provider, true, true), el('span', { class: 'mono break' }, run.account)]
-        : chip('Starting', 'tag muted', "Hasn't started on an account yet");
-      return el('li', {}, el('b', {}, run.class), el('span', { class: 'who' }, who),
-        el('span', { class: 'when num', title: nowLabel(run.started, true),
-          'data-usage-age': Date.parse(run.started), 'data-prefix': 'Started ' },
-        `Started ${ageLabel(Date.parse(run.started))}`));
-    })),
-    el('p', {}, `Running tasks keep going. New ${name} tasks wait until the update finishes.`),
+    void updateCli(tool, trigger, { ...choice, confirmMajor });
+  }, attrs);
+  showDialog(`When should ${cliLabel(tool)} update?`, [
+    el('p', { id: 'cli-run-summary' }, cliRunSummary(tool, runs)),
+    el('ul', { class: 'cli-runs' }, cliRunItems(runs)),
+    el('dl', { class: 'cli-choices' },
+      el('dt', {}, 'When runs finish'), el('dd', {}, 'Starts by itself. You can close this page.'),
+      el('dt', {}, 'Now'), el('dd', {}, 'Current runs keep going. New ones wait.')),
     el('p', { class: 'meta muted' }, 'Only runs started by Switchboard are listed.'),
-    el('div', { class: 'row cta' }, cancel, confirm),
+    el('div', { class: 'row cta cli-cta' }, cancel, choose('Update anyway', { confirmActive: true }),
+      choose('Update when runs finish', { whenIdle: true }, { class: 'btn pri' })),
   ], trigger, 'cli-check', 'cli-run-summary');
   cancel.focus();
 }
 
-async function updateCli(tool, trigger, confirmActive = false, confirmMajor = false) {
+// Update now on a waiting row. It stays live while it's open, and confirms only the runs and major it shows.
+function updateCliNowDialog(id, trigger) {
+  let tool, shown;
+  const major = el('div', { class: 'cli-major', id: 'cli-now-major' });
+  const summary = el('p', { id: 'cli-run-summary' });
+  const list = el('ul', { class: 'cli-runs' });
+  const effect = el('p', { class: 'small' });
+  const note = el('p', { class: 'meta muted' }, 'Only runs started by Switchboard are listed.');
+  const keep = button('Keep waiting', () => dialog.close(), { autofocus: true });
+  const confirm = button('', () => {
+    dialog.close();
+    void updateCli(tool, trigger, { confirmActive: tool.activeRuns.length > 0, confirmMajor: Boolean(tool.major) });
+  }, { class: 'btn pri' });
+  const refresh = () => {
+    tool = cliTools.find(row => row.tool === id);
+    const { activeRuns: runs, installed, latest } = tool;
+    const next = JSON.stringify([runs, installed, latest, tool.major]);
+    if (next === shown) return;
+    shown = next;
+    major.hidden = !tool.major;
+    major.replaceChildren(...(tool.major ? [chip('Major', 'warn', cliTestedMajor(tool)),
+      el('span', { class: 'cli-ver warn' }, installed, ' ', el('span', { class: 'ar' }, '→'), ' ', el('b', {}, latest)),
+      el('span', { class: 'small muted' }, "Tested with Switchboard. Switchboard can't roll it back.")] : []));
+    summary.textContent = cliRunSummary(tool, runs);
+    list.hidden = note.hidden = !runs.length;
+    list.replaceChildren(...cliRunItems(runs));
+    effect.textContent = runs.length ? 'Current runs keep going. New ones wait until it finishes.' : 'New runs wait until it finishes.';
+    confirm.textContent = runs.length ? 'Update anyway' : 'Update now';
+  };
+  refresh();
+  showDialog(`Update ${cliLabel(tool)} now?`, [major, summary, list, effect, note,
+    el('div', { class: 'row cta cli-cta' }, keep, confirm)],
+  trigger, [`cli-act-${id}`, `cli-x-${id}`, 'cli-check'], 'cli-now-major cli-run-summary');
+  keep.focus();
+  refreshCliNow = () => {
+    if (!dialog.open || !dialog.contains(confirm)) {
+      refreshCliNow = undefined;
+      return;
+    }
+    const row = cliTools.find(row => row.tool === id);
+    if (row?.status !== 'waiting' || cliNowBlocked(row)) dialog.close();
+    else refresh();
+  };
+}
+
+function changeCliRow(id, change) {
+  cliTools = cliTools.map(row => row.tool === id ? { ...row, ...change } : row);
+}
+
+// The server either started the update or is holding it until the runs finish.
+function acceptCliUpdate(tool, { waiting, activeRuns }) {
+  const { tool: id } = tool;
+  cliReadGeneration++;
+  cliSkipped.delete(id);
+  // Cancelling a wait goes back to what the row showed before, so an earlier failure stays until an update starts.
+  if (waiting) changeCliRow(id, { status: 'waiting', waiting, activeRuns, waitedFor: tool.latest, result: undefined });
+  else {
+    cliPostErrors.delete(id);
+    changeCliRow(id, { status: 'updating' });
+  }
+  cliPendingUpdates.delete(id);
+  renderCliUpdates();
+  announce(waiting ? `${cliLabel(tool)} will update when its Switchboard runs finish.` : `Updating ${cliLabel(tool)}.`);
+  scheduleCliPoll();
+}
+
+async function updateCli(tool, trigger, { confirmActive = false, confirmMajor = false, whenIdle = false } = {}) {
   const { tool: id, provider } = tool;
   if (expired || cliBatch || cliRequests.has(id) || cliTools.some(row => row.tool === id && row.status === 'updating')) return;
   cliRequests.add(id);
@@ -7496,23 +7703,24 @@ async function updateCli(tool, trigger, confirmActive = false, confirmMajor = fa
   renderCliUpdates();
   const name = providers[provider];
   try {
-    await api('cli-update', { method: 'POST', data: { tool: id, confirmActive, confirmMajor } });
+    const answer = await api('cli-update', { method: 'POST',
+      data: whenIdle ? { tool: id, whenIdle, confirmMajor } : { tool: id, confirmActive, confirmMajor } });
     if (expired) return;
-    cliSkipped.delete(id);
-    cliPostErrors.delete(id);
-    cliReadGeneration++;
-    cliTools = cliTools.map(row => row.tool === id ? { ...row, status: 'updating' } : row);
-    cliPendingUpdates.delete(id);
-    renderCliUpdates();
-    announce(`Updating ${name}.`);
-    scheduleCliPoll();
+    acceptCliUpdate(tool, answer);
   } catch (error) {
     if (expired) return;
     cliPendingUpdates.delete(id);
     renderCliUpdates();
     if (error.status === 409 && Array.isArray(error.activeRuns)) {
-      if (!dialog.open) updateCliDialog(tool, error.activeRuns, trigger, confirmMajor);
-      else toast(`Close the open dialog to confirm the ${name} update.`);
+      if (dialog.open) toast(`Close the open dialog to confirm the ${cliLabel(tool)} update.`);
+      else if (cliTools.some(row => row.tool === id && row.status === 'waiting')) {
+        // A run started as Update now was pressed. The wait still stands, so show that run and ask again.
+        cliReadGeneration++;
+        changeCliRow(id, { activeRuns: error.activeRuns });
+        renderCliUpdates();
+        updateCliNowDialog(id, trigger);
+        scheduleCliPoll();
+      } else updateCliDialog(tool, error.activeRuns, trigger, confirmMajor);
     } else if (error.status === 409) {
       toast(`${name} is already updating.`);
       void readCliVersions();
@@ -7520,6 +7728,37 @@ async function updateCli(tool, trigger, confirmActive = false, confirmMajor = fa
   } finally {
     cliRequests.delete(id);
     if (cliPendingUpdates.delete(id) && !expired) renderCliUpdates();
+  }
+}
+
+async function cancelCliWait(tool) {
+  const { tool: id } = tool;
+  if (expired || cliRequests.has(id)) return;
+  cliRequests.add(id);
+  try {
+    await api('cli-update-cancel', { method: 'POST', data: { tool: id } });
+    if (expired) return;
+    changeCliRow(id, { status: 'idle', waiting: undefined, waitedFor: undefined });
+    announce(`${cliLabel(tool)} update cancelled.`);
+    // Only the server knows whether an earlier update failed, so read the row it goes back to.
+    await readCliVersions();
+  } catch (error) {
+    if (expired) return;
+    if (error.status === 409) {
+      // Nothing was waiting: the update may have started, or the wait ended some other way. The refresh tells which.
+      const explained = await readCliVersions();
+      if (expired || explained?.has(id)) return;
+      const row = cliTools.find(row => row.tool === id);
+      const finished = Boolean(row) && cliFinishedSince(row, tool.waiting);
+      const message = finished || row?.status === 'updating'
+        ? `Too late to cancel. The ${cliLabel(tool)} update has started.`
+        : `The ${cliLabel(tool)} update is no longer waiting.`;
+      toast(message);
+      // A finished update has already been announced with its result.
+      if (!finished) announce(message);
+    } else toast(error.message);
+  } finally {
+    cliRequests.delete(id);
   }
 }
 
@@ -7548,6 +7787,7 @@ async function runCliBatch(eligible) {
     index: 0,
     current: undefined,
     counts: { updated: 0, upToDate: 0, failed: 0, skipped: 0 },
+    waiting: new Set(),
     waiter: undefined,
   };
   cliBatch = batch;
@@ -7569,39 +7809,30 @@ async function runCliBatch(eligible) {
     batch.index++;
     batch.current = id;
     renderCliUpdates();
-    const name = providers[tool.provider];
+    const label = cliLabel(tool);
     const previousFailedAt = tool.status === 'failed' ? tool.result?.finishedAt : undefined;
     let outcomePromise;
     cliRequests.add(id);
     try {
-      await api('cli-update', { method: 'POST', data: { tool: id, confirmActive: false, confirmMajor: Boolean(tool.major) } });
+      const answer = await api('cli-update', { method: 'POST', data: { tool: id, whenIdle: true, confirmMajor: Boolean(tool.major) } });
       if (expired || cliBatch !== batch) return;
       batch.queued.delete(id);
-      cliReadGeneration++;
-      cliTools = cliTools.map(row => row.tool === id ? { ...row, status: 'updating' } : row);
-      outcomePromise = new Promise(resolve => { batch.waiter = resolve; });
-      renderCliUpdates();
-      announce(`Updating ${name}.`);
-      scheduleCliPoll();
+      if (answer.waiting) batch.waiting.add(id);
+      else outcomePromise = new Promise(resolve => { batch.waiter = resolve; });
+      acceptCliUpdate(tool, answer);
     } catch (error) {
       if (expired || cliBatch !== batch) return;
       batch.queued.delete(id);
-      if (error.status === 409 && Array.isArray(error.activeRuns)) {
-        const count = error.activeRuns.length;
-        cliSkipped.set(id, { activeRuns: count, previousFailedAt });
+      if (error.status === 409) {
+        cliSkipped.set(id, { previousFailedAt });
         batch.counts.skipped++;
         renderCliUpdates();
-        announce(`${name} skipped: ${count} active ${count === 1 ? 'run' : 'runs'}.`);
-      } else if (error.status === 409) {
-        cliSkipped.set(id, { alreadyUpdating: true, previousFailedAt });
-        batch.counts.skipped++;
-        renderCliUpdates();
-        announce(`${name} skipped: update already running.`);
+        announce(`${label} skipped: update already running.`);
       } else {
         cliPostErrors.set(id, { message: error.message || 'Update failed.', previousFailedAt });
         batch.counts.failed++;
         renderCliUpdates();
-        announce(`${name} update failed.`);
+        announce(`${label} update failed.`);
       }
     } finally {
       cliRequests.delete(id);
@@ -7619,11 +7850,14 @@ async function runCliBatch(eligible) {
   cliBatch = undefined;
   renderCliUpdates();
   const { updated, upToDate, failed, skipped } = batch.counts;
+  // One that finished waiting during the batch is already counted by its result.
+  const waiting = cliTools.filter(tool => batch.waiting.has(tool.tool) && tool.status === 'waiting').length;
   const manual = cliTools.filter(tool => cliRowState(tool) === 'major' && !tool.canUpdate).length;
   const parts = [
     updated && `${updated} updated`,
     upToDate && `${upToDate} up to date`,
     failed && `${failed} failed`,
+    waiting && `${waiting} waiting`,
     skipped && `${skipped} skipped`,
     manual && `${manual} left for manual update`,
   ].filter(Boolean);
