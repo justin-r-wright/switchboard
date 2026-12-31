@@ -84,7 +84,7 @@ function codexMessageExcerpt(message: string, redactMessage?: (value: string) =>
 
 export function codexFailure(error: Record<string, unknown> | undefined,
   context?: { method?: string; observedCause?: string; hostMcpNames?: ReadonlySet<string>;
-    redactMessage?: (value: string) => string }): Failure {
+    redactMessage?: (value: string) => string; omitMessage?: boolean }): Failure {
   if (!error) {
     const reason = 'Codex turn failed without an error';
     return failed(context?.observedCause ? `${reason}: ${context.observedCause}` : reason);
@@ -106,7 +106,7 @@ export function codexFailure(error: Record<string, unknown> | undefined,
   const detail = method || classifiedTurn
     ? primary ?? additional ?? (!message && !classification ? context?.observedCause : undefined)
     : [...new Set([
-      primary ?? codexMessageExcerpt(message, context?.redactMessage),
+      primary ?? (context?.omitMessage ? undefined : codexMessageExcerpt(message, context?.redactMessage)),
       additional,
       context?.observedCause,
     ].filter(part => part !== undefined))].join('; ');

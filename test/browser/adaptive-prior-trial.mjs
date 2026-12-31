@@ -113,6 +113,8 @@ test('Past trial labels and immediate announcements when mode changes fail', asy
     }
     async function setEffort(page, level) {
       await page.locator('#route-0-summary').press('Enter');
+      // Account discovery redraws the editor and can replace the button mid-keypress.
+      await page.locator('#route-0-scan:enabled').waitFor({ state: 'attached' });
       await page.locator('#route-0-effort-' + level).press('Space');
       await ready(panel(page), 'Save or discard your changes to change Adaptive Thinking.');
       await page.locator('#save-config:enabled:not([aria-disabled=true])').waitFor();
@@ -185,6 +187,7 @@ test('Past trial labels and immediate announcements when mode changes fail', asy
         }
         await page.locator('#adaptive-results-trial').press('Enter');
         await ready(results(page),'First pass');
+        await ready(results(page), '30 days of active time · Ends by day 60');
         await page.waitForLoadState('networkidle');
         await capturePanel(page, width, scenario+stage, results(page));
         const state = await view();
