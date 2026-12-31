@@ -930,7 +930,9 @@ test('confirmed Medium compares with either neighbour, once per job without touc
 });
 
 test('a successful but unconfirmed last slot pauses, stays excluded and is not replaced', async t => {
-  for (const suffix of ['mismatch', 'no-model', 'no-level', 'wrong-model', 'conflict-model', 'conflict-level', 'rerouted', 'version-change']) {
+  const cases = ['mismatch', 'no-model', 'no-level', 'empty-model', 'empty-level', 'wrong-model', 'conflict-model', 'conflict-level',
+    'settings-model', 'settings-level', 'rerouted', 'version-change'];
+  for (const suffix of cases.flatMap(name => [name, name + '-newer'])) {
     await t.test(suffix, async t => {
       const home = 'adaptive-' + suffix;
       const f = isolate(t, adaptiveConfig({ home }));
@@ -959,6 +961,34 @@ test('missing proof and preflight caps refuse new assignments', async t => {
     assert.equal(f.view().trial.pairs.total, 0);
     assert.deepEqual(f.efforts(home), code === 'cap' ? [] : ['xhigh']);
   }
+});
+
+test('a trial paused by a Codex update resumes with its pairs and confirms new jobs on the newer version', async t => {
+  const home = 'adaptive-newer';
+  const f = isolate(t, adaptiveConfig({ home }));
+  // Jobs from the paused period ran the saved level outside the trial, without confirmation.
+  const missed = [0, 1].map(i => seededRun({ run: 'r_missed-' + i, level: 'xhigh', started: new Date().toISOString(),
+    attempt: { adaptive: undefined, modelConfirmed: false, effortConfirmed: false } }));
+  const { trial } = seedTrial(f.stateHome, { pairs: 7, closed: false, extraRuns: missed,
+    classState: { paused: { code: 'unsupported', at: new Date().toISOString() } } });
+  assert.equal(f.view().resume.allowed, true);
+  await f.act({ action: 'resume' });
+  const resumed = readAdaptive().classes.coding;
+  assert.equal(resumed.paused, undefined);
+  assert.equal(resumed.trial.id, trial.id);
+  assert.equal(resumed.trial.started, trial.started);
+  assert.deepEqual(resumed.trial.pairs.map(pair => pair.runs), trial.pairs.map(pair => pair.runs));
+  assert.equal(f.view().trial.pairs.complete, 7);
+  for (let i = 0; i < 2; i++) {
+    await f.job();
+    const [attempt] = lastRun().attempts;
+    assert.equal(attempt.adaptive.pair, 7);
+    assert.deepEqual([attempt.cliVersion, attempt.modelConfirmed, attempt.effortConfirmed], ['0.180.0', true, true]);
+  }
+  assert.deepEqual(f.efforts(home).sort(), ['high', 'xhigh']);
+  assert.equal(f.view().trial.pairs.complete, 8);
+  assert.equal(f.view().paused, undefined);
+  assert.ok(f.view().result.jobs.every(job => !job.root.startsWith('r_missed-')));
 });
 
 test('availability is read-only and the API validates current catalog and ordered neighbours', async t => {
@@ -1037,7 +1067,7 @@ test('Codex catalog and preflight require a verified app-server version for tria
   const { codex } = await import('../dist/adapters/codex.js');
   const { absoluteAccount } = await import('../dist/config.js');
   const { primaryEligibility } = await import('../dist/adaptive-policy.js');
-  for (const home of ['adaptive-full', 'adaptive-unconfirmed', 'adaptive-no-version', 'adaptive-unknown-version']) {
+  for (const home of ['adaptive-full', 'adaptive-full-newer', 'adaptive-unconfirmed', 'adaptive-no-version', 'adaptive-unknown-version']) {
     await t.test(home, async t => {
       const config = adaptiveConfig({ home });
       isolate(t, config);
@@ -1048,7 +1078,7 @@ test('Codex catalog and preflight require a verified app-server version for tria
       const preflight = await codex.preflight(account, cls.routes[0]);
       assert.equal(preflight.ok, true);
       assert.deepEqual(entry.comparison, preflight.comparison);
-      const verified = home === 'adaptive-full';
+      const verified = home.startsWith('adaptive-full');
       assert.equal(entry.comparison.confirmable, verified);
       const eligibility = primaryEligibility(config, cls, { catalog, capacity: { remaining: 95 } });
       assert.equal(eligibility.ok, verified);

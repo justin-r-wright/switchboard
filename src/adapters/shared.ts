@@ -47,6 +47,14 @@ export function latestReset(dates: (string | undefined)[]): string | undefined {
   return dates.filter((time): time is string => time !== undefined).sort().at(-1);
 }
 
+// A missing or unreadable version is never verified.
+export function atLeast(version: string | undefined, minimum: string): boolean {
+  if (!version) return false;
+  const [actual, floor] = [version, minimum].map(value => value.split('.').map(Number));
+  const index = floor.findIndex((part, i) => actual[i] !== part);
+  return index < 0 || actual[index] > floor[index];
+}
+
 export function failed(reason: string, extra: Partial<Failure> = {}): Failure {
   return { outcome: 'other', reason, ...extra };
 }

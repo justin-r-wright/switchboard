@@ -12,7 +12,7 @@ import type { Account, Adapter, Attempt, Failure, HostToolCause, HostTools, Job,
 import { counts, sessionHash, totalCounts } from '../usage.js';
 import { cap, goFailure, outage } from './errors.js';
 import { collect, launch, probeMs, processFailure, ProviderError, requireSuccess } from './process.js';
-import { date, failed, json, latestReset, optIn, preflightError, records, resumeId, text, toolEvents, validateModel } from './shared.js';
+import { atLeast, date, failed, json, latestReset, optIn, preflightError, records, resumeId, text, toolEvents, validateModel } from './shared.js';
 
 const goUsageUrl = 'https://opencode.ai/inference/go/v1/usage';
 const maxUsageBytes = 64 * 1024;
@@ -29,9 +29,10 @@ async function installedMajor(account: Account, options?: ProbeOptions): Promise
   const version = requireSuccess(result, 'OpenCode version check');
   const major = /^(?:opencode\s+v?)?(\d+)\.\d+\.\d+\b/im.exec(version)?.[1];
   if (major === '1' || major === '2') {
-    // Only these releases have matching root events and assistant exports at two levels.
-    const confirmable = /^(?:opencode\s+v?)?(?:1\.19\.5|2\.5\.1)$/i.test(version.trim());
     const cliVersion = /^(?:opencode\s+v?)?(\d{1,9}\.\d{1,9}\.\d{1,9})$/i.exec(version.trim())?.[1];
+    // Oldest release per major with matching root events and assistant exports at two levels.
+    // confirmTurn still checks both reports on every run.
+    const confirmable = atLeast(cliVersion, major === '1' ? '1.19.5' : '2.5.1');
     return { cliVersion, major: major === '1' ? 1 : 2, confirmable };
   }
   throw new ProviderError(failed('Switchboard supports OpenCode major versions 1 and 2'));

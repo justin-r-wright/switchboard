@@ -16,7 +16,7 @@ import { collectCodexCause, hostToolCause, threadHostToolFailure } from './codex
 import { cap, codexFailure, outage } from './errors.js';
 import { environment, launch, processFailure, ProviderError, type Exit } from './process.js';
 import { registerRun, removeRunFolder, sweepDeadRuns } from './run-cleanup.js';
-import { date, failed, json, latestReset, preflightError, records, resumeId, strings, text, toolEvents, validateModel } from './shared.js';
+import { atLeast, date, failed, json, latestReset, preflightError, records, resumeId, strings, text, toolEvents, validateModel } from './shared.js';
 
 type Fields = Record<string, unknown>;
 type Notify = (method: string, params: Fields) => void;
@@ -243,9 +243,9 @@ async function withServer<T>(
     try {
       const info = await server.request('initialize', { clientInfo: { name: 'switchboard', version: '0.1.0' }, capabilities: { experimentalApi: true } });
       // The first product token uses the client name and the app-server's own version.
-      // Verified thread/start: model=gpt-6.3-astra, reasoningEffort=high and xhigh.
       server.cliVersion = /^switchboard\/(\d{1,9}\.\d{1,9}\.\d{1,9})(?: |$)/.exec(text(info.userAgent) ?? '')?.[1];
-      server.confirmable = text(info.userAgent)?.split(' ', 1)[0] === 'switchboard/0.177.4';
+      // Oldest release whose thread/start was verified. The fields each run reports decide the rest.
+      server.confirmable = atLeast(server.cliVersion, '0.177.4');
       initialized = true;
       process.send({ method: 'initialized' });
       return await execute(server, prepared.pointer);
@@ -522,6 +522,11 @@ async function run(account: Account, route: Route, job: Job, emit: (event: NormE
         } else if (method === 'model/rerouted' && main) {
           attempt.modelRan = text(params.toModel) ?? text(params.to) ?? attempt.modelRan;
           attempt.modelConfirmed = false;
+        } else if (method === 'thread/settings/updated' && main) {
+          // Codex repeats the active model and level during the turn. A conflict is never confirmed.
+          const settings = object(params.threadSettings);
+          if (settings.model != null && settings.model !== start.model) attempt.modelConfirmed = false;
+          if (settings.effort != null && settings.effort !== start.reasoningEffort) attempt.effortConfirmed = false;
         } else if (method === 'item/agentMessage/delta' && main) {
           const delta = text(params.delta);
           if (delta) {
