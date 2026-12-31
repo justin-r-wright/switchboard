@@ -490,7 +490,7 @@ async function routeClass(config: Config, selected: Class, job: Job, log: RunLog
       if (adaptiveJob && preflight.kind !== 'cap') {
         const unknown = preflight.capacityUnknown || preflight.claudeRefusalKind === 'unreadable';
         const reason = /version|executable/.test(preflight.reason) ? 'version_unknown'
-          : /unsupported effort/.test(preflight.reason) ? 'rejected' : unknown ? 'unknown_capacity' : 'unsupported';
+          : unknown ? 'unknown_capacity' : 'unsupported';
         await adaptiveRefused(selected.name, attempt, reason, member).catch(() => {});
       }
       await recordProviderBlock(config, account, { ...preflight, reason: attempt.reason });

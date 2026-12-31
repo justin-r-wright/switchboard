@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { adaptiveAction, adaptivePath, adaptiveView, availability, finishStop, readAdaptive, recheckCapacity, recordEvidence,
+import { adaptiveAction, adaptivePath, adaptiveView, availability, finishStop, readAdaptive, recheckPaused, recordEvidence,
   reconcileSavedRoutes, setWorkspace } from '../dist/adaptive-state.js';
 import { saveConfig, settingsSnapshot } from '../dist/config.js';
 import { runClass } from '../dist/router.js';
@@ -211,7 +211,7 @@ test('a fallback winner waits for a fresh reading above 20% and Undo leaves the 
   const now = Date.now();
   applied.classes.coding.fallbacks[1].paused = { code: 'low_capacity', at: new Date(now - 500).toISOString() };
   writeState(process.env.XDG_STATE_HOME, built.runs, applied);
-  const check = (remaining, checkedAt = now) => recheckCapacity(settingsSnapshot().revision,
+  const check = (remaining, checkedAt = now) => recheckPaused(settingsSnapshot().revision,
     [{ name: 'coding', routeIndex: 1 }], () => ({ ...facts({ remaining }), checkedAt }));
   await check(90, now - 1000);
   await check(undefined);

@@ -60,6 +60,7 @@ export type Trial = {
   id: string;
   started: string;
   ends: string;
+  /** Time added back to the deadline. Holds check pauses as well as usage pauses; the stored name predates them. */
   capacityPauses?: { start: string; end?: string }[];
   saved: Level;
   candidate: Level;

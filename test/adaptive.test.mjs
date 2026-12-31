@@ -1553,11 +1553,11 @@ test('catalog timer retries without a save, refreshes at six hours and stops wit
     Array(3).fill(['models', '/effort', '/effort', '/config']).flat());
 });
 
-test('a fresh primary preflight resumes an existing v2 usage pause past day 30, once', async t => {
+for (const code of ['low_capacity', 'unsupported']) test(`a fresh primary preflight resumes an existing v2 ${code} pause past day 30, once`, async t => {
   const f = isolate(t);
   const start = Date.now() - 34 * dayMs;
   const at = new Date(start + 27 * dayMs).toISOString();
-  seedTrial(f.stateHome, { start, pairs: 1, closed: false, classState: { paused: { code: 'low_capacity', at, remaining: 7 } } });
+  seedTrial(f.stateHome, { start, pairs: 1, closed: false, classState: { paused: { code, at, ...(code === 'low_capacity' && { remaining: 7 }) } } });
   const trial = f.view().trial;
   assert.equal(trial.closed, undefined);
   assert.ok(Date.parse(trial.ends) >= start + 37 * dayMs);
@@ -1571,6 +1571,7 @@ test('a fresh primary preflight resumes an existing v2 usage pause past day 30, 
   const [event] = view.changes;
   assert.equal(event.reason, 'resumed');
   assert.equal(event.remaining, 95);
+  assert.equal(readAdaptive().changes[0].cause, code === 'unsupported' ? 'check' : undefined);
   assert.deepEqual(view.trial.capacityPauses, [{ start: at, end: event.at }]);
   assert.equal(Date.parse(view.trial.ends), start + 30 * dayMs + (Date.parse(event.at) - Date.parse(at)));
 });
@@ -1649,12 +1650,12 @@ test('reset checks share the account, retry slowly, and reject stale, unknown an
   assert.equal(f.view('review').trial.pairs.jobs, 0);
 });
 
-test('Settings catches a missed cap reset with a fake Codex check and no job', async t => {
+for (const code of ['cap', 'unsupported']) test(`Settings catches a missed ${code} recovery with a fake Codex check and no job`, async t => {
   const f = isolate(t);
   const now = Date.now();
-  seedTrial(f.stateHome, { pairs: 1, closed: false, classState: {
-    paused: { code: 'cap', at: new Date(now - 60000).toISOString(), resetAt: new Date(now - 1).toISOString() },
-  } });
+  const { trial } = seedTrial(f.stateHome, { pairs: 1, closed: false, classState: { paused: code === 'cap'
+    ? { code, at: new Date(now - 60000).toISOString(), resetAt: new Date(now - 1).toISOString() }
+    : { code, at: new Date(now - 16 * 60000).toISOString() } } });
   const { call } = await startApi(t);
   const start = performance.now();
   for (;;) {
@@ -1663,6 +1664,10 @@ test('Settings catches a missed cap reset with a fake Codex check and no job', a
       assert.equal(view.trial.pairs.jobs, 2);
       assert.equal(view.changes[0].remaining, 95);
       assert.equal(view.changes[0].reason, 'resumed');
+      assert.equal(view.changes[0].cause, code === 'cap' ? undefined : 'check');
+      assert.equal(view.changes.length, 1);
+      assert.equal(view.trial.id, trial.id);
+      assert.deepEqual(readAdaptive().classes.coding.trial.pairs, trial.pairs);
       break;
     }
     assert.ok(performance.now() - start < 10000, 'scheduled check should complete');
@@ -1671,19 +1676,66 @@ test('Settings catches a missed cap reset with a fake Codex check and no job', a
 });
 
 test('a cap reset alone is insufficient when the primary catalog or route changed', async t => {
-  const { recheckCapacity } = await import('../dist/adaptive-state.js');
+  const { recheckPaused } = await import('../dist/adaptive-state.js');
   const f = isolate(t);
   seedTrial(f.stateHome, { pairs: 1, closed: false, classState: {
     paused: { code: 'cap', at: new Date(Date.now() - 1000).toISOString() },
   } });
   const read = () => ({ ...facts(), checkedAt: Date.now() });
   const { revision } = settingsSnapshot();
-  await recheckCapacity(revision, ['coding'], () => ({ ...read(), catalog: facts(undefined, ['medium', 'xhigh']).catalog }));
+  await recheckPaused(revision, ['coding'], () => ({ ...read(), catalog: facts(undefined, ['medium', 'xhigh']).catalog }));
   assert.equal(f.view().paused.code, 'cap');
   f.save(adaptiveConfig({ home: 'adaptive-other' }));
-  await recheckCapacity(revision, ['coding'], read);
+  await recheckPaused(revision, ['coding'], read);
   assert.equal(readAdaptive().classes.coding.paused.code, 'cap');
   assert.equal(f.view().changes, undefined);
+});
+
+test('the next job resumes a check pause and takes a slot, without counting jobs that ran while paused', async t => {
+  const f = isolate(t);
+  const at = new Date(Date.now() - 60000).toISOString();
+  const missed = [0, 1].map(i => seededRun({ run: 'r_missed-' + i, level: 'xhigh', started: at, seconds: 1,
+    attempt: { adaptive: undefined } }));
+  const { trial } = seedTrial(f.stateHome, { pairs: 3, closed: false, extraRuns: missed, classState: { paused: { code: 'unsupported', at } } });
+  await f.job();
+  const [attempt] = lastRun().attempts;
+  assert.deepEqual([attempt.adaptive.kind, attempt.adaptive.trial, attempt.adaptive.pair], ['trial', trial.id, 3]);
+  const view = f.view();
+  assert.equal(view.paused, undefined);
+  assert.equal(view.trial.id, trial.id);
+  assert.deepEqual(readAdaptive().classes.coding.trial.pairs.slice(0, 3), trial.pairs);
+  assert.deepEqual(view.trial.pairs, { total: 4, complete: 3, incomplete: 1, jobs: 7 });
+  assert.equal(view.result.jobs.length, 7);
+  assert.ok(view.result.jobs.every(job => !job.root.startsWith('r_missed-')));
+  assert.deepEqual(view.changes.map(c => [c.reason, c.cause, c.remaining]), [['resumed', 'check', 95]]);
+});
+
+test('jobs run the saved level uncounted once a route has used its daily check resumes, until Resume', async t => {
+  const f = isolate(t);
+  const now = Date.now();
+  const iso = hours => new Date(now - hours * 3600000).toISOString();
+  const { runs, file, trial } = seedTrial(f.stateHome, { pairs: 1, closed: false, classState: { paused: { code: 'override', at: iso(1) } } });
+  const resumed = (hours, patch) => ({ class: 'coding', routeIndex: 0, reason: 'resumed', cause: 'check', at: iso(hours),
+    provider: 'codex', saved: 'xhigh', level: 'high', remaining: 95, ...patch });
+  // Usage resumes, other routes, other classes and older resumes never count.
+  file.changes = [resumed(2), resumed(3, { cause: undefined }), resumed(4, { routeIndex: 1 }), resumed(5, { class: 'review' }), resumed(6), resumed(25)];
+  writeState(f.stateHome, runs, file);
+  assert.equal(f.view().resumeAfter, undefined);
+  file.changes.splice(5, 0, resumed(20));
+  writeState(f.stateHome, runs, file);
+  assert.equal(f.view().resumeAfter, iso(-4));
+  for (let i = 0; i < 2; i++) await f.job();
+  assert.equal(lastRun().attempts[0].adaptive, undefined);
+  assert.deepEqual(f.efforts(), ['xhigh', 'xhigh']);
+  assert.equal(f.view().trial.pairs.jobs, 2);
+  assert.equal(f.view().result.jobs.length, 2);
+  assert.equal(f.view().paused.code, 'override');
+  const view = await f.act({ action: 'resume' });
+  assert.equal(view.paused, undefined);
+  assert.equal(view.resumeAfter, undefined);
+  assert.equal(readAdaptive().changes.length, file.changes.length, 'manual Resume writes no event');
+  await f.job();
+  assert.equal(lastRun().attempts[0].adaptive.trial, trial.id);
 });
 
 test('a malformed capacity pause cannot schedule usage reads', async t => {
