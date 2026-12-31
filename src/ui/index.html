@@ -7540,9 +7540,9 @@ async function readCliVersions(force = false) {
           messages.push(to ? `${label} updated to ${to}.` : `${label} updated.`);
           settle('updated');
         }
-      } else if (previous.status === 'waiting' && !tool.canUpdate && !tool.error) {
-        if (!tool.behind) upToDate(tool.installed);
-        else if (tool.major && previous.waitedFor && previous.waitedFor.split('.')[0] !== tool.latest.split('.')[0]) {
+      } else if (previous.status === 'waiting') {
+        if (!tool.behind && !tool.canUpdate && !tool.error) upToDate(tool.installed);
+        else if (tool.behind && tool.major && previous.waitedFor && previous.waitedFor.split('.')[0] !== tool.latest.split('.')[0]) {
           const message = `${label} stopped waiting. ${tool.latest} is a major update.`;
           toasts.push(message);
           messages.push(message);

@@ -2459,6 +2459,28 @@ test('CLI wait that ends without an update says why only when the page can tell'
   assert.equal(page.said(), page.toasted());
 });
 
+test('CLI wait ended by a new tested major says so, though the row can still update', async t => {
+  const waiting = { since: '2026-12-30T11:34:00Z' };
+  const page = waitingCli(t, [
+    cliFixture('opencode', 'opencode-go', { status: 'waiting', waiting, installed: '1.19.6', latest: '1.20.0' }),
+    cliFixture('claude', 'claude', { status: 'waiting', waiting }),
+    cliFixture('agy', 'agy', { method: 'self', status: 'waiting', waiting, latest: undefined, behind: false, error: 'Self-update failed' }),
+  ]);
+  await page.ui.evaluate('readCliVersions()');
+  // A minor update and a failed self-update cancelled elsewhere can still update too, and give no reason.
+  page.set('claude', { status: 'idle', waiting: undefined });
+  page.set('agy', { status: 'idle', waiting: undefined });
+  await page.step(5000);
+  assert.equal(page.toasted(), undefined);
+  assert.equal(page.said(), undefined);
+
+  page.set('opencode', { status: 'idle', waiting: undefined, latest: '2.4.3', major: true, tested: true });
+  await page.step(5000);
+  assert.equal(page.toasted(), 'OpenCode Go stopped waiting. 2.4.3 is a major update.');
+  assert.equal(page.said(), page.toasted());
+  assert.match(nodeText(page.row('opencode')), /1\.19\.6 → 2\.4\.3 Major Tested with Switchboard Update ✕$/);
+});
+
 test('CLI Update all leaves waiting CLIs to finish by themselves, and Cancel works while it runs', async t => {
   const page = waitingCli(t, [
     cliFixture('claude', 'claude', { activeRuns: [cliRun('a', 'claude')] }),
