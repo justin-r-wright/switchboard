@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { adaptiveAction, adaptiveView, adaptiveDispatch, adaptiveFinished, adaptivePath, availability, readAdaptive, recheckPaused, enrollWaiting, setWorkspace, AdaptiveConflict, AdaptiveInvalid } from '../dist/adaptive-state.js';
 import { primaryKey } from '../dist/adaptive-policy.js';
 import { absoluteAccount, saveConfig, settingsSnapshot } from '../dist/config.js';
-import { adaptiveConfig, facts, fillComparison, seedTrial, writeState } from './adaptive-fixtures.mjs';
+import { adaptiveConfig, facts, fillComparison, model, seedTrial, writeState } from './adaptive-fixtures.mjs';
 
 const day = 86400000;
 function fixture(t, config = adaptiveConfig({ effort: 'high', backup: true })) {
@@ -892,4 +892,99 @@ test('a running job that reports another model turns a check pause into a mismat
   await f.recheck();
   assert.equal(f.coding().paused.code, 'mismatch');
   assert.equal(readAdaptive().changes, undefined);
+});
+
+// ---------- Why a check pause can't resume (display only) ----------
+
+const declining = { pairs: 10, saved: 'high', candidate: 'xhigh', seconds: { high: 100, xhigh: 90 },
+  verdict: (level, pair) => level === 'xhigh' && pair === 0 ? 'failed' : 'worked' };
+// The class view, its route and the Classes list row must agree.
+const blockedIn = f => {
+  const view = f.view();
+  const row = availability(settingsSnapshot(), () => f.check).classes[0];
+  const found = [view.resumeBlocked, view.routes[0].resumeBlocked, row.resumeBlocked, row.routes[0].resumeBlocked];
+  assert.equal(new Set(found).size, 1, JSON.stringify(found));
+  return found[0];
+};
+const paused = f => ({ code: 'unsupported', at: iso(f.check.now - 60000) });
+const automatic = { source: { kind: 'custom' }, configuredMode: 'automatic', mode: 'automatic', cycle: { attempts: [] } };
+test('resumeBlocked is decline once results drop, in Experiment and Automatic, even while a check fails', async t => {
+  const f = clocked(t);
+  for (const state of [{}, automatic]) {
+    f.seed(paused(f), { ...declining, classState: { paused: paused(f), ...state } });
+    assert.equal(blockedIn(f), 'decline');
+    f.confirmable(false);
+    assert.equal(blockedIn(f), 'decline');
+    f.confirmable(true);
+    await f.recheck();
+    assert.equal(f.coding().paused?.code, 'unsupported', 'the field describes what resumePaused does');
+  }
+});
+
+test('resumeBlocked is model when the exact model changed, including on low usage, but not in Automatic', async t => {
+  // Claude's exact model can change under the same alias.
+  const config = adaptiveConfig({ effort: 'high' });
+  config.accounts[0].provider = 'claude';
+  const f = clocked(t, config);
+  const seed = state => {
+    const { trial, file } = f.seed(undefined, { catalog: f.check, classState: { paused: paused(f), ...state } });
+    trial.provider = 'claude';
+    writeState(f.dir, [], file);
+  };
+  seed();
+  assert.equal(blockedIn(f), undefined);
+  f.check.catalog[0].comparison.exactModel = 'claude-next';
+  assert.equal(blockedIn(f), 'model');
+  await f.recheck();
+  assert.equal(f.coding().paused.code, 'unsupported');
+  f.check.capacity = { remaining: 12, code: 'low_capacity' };
+  assert.equal(f.view().eligibility.reason, 'low_capacity');
+  assert.equal(blockedIn(f), 'model');
+  f.check.capacity = { remaining: 95 };
+  f.check.catalog[0].comparison.exactModel = model;
+  seed(automatic);
+  f.check.catalog[0].comparison.exactModel = 'claude-next';
+  assert.equal(blockedIn(f), undefined);
+});
+
+test('resumeBlocked is levels when a level was added or removed, but not in Automatic or while a check fails', async t => {
+  const f = clocked(t);
+  const list = (...levels) => { f.check.catalog[0].efforts = f.check.catalog[0].comparison.ordered = levels; };
+  for (const levels of [['low', 'medium', 'high', 'plus', 'xhigh'], ['low', 'medium', 'high'], ['medium', 'high', 'xhigh']]) {
+    list('low', 'medium', 'high', 'xhigh');
+    f.seed(paused(f));
+    assert.equal(blockedIn(f), undefined);
+    list(...levels);
+    assert.equal(blockedIn(f), 'levels', levels.join());
+    await f.recheck();
+    assert.equal(f.coding().paused.code, 'unsupported');
+    f.check.capacity = { remaining: 12, code: 'low_capacity' };
+    assert.equal(blockedIn(f), 'levels', 'low usage');
+    f.check.capacity = { remaining: 95 };
+    f.confirmable(false);
+    assert.equal(f.view().eligibility.reason, 'unconfirmed');
+    assert.equal(blockedIn(f), undefined, 'unconfirmed');
+    f.confirmable(true);
+    f.seed(paused(f), { classState: { paused: paused(f), ...automatic } });
+    assert.equal(blockedIn(f), undefined, 'automatic');
+  }
+});
+
+test('resumeBlocked stays unset for usage and judgment pauses, and once a failed catalog read hides the levels', t => {
+  const f = clocked(t);
+  for (const code of [...usageCodes, ...judgmentCodes]) {
+    f.seed({ ...paused(f), code }, { ...declining });
+    assert.equal(blockedIn(f), undefined, code);
+  }
+  f.seed(paused(f));
+  f.check.catalog[0].comparison.ordered = f.check.catalog[0].efforts = ['low', 'medium', 'high'];
+  assert.equal(blockedIn(f), 'levels');
+  const { catalog } = f.check;
+  for (const missing of [null, undefined]) {
+    f.check.catalog = missing;
+    assert.equal(blockedIn(f), undefined);
+  }
+  f.check.catalog = catalog;
+  f.seed(undefined);
+  assert.equal(blockedIn(f), undefined, 'not paused');
 });
