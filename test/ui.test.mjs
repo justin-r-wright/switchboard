@@ -122,7 +122,7 @@ test('settings require a browser cookie and a loopback Origin for mutations', as
   for (const [method, path] of [
     ['POST', 'account-check'], ['POST', 'account-sign-in'], ['POST', 'discover'],
     ['POST', 'route-status'], ['POST', 'usage'], ['POST', 'cli-versions'],
-    ['POST', 'cli-update'], ['POST', 'cli-dismiss'], ['POST', 'ui-stop'],
+    ['POST', 'cli-update'], ['POST', 'cli-update-cancel'], ['POST', 'cli-dismiss'], ['POST', 'ui-stop'],
     ['PUT', 'config'], ['DELETE', 'config'],
   ]) {
     const send = headers => fetch(origin + '/api/' + path, { method, headers });

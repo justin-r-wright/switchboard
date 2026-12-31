@@ -13,7 +13,7 @@ import {
 } from '../adaptive-state.js';
 import { detectCapabilities } from '../capabilities.js';
 import { classToolServer, classToolsView } from '../class-tools.js';
-import { cliVersions, type LatestLookup } from '../cli-versions.js';
+import { cliVersions, type IdleTimings, type LatestLookup } from '../cli-versions.js';
 import { absoluteAccount, autoOrder, ConfigError, configPath, memberReset, object, settingsSnapshot as configSnapshot, validateClassToolsDraft } from '../config.js';
 import { uiGatewayApps } from '../gateway-apps.js';
 import { staleHostWarnings } from '../host-builds.js';
@@ -332,8 +332,8 @@ function isGroupConfigError(field: string, config: unknown): boolean {
   return Object.hasOwn(route, 'group') || (route === entry && !Object.hasOwn(route, 'account'));
 }
 
-export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
-  latest?: LatestLookup; secret?: string; mcpAuth?: McpAuthOptions;
+export function createUiServer({ latest, secret = newSecret(), mcpAuth, cliIdle }: {
+  latest?: LatestLookup; secret?: string; mcpAuth?: McpAuthOptions; cliIdle?: IdleTimings;
 } = {}) {
   // Runs, Analytics, Classes and account checks all read the run history; parse only what was appended.
   keepParsedRuns();
@@ -876,15 +876,27 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
         });
       }
       case 'POST /api/cli-update': {
-        const { tool, confirmActive, confirmMajor } = await body(request);
-        if (typeof tool !== 'string' || (confirmActive !== undefined && typeof confirmActive !== 'boolean') ||
-            (confirmMajor !== undefined && typeof confirmMajor !== 'boolean')) {
-          throw new HttpError(400, 'Expected a saved CLI tool and an optional boolean confirmation.');
+        const { tool, confirmActive, confirmMajor, whenIdle } = await body(request);
+        if (typeof tool !== 'string' ||
+            [confirmActive, confirmMajor, whenIdle].some(choice => choice !== undefined && typeof choice !== 'boolean')) {
+          throw new HttpError(400, 'Expected a saved CLI tool and optional boolean choices.');
+        }
+        if (confirmActive && whenIdle) {
+          throw new HttpError(400, 'Choose to update now or once the runs finish, not both.');
         }
         const { config, revision } = configSnapshot();
-        const result = await cli.update(config.accounts, tool, confirmActive === true, confirmMajor === true,
+        const result = await cli.update(config.accounts, tool,
+          { confirmActive: confirmActive === true, confirmMajor: confirmMajor === true, whenIdle: whenIdle === true },
           () => configSnapshot().revision === revision);
         return json(response, result.status, result.data);
+      }
+      case 'POST /api/cli-update-cancel': {
+        const { tool } = await body(request);
+        if (typeof tool !== 'string') throw new HttpError(400, 'Expected a CLI tool.');
+        if (!await cli.cancelWait(tool)) {
+          throw new HttpError(409, 'This CLI has no waiting update. It may have just started.');
+        }
+        return json(response, 200, { cancelled: true });
       }
       case 'POST /api/cli-dismiss': {
         const { tool, version } = await body(request);
@@ -936,6 +948,7 @@ export function createUiServer({ latest, secret = newSecret(), mcpAuth }: {
     }, primaryCapacity);
     server.once('close', capacity.close);
     server.once('close', catalogs.close);
+    server.once('close', cli.installWhenIdle(() => configSnapshot({ readOnly: true }), cliIdle).close);
     catalogs.refresh();
     void capacity.run();
     const run = () => { void sweepToolAdds().catch(() => {}); };
