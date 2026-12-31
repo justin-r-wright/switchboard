@@ -446,3 +446,28 @@ test('scheduled agy checks never start a CLI and wait for a fresh scoped reading
   assert.equal(requests, 0);
   assert.equal(readFileSync(path, 'utf8'), before);
 });
+
+test('a scheduled check leaves an agy check pause for the next job, but still resumes a usage pause', async t => {
+  const { capacityScheduler } = await import('../dist/ui/capacity.js');
+  const f = await trial(t);
+  await f.start();
+  f.setup({ effort: { adjustable: true, available: ['xhigh'] } });
+  await f.job();
+  const file = readAdaptive();
+  const { paused } = file.classes.coding;
+  assert.equal(paused.code, 'unsupported');
+  f.setup();
+  const scheduled = async code => {
+    file.classes.coding.paused = { ...paused, code, at: new Date(Date.parse(paused.at) - 16 * 60000).toISOString() };
+    writeState(process.env.XDG_STATE_HOME, [], file);
+    const scheduler = capacityScheduler(async () => assert.fail('agy has no scheduled read'), () => ({ ...f.facts, checkedAt: Date.now() }));
+    await scheduler.run();
+    scheduler.close();
+    return readAdaptive().classes.coding.paused?.code;
+  };
+  assert.equal(await scheduled('low_capacity'), undefined);
+  assert.equal(await scheduled('unsupported'), 'unsupported');
+  assert.equal((await f.job()).attempts[0].adaptive.kind, 'trial');
+  assert.equal(readAdaptive().classes.coding.paused, undefined);
+  assert.equal(readAdaptive().changes[0].cause, 'check');
+});

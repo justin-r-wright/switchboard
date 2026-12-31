@@ -550,7 +550,7 @@ test('a recovered Claude meter resumes across a compatible CLI version change', 
   assert.equal(f.view().changes[0].reason, 'resumed');
 });
 
-test('a mid-launch upgrade refuses once and Resume permits the new checked version', async t => {
+test('a mid-launch upgrade refuses once and the next job resumes on the new checked version', async t => {
   const f = await requested(t);
   const { trial } = await f.start();
   const account = absoluteAccount(f.config.accounts[0]);
@@ -562,10 +562,54 @@ test('a mid-launch upgrade refuses once and Resume permits the new checked versi
   assert.equal(refused.attempts.length, 1);
   assert.equal(refused.attempts[0].trialIssue, 'version_changed');
   assert.equal(f.view().paused.code, 'version_changed');
-  f.members[0].catalog = await provider.listModels(account);
-  await f.act({ action: 'resume' });
   const next = await f.job();
   assert.equal(next.attempts[0].adaptive.trial, trial.id);
   assert.equal(next.attempts[0].cliVersion, '2.1.353');
   assert.equal(f.sent().length, 1);
+  assert.equal(readAdaptive().changes[0].cause, 'check');
+});
+
+test('a level missing from the model list and a local override pause, then resume at the next passing job', async t => {
+  const f = await requested(t);
+  const { trial } = await f.start();
+  const settings = join(absoluteAccount(f.config.accounts[0]).home, 'settings.json');
+  for (const [code, breakCheck, fixCheck] of [
+    ['unsupported', () => f.setup(0, { efforts: ['high', 'xhigh'] }), () => f.setup(0)],
+    ['override', () => writeFileSync(settings, JSON.stringify({ env: { MAX_THINKING_TOKENS: '123' } })), () => rmSync(settings)],
+  ]) {
+    breakCheck();
+    assert.equal((await f.job()).attempts[0].adaptive, undefined);
+    assert.equal(readAdaptive().classes.coding.paused.code, code);
+    fixCheck();
+    assert.equal((await f.job()).attempts[0].adaptive.trial, trial.id);
+    assert.equal(readAdaptive().classes.coding.paused, undefined);
+    assert.equal(readAdaptive().changes[0].cause, 'check');
+  }
+});
+
+test('a requested job that reports another model outranks a check pause, but another check report does not', async t => {
+  const f = await requested(t);
+  await f.start();
+  const account = absoluteAccount(f.config.accounts[0]);
+  const at = () => readAdaptive().classes.coding.paused;
+  // The pause starts while this job is already running.
+  const during = change => {
+    adapters.claude = { ...provider, async run(...args) {
+      const file = readAdaptive();
+      file.classes.coding.paused = { code: 'unsupported', at: new Date().toISOString() };
+      writeFileSync(join(process.env.XDG_STATE_HOME, 'switchboard', 'adaptive.json'), JSON.stringify(file), { mode: 0o600 });
+      change();
+      return provider.run(...args);
+    } };
+  };
+  during(() => writeFileSync(join(account.home, 'cli-version'), '2.1.353'));
+  assert.equal((await f.job()).attempts[0].trialIssue, 'version_changed');
+  assert.equal(at().code, 'unsupported');
+  during(() => f.setup(0, { models: ['other'] }));
+  await f.job();
+  assert.equal(at().code, 'model');
+  adapters.claude = provider;
+  f.setup(0);
+  assert.equal((await f.job()).attempts[0].adaptive, undefined);
+  assert.equal(at().code, 'model');
 });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { adaptiveAction, adaptiveView, adaptiveDispatch, adaptivePath, availability, readAdaptive, enrollWaiting, setWorkspace, AdaptiveConflict, AdaptiveInvalid } from '../dist/adaptive-state.js';
+import { adaptiveAction, adaptiveView, adaptiveDispatch, adaptiveFinished, adaptivePath, availability, readAdaptive, recheckPaused, enrollWaiting, setWorkspace, AdaptiveConflict, AdaptiveInvalid } from '../dist/adaptive-state.js';
 import { primaryKey } from '../dist/adaptive-policy.js';
 import { absoluteAccount, saveConfig, settingsSnapshot } from '../dist/config.js';
 import { adaptiveConfig, facts, fillComparison, seedTrial, writeState } from './adaptive-fixtures.mjs';
@@ -21,13 +21,13 @@ function fixture(t, config = adaptiveConfig({ effort: 'high', backup: true })) {
   const view = (name = 'coding') => adaptiveView(name, check);
   const act = (action, name = 'coding', v = view(name)) => adaptiveAction(name, v.revision, v.configRevision, { confirm: true, ...action }, check);
   let seq = 0;
-  const dispatch = (name = 'coding', routeIndex = 0) => {
+  const dispatch = (name = 'coding', routeIndex = 0, { remaining = 90, checkedAt = check.now } = {}) => {
     const cls = config.classes.find(c => c.name === name);
     const route = cls.routes[routeIndex];
     const account = absoluteAccount(config.accounts.find(a => a.id === route.account));
     return adaptiveDispatch(name, { routeIndex, routeKey: primaryKey(config, cls, routeIndex), account, route, resolved: route,
-      checkedAt: check.now, now: check.now, job: { platform: 'multica', prompt: 'job' }, run: 'r_job-' + ++seq,
-      preflight: { ...check.catalog[0], ok: true, windows: [{ remainingPercent: 90 }] } });
+      checkedAt, now: check.now, job: { platform: 'multica', prompt: 'job' }, run: 'r_job-' + ++seq,
+      preflight: { ...check.catalog[0], ok: true, windows: [{ remainingPercent: remaining }] } });
   };
   return { dir, config, view, act, check, dispatch };
 }
@@ -674,4 +674,222 @@ for (const context of [true, false]) test('requested legacy digest migration wit
   await enrollWaiting(() => f.check);
   assert.equal(f.view().automatic.reason, 'catalog');
   assert.equal(f.view().trial, undefined);
+});
+
+// ---------- Automatic resume ----------
+
+const usageCodes = ['low_capacity', 'cap', 'unknown_capacity'];
+const checkCodes = ['unsupported', 'version_unknown', 'version_changed', 'override'];
+const judgmentCodes = ['mismatch', 'model', 'signal', 'contradiction', 'rejected', 'signal_changed', 'decline', 'separation', 'sparse',
+  'coverage', 'groups', 'first_pass', 'quality', 'worst_case', 'conflict', 'timing', 'drop'];
+const iso = ms => new Date(ms).toISOString();
+
+/** One clock for dispatch, the scheduled check and stored deadlines. */
+function clocked(t, config) {
+  const f = fixture(t, config);
+  t.mock.method(Date, 'now', () => f.check.now);
+  const coding = () => readAdaptive().classes.coding;
+  const recheck = (patch = {}) => recheckPaused(settingsSnapshot().revision, ['coding'], () => ({ ...f.check, checkedAt: f.check.now, ...patch }));
+  const confirmable = value => { f.check.catalog[0].comparison.confirmable = value; };
+  // A real failed check, not a seeded pause.
+  const fail = async () => {
+    confirmable(false);
+    assert.equal(await f.dispatch(), undefined);
+    confirmable(true);
+    f.check.now += 60000;
+  };
+  const seed = (paused, options) => seedTrial(f.dir, { saved: 'high', candidate: 'xhigh', pairs: 2, closed: false,
+    start: f.check.now - 2 * day, classState: { paused }, ...options });
+  return { ...f, coding, recheck, confirmable, fail, seed };
+}
+
+test('only usage and check pauses resume by themselves, at a job or a scheduled check', async t => {
+  const f = clocked(t);
+  for (const code of [...usageCodes, ...checkCodes, ...judgmentCodes]) {
+    const usage = usageCodes.includes(code);
+    const resumes = usage || checkCodes.includes(code);
+    for (const via of ['job', 'scheduled']) {
+      const { trial } = f.seed({ code, at: iso(f.check.now - 60000) });
+      const slot = via === 'job' ? await f.dispatch() : await f.recheck();
+      const state = f.coding();
+      const label = code + ' ' + via;
+      assert.equal(state.paused?.code, resumes ? undefined : code, label);
+      assert.equal(slot?.trial, resumes && via === 'job' ? trial.id : undefined, label);
+      assert.equal(state.trial.id, trial.id, label);
+      assert.deepEqual(state.trial.pairs.slice(0, 2), trial.pairs, label);
+      const { changes = [] } = readAdaptive();
+      assert.equal(changes.length, resumes ? 1 : 0, label);
+      if (resumes) {
+        assert.deepEqual([changes[0].reason, changes[0].cause, changes[0].remaining], ['resumed', usage ? undefined : 'check', via === 'job' ? 90 : 95], label);
+        assert.equal('cause' in changes[0], !usage, label);
+      }
+    }
+  }
+});
+
+test('a failing check leaves a check pause untouched', async t => {
+  const f = clocked(t);
+  const original = structuredClone(f.check.catalog);
+  const missing = structuredClone(original);
+  missing[0].efforts = missing[0].comparison.ordered = ['low', 'medium', 'high'];
+  const unconfirmed = structuredClone(original);
+  unconfirmed[0].comparison.confirmable = false;
+  const paused = { code: 'unsupported', at: iso(f.check.now - 60000) };
+  for (const [label, catalog, remaining, checkedAt] of [
+    ['level missing', missing], ['unconfirmed', unconfirmed], ['exactly 20%', original, 20], ['capped', original, 0],
+    ['stale reading', original, 90, f.check.now - 60001],
+  ]) {
+    f.seed(paused);
+    const before = f.coding();
+    f.check.catalog = catalog;
+    assert.equal(await f.dispatch('coding', 0, { remaining, checkedAt }), undefined, label);
+    await f.recheck({ ...(remaining !== undefined && { capacity: { remaining, code: remaining > 20 ? undefined : 'low_capacity', resetAt: iso(f.check.now + day) } }),
+      ...(checkedAt && { checkedAt }) });
+    assert.deepEqual(f.coding().paused, paused, label);
+    assert.deepEqual(f.coding().trial.pairs, before.trial.pairs, label);
+    assert.equal(readAdaptive().changes, undefined, label);
+    f.check.catalog = original;
+  }
+  // The route changed under the pause.
+  f.seed(paused);
+  const { revision } = settingsSnapshot();
+  saveConfig(adaptiveConfig({ effort: 'high', home: 'adaptive-other' }));
+  for (const at of [revision, settingsSnapshot().revision]) {
+    await recheckPaused(at, ['coding'], () => ({ ...f.check, checkedAt: f.check.now }));
+  }
+  assert.equal(await f.dispatch(), undefined);
+  assert.deepEqual(f.coding().paused, paused);
+  assert.equal(f.coding().trial.pairs.length, 2);
+  assert.equal(readAdaptive().changes, undefined);
+});
+
+test('a check pause extends the end date by exactly the paused time, never past day 60', async t => {
+  for (const [pausedOn, days, expected] of [[27, 7.123456, 37.123456], [10, 45, 60]]) {
+    await t.test(`${days} days`, async t => {
+      const f = clocked(t);
+      const start = f.check.now - pausedOn * day;
+      f.seed(undefined, { start });
+      await f.fail();
+      const at = f.coding().paused.at;
+      assert.equal(Date.parse(at), start + pausedOn * day);
+      f.check.now = start + Math.round((pausedOn + days) * day);
+      assert.ok(await f.dispatch());
+      const { trial } = f.coding();
+      assert.equal(trial.closed, undefined);
+      assert.equal(Date.parse(trial.ends), start + Math.round(expected * day));
+      assert.deepEqual(trial.capacityPauses, [{ start: at, end: iso(f.check.now) }]);
+    });
+  }
+  const f = clocked(t);
+  const start = f.check.now - 2 * day;
+  f.seed({ code: 'unsupported', at: iso(f.check.now) }, { start });
+  f.check.now = start + 60 * day;
+  await f.recheck();
+  assert.deepEqual(f.coding().trial.closed, { at: iso(f.check.now), reason: 'time' });
+  assert.equal(f.coding().paused, undefined);
+  assert.equal(readAdaptive().changes, undefined);
+  const { trial } = f.seed({ code: 'mismatch', at: iso(f.check.now - day) });
+  await f.recheck();
+  assert.equal(f.coding().trial.ends, trial.ends);
+  assert.equal(f.coding().trial.capacityPauses, undefined);
+});
+
+test('a route that keeps pausing resumes three times a day, then waits for the oldest to age out', async t => {
+  const f = clocked(t);
+  const { trial } = f.seed(undefined);
+  const first = f.check.now;
+  const resumes = [];
+  for (let i = 0; i < 6; i++) {
+    f.check.now = first + i * 3600000;
+    await f.fail();
+    const slot = await f.dispatch();
+    assert.equal(!!slot, i < 3, 'pause ' + (i + 1));
+    if (slot) resumes.push(f.check.now);
+    await f.recheck();
+    assert.equal(f.coding().paused?.code, i < 3 ? undefined : 'unsupported');
+    assert.equal(f.view().resumeAfter, i < 3 ? undefined : iso(resumes[0] + day));
+  }
+  const listed = () => availability(settingsSnapshot(), () => f.check).classes[0];
+  assert.equal(listed().resumeAfter, iso(resumes[0] + day));
+  assert.equal(readAdaptive().changes.length, 3);
+  // Manual Resume ignores the limit and writes no event.
+  const waiting = readAdaptive();
+  assert.equal(f.view().resume.allowed, true);
+  await f.act({ action: 'resume' });
+  assert.equal(f.coding().paused, undefined);
+  assert.equal(readAdaptive().changes.length, 3);
+  writeState(f.dir, [], waiting);
+  f.check.now = resumes[0] + day - 1;
+  assert.equal(await f.dispatch(), undefined);
+  f.check.now++;
+  assert.equal(listed().resumeAfter, undefined);
+  assert.equal((await f.dispatch()).trial, trial.id);
+  assert.equal(readAdaptive().changes.length, 4);
+});
+
+test('a model list that drops the pair retires a check-paused Automatic trial and starts another after cooldown', async t => {
+  for (const via of ['job', 'scheduled']) await t.test(via, async t => {
+    const f = clocked(t);
+    await f.act(opt);
+    const old = await f.dispatch();
+    assert.equal(f.coding().trial.candidate, 'medium');
+    await f.fail();
+    assert.equal(f.coding().paused.code, 'unsupported');
+    const entry = f.check.catalog[0];
+    entry.efforts = entry.comparison.ordered = ['high', 'xhigh'];
+    if (via === 'job') assert.equal(await f.dispatch(), undefined);
+    else await f.recheck();
+    assert.equal(f.coding().paused, undefined);
+    assert.equal(f.coding().trial, undefined);
+    assert.equal(f.view().automatic.state, 'cooldown');
+    const [stop] = readAdaptive().changes;
+    assert.deepEqual([stop.reason, stop.cause, stop.trial], ['trial_stop', 'catalog', old.trial]);
+    f.check.now += day - 1;
+    assert.equal(await f.dispatch(), undefined);
+    f.check.now++;
+    const next = await f.dispatch();
+    assert.equal(next.kind, 'trial');
+    assert.notEqual(next.trial, old.trial);
+    assert.equal(f.coding().trial.candidate, 'xhigh');
+  });
+});
+
+test('a check-paused applied winner runs again after a passing check, and is retired if its pair is gone', async t => {
+  const f = clocked(t);
+  await f.act(opt);
+  await f.dispatch();
+  await complete(f);
+  assert.equal((await f.dispatch()).level, 'medium');
+  await f.fail();
+  assert.equal(f.coding().paused.code, 'unsupported');
+  assert.equal(f.view().next, 'high');
+  const slot = await f.dispatch();
+  assert.deepEqual([slot.kind, slot.level], ['automatic', 'medium']);
+  assert.equal(f.view().next, 'medium');
+  assert.equal(readAdaptive().changes[0].cause, 'check');
+  await f.fail();
+  const entry = f.check.catalog[0];
+  entry.efforts = entry.comparison.ordered = ['high', 'xhigh'];
+  await f.recheck();
+  assert.equal(f.coding().paused, undefined);
+  assert.equal(f.coding().applied, undefined);
+  assert.notEqual(f.view().automatic.state, 'paused');
+});
+
+test('a running job that reports another model turns a check pause into a mismatch that waits for Resume', async t => {
+  const f = clocked(t);
+  f.seed(undefined);
+  const adaptive = await f.dispatch();
+  await f.fail();
+  const attempt = { routeIndex: 0, routeKey: f.coding().route, adaptive, model: f.coding().trial.model, modelConfirmed: true,
+    effortConfirmed: true, effortRan: adaptive.level };
+  await adaptiveFinished('coding', { ...attempt, outcome: 'cap' }, f.check.now);
+  assert.equal(f.coding().paused.code, 'unsupported', 'a cap never replaces a pause');
+  await adaptiveFinished('coding', { ...attempt, outcome: 'ok', modelRan: 'other' }, f.check.now);
+  assert.deepEqual([f.coding().paused.code, f.coding().paused.field], ['mismatch', 'model']);
+  f.check.now += 60000;
+  assert.equal(await f.dispatch(), undefined);
+  await f.recheck();
+  assert.equal(f.coding().paused.code, 'mismatch');
+  assert.equal(readAdaptive().changes, undefined);
 });

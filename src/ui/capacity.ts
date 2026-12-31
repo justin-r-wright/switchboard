@@ -1,5 +1,5 @@
 import { primaryKey, type Facts } from '../adaptive-policy.js';
-import { capacityPause, readAdaptive, recheckCapacity, routeAt } from '../adaptive-state.js';
+import { autoPause, checkPause, readAdaptive, recheckPaused, routeAt } from '../adaptive-state.js';
 import { settingsSnapshot } from '../config.js';
 import { usageConnection } from '../usage.js';
 import type { Account, Class } from '../types.js';
@@ -30,14 +30,15 @@ export function capacityScheduler(
       const state = routeAt(owner, routeIndex);
       const pause = state?.paused;
       const trial = state?.trial;
-      if (!pause || !capacityPause(pause.code) || !Number.isFinite(Date.parse(pause.at)) ||
+      if (!pause || !autoPause(pause.code) || !Number.isFinite(Date.parse(pause.at)) ||
           !trial || trial.invalid || !route ||
           (trial.closed && !state.applied) || owner.source?.kind === 'pending' ||
           state.route !== primaryKey(config, cls, routeIndex)) continue;
       const ids = 'account' in route ? [route.account] :
         config.groups?.find(group => group.name === route.group)?.accounts ?? [];
       const account = config.accounts.find(item => item.id === ids[(pause.member ?? 1) - 1]);
-      if (!account) continue;
+      // Nothing re-reads agy’s model list on a schedule, so its check pauses wait for the next job.
+      if (!account || (account.provider === 'agy' && checkPause(pause.code))) continue;
       // One account read returns all pools. Scope the windows separately for each class.
       const key = usageConnection(account);
       const target = targets.get(key) ?? { account, names: [], members: new Set<string>(), at: Infinity };
@@ -59,7 +60,7 @@ export function capacityScheduler(
       try {
         // agy has no passive usage command. Only consume an existing fresh reading.
         if (account.provider !== 'agy') await check(account, snapshot, members);
-        if (!closed) await recheckCapacity(snapshot.revision, names, facts);
+        if (!closed) await recheckPaused(snapshot.revision, names, facts);
         next = now; // Pick up any reset time learned by this read.
       } catch { /* A failed check leaves the pause in place until the next pass. */ }
     }
