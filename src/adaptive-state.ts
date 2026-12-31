@@ -1004,6 +1004,16 @@ function resumeAfter(file: AdaptiveFile, name: string, state: RouteState, routeI
   return at === undefined ? undefined : new Date(at).toISOString();
 }
 
+/** Why a check pause can't resume even though checks pass. Display only: `resumePaused` decides. */
+function resumeBlocked(file: AdaptiveFile, name: string, state: RouteState, e: Eligibility, runs: () => Map<string, RunLog>, routeIndex: number) {
+  const trial = decisionTrial(state);
+  if (!trial || !checkPause(state.paused?.code)) return;
+  if (trialResult({ ...state, trial }, file, runs(), name, routeIndex)?.decline) return 'decline';
+  // Automatic retires a trial that no longer matches and starts another one by itself.
+  if (configured(file, file.classes[name]) === 'automatic' || !(e.ok || capacityPause(e.code))) return;
+  return trial.model !== e.exactModel ? 'model' : matchesCatalog(trial, e) ? undefined : 'levels';
+}
+
 type DispatchInput = {
   routeIndex: number;
   routeKey?: string;
@@ -1346,6 +1356,8 @@ type RouteView = {
   capacityCutoff?: number;
   /** Set once a check pause has used its automatic resumes for the day: when the next one is allowed. */
   resumeAfter?: string;
+  /** Set when a check pause can't resume even though checks pass. */
+  resumeBlocked?: 'decline' | 'model' | 'levels';
   disabled?: ClassState['disabled'];
   dismissed: boolean;
   undone: boolean;
@@ -1499,7 +1511,8 @@ export function availability(snapshot: Snapshot, facts: ReadFacts, file = readAd
       separation: current && trial.basis === 'requested' ? trialResult(state, file, classRuns(cls.name), cls.name, routeIndex)?.separation : undefined,
       automatic: auto, candidate: auto?.pair?.[1] ?? (current ? trial.candidate : undefined), applied: state.applied?.level,
       next: auto ? automaticNext(auto, state, route?.effort ?? 'default') : valid && !state.paused ? state.applied?.level ?? (trial.closed ? trial.saved : 'random') : route?.effort ?? 'default',
-      paused: state.paused, capacityCutoff: capacityCutoff(state), resumeAfter: resumeAfter(file, cls.name, state, routeIndex, now), neighbours: eligibility.neighbours, eligibility,
+      paused: state.paused, capacityCutoff: capacityCutoff(state), resumeAfter: resumeAfter(file, cls.name, state, routeIndex, now),
+      resumeBlocked: resumeBlocked(file, cls.name, state, eligibility, () => classRuns(cls.name), routeIndex), neighbours: eligibility.neighbours, eligibility,
       modes: { off: true, recommend: true, history: true, experiment, automatic: true },
       reasons: { experiment: eligibility.reason, automatic: undefined } };
   }
@@ -1724,7 +1737,8 @@ export function adaptiveView(className: string, context: Context | ReadFacts = {
       model, provider,
       next: automatic ? automaticNext(automatic, state, saved ?? 'default') : next, suggested, suggestedSource: suggested ? state.mode === 'recommend' ? 'history' : 'trial' : null,
       applied: state.applied && { ...state.applied, runs: undefined, qualifies: state.applied.source === 'automatic' || qualifies },
-      paused: state.paused, capacityCutoff: capacityCutoff(state), resumeAfter: resumeAfter(file, className, state, routeIndex, now), disabled: state.disabled, prior: state.prior,
+      paused: state.paused, capacityCutoff: capacityCutoff(state), resumeAfter: resumeAfter(file, className, state, routeIndex, now),
+      resumeBlocked: resumeBlocked(file, className, state, eligibility, () => runs, routeIndex), disabled: state.disabled, prior: state.prior,
       dismissed: Boolean(result && state.dismissed === result.evidence),
       undone: Boolean(state.undone),
       trial: state.trial && { ...state.trial, pausedMs: pausedTime(state.trial, now), pairs: {

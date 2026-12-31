@@ -14450,13 +14450,17 @@ const adaptive = (() => {
   }
 
   const retryTime = pacificFormat({ hour: 'numeric', minute: '2-digit', hour12: true });
-  function retryLine(check) {
-    const date = new Date(check?.retryAt);
-    if (!Number.isFinite(date.valueOf())) return '';
+  // "2:30 PM", or "Fri 2:30 PM" on another day. Nothing when it's under a minute away.
+  function retryClock(value, at = '') {
+    const date = new Date(value);
     const now = new Date();
+    if (!(date - now >= 60000)) return '';
     const day = pacificDay.format(date) === pacificDay.format(now) ? '' : pacificWeekday.format(date) + ' ';
-    const when = date - now < 60000 ? 'in a moment' : day + 'at ' + retryTime.format(date);
-    return ' Switchboard tries again ' + when + '.';
+    return day + at + retryTime.format(date).replace(/\s/, '\u00a0');
+  }
+  const retryWhen = value => retryClock(value, 'at ') || 'in a moment';
+  function retryLine(check) {
+    return Number.isFinite(Date.parse(check?.retryAt)) ? ' Switchboard tries again ' + retryWhen(check.retryAt) + '.' : '';
   }
 
   function sheetReason(view) {
@@ -14465,7 +14469,8 @@ const adaptive = (() => {
   }
 
   const accountList = new Intl.ListFormat('en');
-  function catalogFailure(view) {
+  // A paused trial names the sign-in to fix, and leaves the retry time to `checkStatus`.
+  function catalogFailure(view, paused = false) {
     const provider = providerName(view);
     const failures = new Map();
     for (const check of view.eligibility.checks ?? []) {
@@ -14491,9 +14496,14 @@ const adaptive = (() => {
         ['unavailable', [provider + ' unavailable', provider + ' is unavailable right now.']],
       ]);
       const [cause, reason] = messages.get(code) ?? [provider + ' error', provider + ' returned an error for ' + account + '.'];
+      if (paused && code === 'signed_out') {
+        causes.push('Sign in');
+        lines.push('Sign in to ' + account + ' from Terminal.');
+        continue;
+      }
       causes.push(cause);
       const next = checks.reduce((a, b) => a.retryAt && (!b.retryAt || a.retryAt < b.retryAt) ? a : b);
-      lines.push(title + ' because ' + reason + retryLine(next));
+      lines.push(title + ' because ' + reason + (paused ? '' : retryLine(next)));
     }
     return [title, lines.join(' '), causes.join(' · ')];
   }
@@ -14568,14 +14578,20 @@ const adaptive = (() => {
     if (!item) return label;
     if (item.routes.length > 1) {
       const invalid = item.routes.filter(r => !r.automatic && r.invalidReason).length;
-      const applied = item.routes.filter(r => r.applied).length;
-      label.append(chip(mode(item), item.configuredMode === 'off' ? '' : 'acc'), item.routes.length + ' routes' +
+      const paused = item.routes.filter(r => r.paused);
+      const applied = item.routes.filter(r => r.applied && !r.paused).length;
+      const [only] = paused;
+      const wait = paused.length === 1 && (checkPause(only) ? checkStatus(only).list
+        : capacityPause(only) && usageReason(only.eligibility.reason) && usageLeft(only));
+      const routes = paused.length > 1 ? paused.length + ' of ' + item.routes.length + ' routes paused'
+        : only ? 'Route ' + (only.routeIndex + 1) + ' paused' + (wait ? ' · ' + wait : '') : item.routes.length + ' routes';
+      label.append(chip(mode(item), paused.length ? 'warn' : item.configuredMode === 'off' ? '' : 'acc'), routes +
         (invalid ? ' · ' + invalid + ' with no clear difference' : '') + (applied ? ' · ' + applied + ' applied' : ''));
       return label;
     }
     const invalid = !item.automatic && item.invalidReason;
     label.append(chip(mode(item), item.paused ? 'warn' : invalid || item.mode === 'off' ? '' : 'acc'));
-    const reason = el('span', { class: item.modes.experiment ? 'positive' : '' }, rowReason(item));
+    const reason = el('span', { class: item.modes.experiment ? 'positive' : '' }, (checkPause(item) ? 'Paused · ' : '') + rowReason(item));
     if (!item.candidate) label.append(reason);
     if (requested(item)) label.append(levelTag(item),
       el('span', { hidden: true, id: 'level-note-' + index }, levelNote(item)));
@@ -14583,24 +14599,135 @@ const adaptive = (() => {
     return label;
   }
 
+  const usageCodes = ['low_capacity', 'unknown_capacity', 'cap'];
+  const usageReason = reason => usageCodes.includes(reason);
+  const capacityPause = view => usageReason(view.paused?.code);
+  // Switchboard couldn’t confirm the trial’s levels. These resume by themselves once checks pass.
+  const checkPause = view => ['unsupported', 'version_unknown', 'version_changed', 'override'].includes(view.paused?.code);
+  const usageLeft = view => capacityStatus(view).split(' · ')[0];
+
+  // A check pause: `short` is what’s in the way and when it resumes, `full` is the card text, and `list` is
+  // the one part a class with several routes has room for: what to fix, or when it resumes.
+  function checkStatus(view) {
+    const { eligibility, paused, resumeAfter, resumeBlocked } = view;
+    const { reason, resetAt } = eligibility;
+    const next = ' ' + name(view.saved) + ' runs next.';
+    if (resumeBlocked === 'decline') {
+      const text = pauseReason(view, 'decline');
+      return { short: text, full: `Paused because ${text}.` + next };
+    }
+    if (reason === 'unchecked') {
+      const text = 'Checking models…';
+      return { short: text, full: 'Paused · ' + text + next, list: text };
+    }
+    if (resumeBlocked) return newTrialStatus(view);
+
+    // Give one time: the later of the daily limit and whatever is in the way. An unknown usage reset counts as later.
+    const retryAt = Math.max(0, ...(eligibility.checks ?? []).map(check => Date.parse(check.retryAt)).filter(Number.isFinite));
+    const clears = usageReason(reason) ? Date.parse(resetAt) || Infinity : reason ? retryAt : 0;
+    const limited = clears <= Date.parse(resumeAfter);
+    // Only a job rechecks an Antigravity check pause.
+    const jobOnly = (eligibility.provider ?? view.provider) === 'agy';
+    const clock = retryClock(resumeAfter);
+    const again = 'tries again ' + (!jobOnly ? retryWhen(resumeAfter) : clock ? 'at the first job after ' + clock : 'at the next job');
+    const limit = `The trial resumed 3 times in 24 hours. Switchboard ${again}.`;
+
+    if (usageReason(reason)) {
+      const list = usageLeft(view);
+      const short = limited ? list + ' · ' + again : capacityStatus(view);
+      return { short, full: 'Paused · ' + short + '.' + next, list };
+    }
+
+    const provider = providerName(view);
+    if (reason) {
+      const { what, why, act, signIn } = checkProblem(view);
+      const removable = reason === 'override';
+      const when = limited ? again
+        : (jobOnly ? 'resumes at the first job after ' : 'resumes once ') + (removable ? 'it’s removed' : 'checks pass');
+      const retry = reason === 'failed' && retryAt ? `Switchboard ${signIn ? 'checks' : 'tries'} again ${retryWhen(retryAt)}. ` : '';
+      const ending = limited ? (removable ? 'Remove it. ' : '') + limit
+        : removable ? 'Remove it and the trial resumes ' + (jobOnly ? 'at the next job.' : 'by itself.')
+        : retry + 'The trial resumes ' + (jobOnly ? 'at the first job after checks pass.' : `by itself ${signIn ? 'when' : 'once'} checks pass.`);
+      return { short: what + ' · ' + when, full: `Paused${why} ${ending}`, list: act ? what : when };
+    }
+
+    const member = memberName(view, paused.member);
+    const cause = {
+      version_changed: `${provider}${member ? ' on ' + member : ''} updated to ${paused.reportedVersion} during the trial`,
+      version_unknown: unreadableVersion(provider, member),
+      override: `a local setting${member ? ' on ' + member : ''} could change ${provider}’s level`,
+    }[paused.code] ?? 'Switchboard couldn’t confirm both levels';
+    if (limited) return { short: 'Resumed 3 times in 24 hours · ' + again, full: `Paused because ${cause}. ${limit}`, list: again };
+    const when = 'resumes at the next ' + (jobOnly ? 'job' : 'check');
+    return { short: 'Checks pass · ' + when, full: `Paused because ${cause}. Checks pass now, so the trial ${when}.`, list: when };
+  }
+
+  // Checks pass, but not for this trial’s model and levels, so it can never resume.
+  function newTrialStatus(view) {
+    const { model, eligibility } = view;
+    const trial = view.trial ?? view;
+    const level = name(trial.candidate);
+    const lacking = (eligibility.orders ?? []).flatMap((order, index) => order.includes(trial.candidate) ? [] : [index + 1]);
+    const accounts = accountList.format(lacking.map(ordinal => memberName(view, ordinal)).filter(Boolean));
+    const [what, cause] = view.resumeBlocked === 'model' ? ['Model changed', `the model changed from ${trial.model} to ${eligibility.exactModel}`]
+      : lacking.length ? [level + ' no longer listed', `${model} no longer lists ${level}` + (accounts && ' on ' + accounts)]
+      : ['Level list changed', `${model}’s level list changed`];
+    const routes = savedClasses().find(item => item.name === view.class)?.routes.length ?? 1;
+    const scope = routes > 1 ? `This turns off Adaptive Thinking for ${routes === 2 ? 'both' : 'all ' + routes} routes. ` : '';
+    const when = 'needs a new trial';
+    return { short: what + ' · ' + when, list: when,
+      full: `Paused because ${cause}. To compare again, choose Stop & revert. ${scope}Then start a new trial.` };
+  }
+
+  // What a failing check found. `why` follows "Paused", and `act` means someone has to fix it.
+  function checkProblem(view) {
+    const { reason, checks, provider: checked, member, setting } = view.eligibility;
+    const provider = providerName(view);
+    const account = memberName(view, member ?? view.paused.member);
+    const { model } = view;
+    const level = name(view.saved);
+    // Without a provider, the account’s own settings are missing a confirmation.
+    if (['agy', 'opencode-go'].includes(reason) && !checked) {
+      const what = 'Review ' + provider + ' settings';
+      return { what, why: '. ' + what + ' so checks can pass.', act: true };
+    }
+    if (reason === 'failed') {
+      const [title, sentence, causes] = catalogFailure(view, true);
+      const found = code => !!checks?.some(check => check.code === code);
+      return { what: causes ?? title, why: '. ' + sentence, signIn: found('signed_out'),
+        act: ['signed_out', 'identity_mismatch', 'blocked', 'cli_missing'].some(found) };
+    }
+    const [title, sentence] = explanation(view);
+    const cause = {
+      unconfirmed: provider + ' isn’t confirming which model and level ran',
+      'opencode-go': provider + ' isn’t confirming which level ran',
+      version_unknown: unreadableVersion(provider, account),
+      override: 'a ' + settingEffect(provider, account, setting),
+      unsupported: `${provider}’s model list doesn’t include ${level} for ${model}`,
+      singleton: `${model} offers no level next to ${level}`,
+      group_models: `this group’s accounts don’t all run ${model}`,
+      group_levels: `this group’s accounts don’t share a level next to ${level}`,
+    }[reason];
+    return { what: reason === 'opencode-go' ? provider + ' can’t confirm levels' : title,
+      why: cause ? ` because ${cause}.` : '. ' + sentence, act: reason === 'override' };
+  }
+
   function requestedPause(view) {
     const pause = view.paused;
+    if (checkPause(view)) {
+      const { short, full } = checkStatus(view);
+      return [short, full];
+    }
     const trial = view.trial ?? view;
     if (!pause || !requested(trial)) return;
     const account = memberName(view, pause.member);
     const cli = levelProvider(trial);
     const provider = cli + (account ? ' on ' + account : '');
     const rejected = provider + ' rejected ' + name(pause.level);
-    const previous = pause.previousVersion ?? trial.versions?.[(pause.member ?? 1) - 1];
     const detail = {
-      version_changed: [provider + ' updated to ' + pause.reportedVersion,
-        `${provider} changed from ${previous} to ${pause.reportedVersion} during the trial`,
-        `Check the model and levels again, then Resume.`],
-      version_unknown: [cli + ' version unknown', unreadableVersion(cli, account), 'Resume once Switchboard can read it.'],
       model: ['Ran a different model', `${provider} ran ${pause.reportedModel ?? 'a different model'} instead of ${trial.model}`],
       signal: ['No token count reported', `${provider} didn’t report ${tokenLabel(trial)} for a job`],
       signal_changed: ['Token count changed', provider + ' changed which token count it reports', 'Start a new trial to compare again.'],
-      override: ['Local setting can change level', 'a ' + settingEffect(cli, account, pause.setting), 'Remove it, then Resume.'],
       rejected: [rejected, rejected],
       contradiction: ['Conflicting run report', provider + ' reported conflicting ' +
         ({ models: 'models', levels: 'levels' }[pause.conflict] ?? 'token counts') + ' for a job'],
@@ -14614,6 +14741,7 @@ const adaptive = (() => {
   }
 
   function rowReason(item) {
+    if (checkPause(item)) return checkStatus(item).short;
     if (item.automatic) return automaticLabels[item.automatic.state] + ' · ' +
       (item.applied ? name(item.next) + ' runs next' : pairText(item.automatic.pair, item.eligibility) || name(item.next) + ' runs next');
     if (item.invalidReason) return 'No clear difference · ' + name(item.saved) + ' runs';
@@ -14968,7 +15096,7 @@ const adaptive = (() => {
         title = view.paused ? requestedPause(view)?.[0] ?? (capacityPause(view) ? capacityStatus(view) : pauseReason(view, reason))
           : explanation(view)[0];
         if (comparison) field = 'Paused test';
-        detail = saved + ' runs until checks pass.';
+        if (!checkPause(view)) detail = saved + ' runs until checks pass.';
         break;
       case 'unavailable':
         title = pinned ? 'Pinned pair unavailable' : 'No shared level next to ' + saved;
@@ -15177,7 +15305,6 @@ const adaptive = (() => {
       low_capacity: provider + ' had 20% or less left',
       unknown_capacity: provider + ' didn’t report how much is left',
       mismatch: provider + ' didn’t confirm the assigned ' + (view.paused.field ?? 'model and level'),
-      unsupported: 'the model no longer supports both levels',
       decline: `${candidate} fell 10 points behind after 10 evaluations each`,
       conflict: 'the checks disagree',
       worst_case: 'the worst-case quality check failed',
@@ -15364,7 +15491,7 @@ const adaptive = (() => {
       const blocked = !view.resume?.allowed;
       buttons.unshift(button('Resume', () => act(cls, { routeIndex: view.routeIndex, action: 'resume' }, 'Each eligible job runs once. Only thinking changes.', heading), {
         id: prefix + '-resume', disabled: busy || blocked,
-        'aria-describedby': prefix + '-reason' + (blocked && view.resume && !capacityPause(view) && (!requestedPause(view) || view.eligibility.reason || view.result?.decline) ? ` ${prefix}-resume-help` : '') }));
+        'aria-describedby': prefix + '-reason' + (blocked && view.resume && !capacityPause(view) && !checkPause(view) && (!requestedPause(view) || view.eligibility.reason || view.result?.decline) ? ` ${prefix}-resume-help` : '') }));
     }
     return el('div', { class: 'adp-actions' },
       analyticsView ? link('Class settings →', () => openClass(cls), { id: prefix + '-settings' })
@@ -15372,13 +15499,11 @@ const adaptive = (() => {
       buttons.length > 0 && el('div', { class: 'row wrap' }, buttons));
   }
 
-  const capacityPause = view => ['low_capacity', 'unknown_capacity', 'cap'].includes(view.paused?.code);
-
   function capacityStatus(view) {
     const { reason, remaining, resetAt, modelOnly } = view.eligibility;
     const meter = memberName(view, view.paused.member) ?? (modelOnly ? view.model : providerName(view));
     if (view.result?.decline) return pauseReason(view, 'decline');
-    if (reason && !['low_capacity', 'unknown_capacity', 'cap'].includes(reason)) return explanation(view)[0];
+    if (reason && !usageReason(reason)) return explanation(view)[0];
     if (remaining > 20) return meter + ' ' + Math.round(remaining) + '% left · resumes at the next check';
     const reset = resetAt ?? view.paused.resetAt;
     const usage = meter + (remaining == null ? ' usage unknown' : ' ' + Math.round(remaining) + '% left');
@@ -15393,7 +15518,7 @@ const adaptive = (() => {
     const duration = !minutes ? 'less than a minute' :
       [Math.floor(minutes / 1440) + 'd', Math.floor(minutes / 60) % 24 + 'h', minutes % 60 + 'm']
         .filter(part => !part.startsWith('0')).join(' ');
-    const pause = trial.pausedMs ? duration + ' paused for usage, not counted · ' : '';
+    const pause = trial.pausedMs ? duration + ' paused, not counted · ' : '';
     return '30 days of active time · ' + pause + 'Ends by day 60';
   }
 
@@ -15410,7 +15535,7 @@ const adaptive = (() => {
 
   // Why Resume is unavailable, unless the pause reason already says so.
   function resumeHelp(view, prefix) {
-    if (!view.resume || view.resume.allowed || capacityPause(view)) return null;
+    if (!view.resume || view.resume.allowed || capacityPause(view) || checkPause(view)) return null;
     if (requestedPause(view) && !view.eligibility.reason && !view.result?.decline) return null;
     return el('p', { class: 'adp-fine', id: prefix + '-resume-help' }, resumeReason(view));
   }
@@ -16127,7 +16252,7 @@ const adaptive = (() => {
           : modeList.some(([mode]) => mode === event.reason) ? 'All classes set to ' + modeName(event.reason)
           : ({ invalid: 'Levels stopped differing', quality: level + ' fell below the quality limit',
             undo: 'You chose Undo', stop: 'Stopped on this class' })[event.reason] ?? automaticReason(event.reason, event.level);
-        const line = event.reason === 'resumed' ? `Resumed automatically: ${providers[event.provider]} back to ${Math.round(event.remaining)}%`
+        const line = event.reason === 'resumed' ? event.cause === 'check' ? 'Resumed automatically: checks passed again' : `Resumed automatically: ${providers[event.provider]} back to ${Math.round(event.remaining)}%`
           : event.reason === 'winner' ? saved + ' → ' + level + ' · Trial winner' : 'back to ' + saved + ' · ' + why;
         const help = 'undo-explain-' + index;
         return el('div', { class: 'event' }, el('div', { class: 'row wrap' },
