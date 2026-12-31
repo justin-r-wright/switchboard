@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
-export async function capturePanel(page, width, key, area = page.locator('.card.rt:has(#adaptive-panel)')) {
+export async function capturePanel(page, width, key, area = page.locator('#adaptive-panel')) {
   const dir = process.env.SWITCHBOARD_BROWSER_SCREENSHOTS;
   if (!dir) return;
   await area.waitFor();

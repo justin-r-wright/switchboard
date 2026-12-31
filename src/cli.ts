@@ -4,6 +4,13 @@ import { usage } from './cli-usage.js';
 
 const version = '0.1.0';
 
+// Some agent hosts hand child processes an empty SSL_CERT_FILE. Node builds that use the system
+// OpenSSL (Homebrew's) then trust no certificates, so every HTTPS request fails. Treat an empty
+// path as unset before anything opens a TLS connection.
+for (const name of ['SSL_CERT_FILE', 'SSL_CERT_DIR']) {
+  if (process.env[name] === '') delete process.env[name];
+}
+
 function parsePort(value: string): number {
   if (!/^[1-9]\d*$/.test(value)) {
     throw new Error('Invalid --port value: expected an integer between 1 and 65535');
@@ -23,6 +30,13 @@ async function main(args: string[]) {
   }
   if (command === '--version') {
     console.log(`switchboard ${version}`);
+    return;
+  }
+  if (command === 'adaptive' && rest[0] === 'restore') {
+    const { restore } = await import('./adaptive-restore.js');
+    const result = await restore(rest.slice(1));
+    console.log(JSON.stringify(result));
+    if (result.decision === 'conflict') process.exitCode = 1;
     return;
   }
   if (command === 'tools') {
@@ -49,6 +63,11 @@ async function main(args: string[]) {
     } else if (flags.length) {
       throw new Error(usage);
     }
+    if (!stop) {
+      // The settings server outlives the shell or agent session that starts it, so drop that session's variables.
+      const { useServerEnvironment } = await import('./server-env.js');
+      useServerEnvironment();
+    }
     const { startUi, stopUi } = await import('./ui/server.js');
     if (stop) await stopUi(port);
     else await startUi({ port });
@@ -68,10 +87,11 @@ async function main(args: string[]) {
       throw new Error(usage);
     }
     const { runClass, runSignal } = await import('./router.js');
+    const { allAttempts } = await import('./state.js');
     const result = await runClass(className, {
       cwd: resolve(flags[1] ?? process.cwd()), platform: 'cli', prompt: options[split + 1], signal: runSignal(),
     });
-    for (const attempt of result.log.attempts.filter(attempt => attempt.alarm)) {
+    for (const attempt of allAttempts(result.log).filter(attempt => attempt.alarm)) {
       console.error(`Switchboard alarm (${attempt.provider}/${attempt.account}): ${attempt.reason}`);
     }
     if (result.log.outcome === 'ok') console.log(result.message);
@@ -115,7 +135,7 @@ async function main(args: string[]) {
     return;
   }
   if (command === 'log' && (!options.length || (options.length === 2 && options[0] === '--last' && /^\d+$/.test(options[1])))) {
-    const { readRuns } = await import('./state.js');
+    const [{ readRuns }, { fusionLines }] = await Promise.all([import('./state.js'), import('./fusion.js')]);
     const runs = readRuns(options.length ? Number(options[1]) : undefined);
     if (asJson) console.log(JSON.stringify(runs, null, 2));
     else for (const run of runs) {
@@ -123,6 +143,7 @@ async function main(args: string[]) {
       if (run.build && run.outdatedBy) {
         console.log(`  Outdated Switchboard build ${run.build.slice(0, 8)}; current was ${run.outdatedBy.slice(0, 8)}`);
       }
+      for (const line of fusionLines(run)) console.log(`  ${line}`);
       const tools = run.tools;
       if (tools?.class.length) {
         const details = [
@@ -135,7 +156,7 @@ async function main(args: string[]) {
         console.log(`  class tools: ${tools.class.join(', ')}${details.length ? ` (${details.join('; ')})` : ''}`);
       }
       for (const attempt of run.attempts) {
-        console.log(`  ${attempt.provider}/${attempt.account}/${attempt.modelRan ?? attempt.model} ${attempt.effortRan ?? attempt.effort ?? 'default'} — ${attempt.outcome}: ${attempt.reason}${attempt.resetAt ? ` (resets ${attempt.resetAt})` : ''}${attempt.handoff ? ' [hand-off]' : ''}`);
+        console.log(`  ${attempt.provider}/${attempt.account}/${attempt.modelRan ?? attempt.model} ${attempt.effortRan ?? attempt.effort ?? 'default'} — ${attempt.outcome}: ${attempt.reason}${attempt.resetAt ? ` (resets ${attempt.resetAt})` : ''}${attempt.handoff ? ' [hand-off]' : ''}${attempt.fusionPass ? ' [after review]' : ''}`);
         if (attempt.hostTools?.unavailable?.length) {
           const tools = attempt.hostTools.unavailable.map(tool => `${tool.name} (${tool.cause})${tool.required ? ' [required]' : ''}`);
           console.log(`    host tools unavailable: ${tools.join(', ')}`);

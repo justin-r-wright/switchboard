@@ -5,17 +5,19 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpat
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
-import { expandRoutes, loadConfig, object } from '../config.js';
+import { describeTeam, expandRoutes, loadConfig, object, orderedRoutes } from '../config.js';
+import { memberName } from '../fusion.js';
 import { beginBrowserTurn, runInBrowserTurn } from '../adapters/browser-cleanup.js';
 import { readHostMcpConfig } from '../adapters/claude-policy.js';
 import { gitLookupEnv } from '../adapters/process.js';
 import { json, records, text } from '../adapters/shared.js';
 import { claudeConfigServers } from '../mcp.js';
 import { runSignal } from '../gateway.js';
-import { readSession, saveSession } from '../state.js';
+import { allAttempts, readSession, saveSession } from '../state.js';
 import { createStreamRedactor, redact } from '../redact.js';
 import type { Job, Origin } from '../types.js';
-import { displayInput, displayOutput } from './display.js';
+import { displayInput, displayOutput, fusionText, fusionTitle } from './display.js';
+import { issueBackground, uuid } from './issue.js';
 
 const noValue = new Set(['-p', '--print', '--verbose', '--strict-mcp-config', '--include-partial-messages']);
 const withValue = new Set([
@@ -24,14 +26,12 @@ const withValue = new Set([
 ]);
 const forwarded = new Set(['--max-turns', '--settings', '--mcp-config', '--disallowedTools']);
 const providerLabels = { claude: 'Claude Code', codex: 'Codex', 'opencode-go': 'OpenCode Go', agy: 'Antigravity' };
-const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const contextLimit = 64 * 1024;
 const taskContextDiscriminator = 'multica-daemon-task';
 const runFile = promisify(execFile);
-
-function uuid(value: unknown): string | undefined {
-  return typeof value === 'string' && uuidPattern.test(value) ? value : undefined;
-}
+// Multica agents deliver their own work. In a reviewed run that waits until the review is back.
+const holdDelivery = 'Don\'t post final comments, open or merge pull requests, or change the issue\'s status or assignee yet. ' +
+  'List those steps at the end. You\'ll be asked to do them after the review.';
 
 type FileStats = Stats | BigIntStats;
 
@@ -217,7 +217,7 @@ function answerModelList(requestId: string) {
     const accounts = Object.fromEntries(config?.accounts.map(({ id, provider }) => [id, providerLabels[provider]]) ?? []);
     const models = config?.classes.map(cls => {
       const { name } = cls;
-      const routeLabel = expandRoutes(config, cls).map(({ account, model }) => `${accounts[account]} ${model}`).join(' → ');
+      const routeLabel = describeTeam(cls) ?? expandRoutes(config, { ...cls, routes: orderedRoutes(cls) }).map(({ account, model }) => `${accounts[account]} ${model}`).join(' → ');
       return { value: name, resolvedModel: name, displayName: `${name} — ${routeLabel}`, supportsEffort: false };
     }) ?? [];
     response = { subtype: 'success', response: { models } };
@@ -328,6 +328,8 @@ async function main() {
     const cwd = process.cwd();
     const { runClass } = await import('../router.js');
     const origin = await multicaOrigin();
+    const issueId = origin?.issueId;
+    const members = new Map<number, string>();
     // Disposable browsers this turn starts are closed before the result. Registration also recovers interrupted turns.
     const browsers = await beginBrowserTurn(origin?.taskId);
     let outcome: Awaited<ReturnType<typeof runClass>>;
@@ -336,6 +338,8 @@ async function main() {
         prompt, cwd, platform: 'multica', origin,
         ...hostMcp(mcpConfig, cwd),
         claudeArgs, claudeInput: message, resume: previous, signal, effortOverride,
+        holdDelivery,
+        background: issueId ? () => issueBackground(process.env.MULTICA_CLI_PATH, issueId, signal) : undefined,
       }, {
         event(event, attempt) {
           if (event.type === 'host_tool_unavailable') return;
@@ -377,6 +381,18 @@ async function main() {
             toolResult(wireId, preview ? `${description}\n${preview}` : description, status !== 'completed');
           }
         },
+        fusion(event) {
+          if (event.type === 'start') {
+            const id = `toolu_${randomUUID()}`;
+            members.set(event.member, id);
+            assistant({ type: 'tool_use', id, name: fusionTitle(event), input: {} }, event.model);
+          } else if (event.type === 'progress') {
+            // Multica stops a run that goes quiet.
+            log(`${memberName(event.member, event.role)}: ${fusionText(event)}`);
+          } else {
+            toolResult(members.get(event.member)!, fusionText(event), event.outcome !== 'ok');
+          }
+        },
         complete(attempt) {
           flushText();
           closeOpenTools();
@@ -388,6 +404,9 @@ async function main() {
       }));
     } finally {
       await browsers?.finish();
+    }
+    for (const { fusion, alarm, provider, account, reason } of allAttempts(outcome.log)) {
+      if (fusion && alarm) log(`Switchboard alarm (${provider}/${account}): ${reason}`, 'error');
     }
     if (outcome.session) await saveSession(session, outcome.session);
     if (outcome.message.includes('No conversation found')) console.error('No conversation found');
