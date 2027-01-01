@@ -5878,6 +5878,49 @@ test('Had failover shows a finishing turn that caps and hands off, but not the l
   assert.equal(failedOver(), false);
 });
 
+test('A Review run cancelled during the review says the lead finished its turn, and every other run keeps its wording', () => {
+  const { evaluate } = loadUi();
+  const attempt = (outcome, extra) => ({ provider: 'claude', account: 'claude-a', model: 'opus', effort: 'high', outcome, reason: outcome, ...extra });
+  const backup = outcome => attempt(outcome, { account: 'codex-a', provider: 'codex', routeIndex: 1 });
+  const member = (role, outcome) => ({ role, outcome, reason: outcome, started: '2026-01-01T00:00:20Z', ended: '2026-01-01T00:00:30Z', attempts: [] });
+  const review = (...members) => ({ mode: 'review', result: 'solo', reason: 'Run cancelled', members });
+  const stopped = member('reviewer', 'cancelled');
+  const seen = (attempts, fusion, extra) => {
+    const run = JSON.stringify({ run: 'r_stop', class: 'coding', outcome: 'failed', cancelled: true, started: '2026-01-01T00:00:00Z',
+      ended: '2026-01-01T00:01:00Z', attempts, fusion, ...extra });
+    return { row: nodeText(evaluate(`runRow(${run})`)), team: fusion?.members.length ? nodeText(evaluate(`teamBlock(${run})`)) : '',
+      spoken: fusion ? evaluate(`teamPath(${run}).getAttribute('aria-label')`) : '' };
+  };
+
+  const during = seen([attempt('ok')], review(stopped));
+  assert.match(during.row, /The lead finished its turn\. The review stopped early\./);
+  assert.doesNotMatch(during.row, /No route completed/);
+  assert.match(during.team, /Lead.*Turn complete.*Reviewer.*Stopped/s);
+  assert.doesNotMatch(during.team, /Completed/);
+  assert.equal(during.spoken, 'Lead turn complete, Reviewer stopped');
+
+  const panel = { mode: 'panel', result: 'solo', reason: 'Run cancelled', members: [member('member', 'ok'), member('member', 'cancelled')] };
+  for (const [name, attempts, fusion, extra] of [
+    ['cancelled before the lead started', [], review()],
+    ['cancelled before the lead finished', [attempt('other')], review()],
+    ['cancelled in the finishing turn', [attempt('ok'), attempt('other', { fusionPass: 'finish' })], review(member('reviewer', 'ok'))],
+    ['failed without a cancel', [attempt('ok'), attempt('other', { fusionPass: 'finish' })], review(member('reviewer', 'timeout')), { cancelled: undefined }],
+    ['a backup did the work', [attempt('cap'), backup('ok')], review(stopped)],
+    ['cancelled Panel run', [], panel],
+    ['cancelled run without Fusion', [attempt('ok')]],
+    ['failed run without Fusion', [attempt('other')], undefined, { cancelled: undefined }],
+  ]) {
+    const { row, team, spoken } = seen(attempts, fusion, extra);
+    assert.match(row, /No route completed/, name);
+    assert.doesNotMatch(row + team + spoken, /finished its turn|turn complete/i, name);
+  }
+  assert.match(seen([attempt('cap'), backup('ok')], review(stopped)).team, /Lead.*Capped.*Backup.*Completed/s);
+  assert.match(seen([attempt('ok')], review(stopped), { outcome: 'review' }).row, /Stopped for review/);
+  const finished = seen([attempt('ok')], review(member('reviewer', 'ok')), { outcome: 'ok', cancelled: undefined });
+  assert.match(finished.row, /claude-a · opus/);
+  assert.match(finished.team, /Lead.*Completed/s);
+});
+
 test('Runs and Analytics show a Fusion run as a team', () => {
   const { evaluate } = loadUi();
   const at = second => new Date(Date.parse('2026-01-01T00:00:00Z') + second * 1000).toISOString();
