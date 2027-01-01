@@ -24,7 +24,7 @@ for (const name of cases) {
     const env = { PATH: bin, HOME: dir('home'), TMPDIR: dir('tmp'), XDG_CONFIG_HOME: dir('config'),
       XDG_CACHE_HOME: dir('cache'), XDG_STATE_HOME: dir('state'), XDG_DATA_HOME: dir('data') };
     // No inherited credentials, provider installs, default profiles or user search paths.
-    for (const key of ['PLAYWRIGHT_BROWSERS_PATH', 'SWITCHBOARD_PLAYWRIGHT_MODULE', 'SWITCHBOARD_BROWSER_SCREENSHOTS']) {
+    for (const key of ['PLAYWRIGHT_BROWSERS_PATH', 'SWITCHBOARD_PLAYWRIGHT_MODULE', 'SWITCHBOARD_BROWSER_EXECUTABLE', 'SWITCHBOARD_BROWSER_SCREENSHOTS']) {
       if (process.env[key]) env[key] = process.env[key];
     }
     symlinkSync(process.execPath, join(bin, 'node'));

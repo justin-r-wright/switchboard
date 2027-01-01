@@ -16,7 +16,7 @@ export async function withOperator(t, check) {
   assert.ok(process.execArgv.some(arg => arg.endsWith('/go-usage-stub.mjs')));
   const root = mkdtempSync(join(tmpdir(), 'route-browser-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.SWITCHBOARD_BROWSER_EXECUTABLE || undefined });
   t.after(() => browser.close());
   for (const width of [1280, 375]) {
     const home = process.env.XDG_CONFIG_HOME = join(root, 'config-' + width);

@@ -30,7 +30,7 @@ test('Claude group eligibility, exact model, observed history and assigned pair 
     writeFileSync(join(absoluteAccount(account).home, 'adaptive.json'), JSON.stringify({ model, efforts: ['xhigh', 'high', 'medium'] }));
   }
   const before = readFileSync(configPath());
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.SWITCHBOARD_BROWSER_EXECUTABLE || undefined });
   t.after(() => browser.close());
   for (const width of [1280, 375]) {
     writeState(process.env.XDG_STATE_HOME, [], { version: 1, classes: { 'sample-8': { mode: 'recommend', revision: 1 } }, evidence: {} });
