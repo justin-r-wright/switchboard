@@ -130,6 +130,8 @@ test('a read-only Claude run gets only the read tools and stops if Claude report
   assert.equal(flag('--tools'), readTools);
   assert.equal(flag('--allowedTools'), readTools);
   assert.equal(flag('--permission-mode'), 'dontAsk');
+  // The prompt can hold issue text or a diff, so Claude must not keep the conversation.
+  for (const name of ['--no-session-persistence', '--disable-slash-commands']) assert.ok(turn.args.includes(name), name);
   assert.equal(turn.args.includes('--resume'), false);
   assert.equal(turn.args.includes('bypassPermissions'), false);
   assert.deepEqual([turn.multica, turn.servers], [[], []]);
@@ -565,7 +567,8 @@ test('a class without Fusion launches and logs exactly as before', async t => {
   const { log } = await f.run({ background: () => assert.fail('background read without a team') });
   const [turn] = turns(f);
   assert.deepEqual([turns(f).length, turn.prompt, turn.readOnly, 'fusion' in log, f.events.length], [1, prompt, false, false, 0]);
-  assert.ok(turn.args.includes('bypassPermissions') && !turn.args.includes('--tools'));
+  assert.ok(turn.args.includes('bypassPermissions'));
+  for (const name of ['--tools', '--no-session-persistence', '--disable-slash-commands']) assert.equal(turn.args.includes(name), false, name);
 });
 
 // ---------- Review ----------
@@ -721,6 +724,10 @@ test('Review: a finishing turn that edits and caps is handed to the next route',
   const backup = turns(f).at(-1);
   assert.equal(backup.mode, 'fusion-spare');
   assert.match(backup.prompt, /\[Switchboard handoff\]/);
+  // The shape that Had failover in Runs has to recognise.
+  assert.deepEqual(log.attempts.map(({ account, outcome, fusionPass }) => [account, outcome, fusionPass]),
+    [['lead', 'ok', undefined], ['lead', 'cap', 'finish'], ['spare', 'ok', 'finish']]);
+  assert.equal(readTimeline(log.run).filter(event => event.type === 'failover').length, 1);
 
   const alone = reviewed(t, { review: { answer: problems }, finish: { write: { 'app.txt': 'half a fix\n' }, cap: true } }, { routes: [claude('lead')] });
   assert.deepEqual(team3((await alone.run()).log), ['review', 'partial', 'Lead couldn\'t finish the fixes']);

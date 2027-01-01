@@ -250,6 +250,7 @@ const readOnlyTools = ['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch'];
 
 // `--tools` removes every other tool, and `dontAsk` denies anything that isn't pre-approved.
 // A read-only turn never resumes, because an earlier conversation could carry wider permissions.
+// It isn't saved either, because its prompt can hold issue text or a diff.
 export function claudeReadOnlyTurnArgs(route: Route, policy: ClaudeLaunch): string[] {
   const tools = readOnlyTools.join(',');
   const args = [
@@ -259,6 +260,7 @@ export function claudeReadOnlyTurnArgs(route: Route, policy: ClaudeLaunch): stri
     '--permission-mode', 'dontAsk',
     '--tools', tools,
     '--allowedTools', tools,
+    '--disable-slash-commands', '--no-session-persistence',
     '--model', route.model,
   ];
   if (route.effort) args.push('--effort', route.effort);
