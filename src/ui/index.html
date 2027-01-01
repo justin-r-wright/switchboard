@@ -13814,6 +13814,9 @@ const adaptive = (() => {
       : !r.eligibility.ok ? 'unavailable' : r.closed ? 'closed' : 'waiting');
   }
 
+  // Automatic replaces a trial whose model or levels changed, so that one never says it needs a new trial.
+  const resumes = r => previewState(r) === 'paused' && checkPause(r) && !['model', 'levels'].includes(r.resumeBlocked);
+
   function summaryLines(p, t, rows, after = false) {
     const name = 'All classes set to ' + t + '.';
     if (p.trial) {
@@ -14147,11 +14150,11 @@ const adaptive = (() => {
             reason.textContent = !box.checked ? row.custom ? 'Unchanged' : changeText(p, r)
               : target === 'Automatic' ? [automaticLabels[previewState(r)] ?? (r.invalidReason ? 'No clear difference' : 'Finished'),
                 r.applied && 'Winner · ' + name(r.applied), r.automatic?.pinned && 'Pinned to ' + pairText(r.automatic.pinned, r.eligibility),
-                !r.eligibility.ok && sheetReason(r)].filter(Boolean).join(' · ')
+                resumes(r) ? r.reason : !r.eligibility.ok && sheetReason(r)].filter(Boolean).join(' · ')
               : starter ? 'Start' : !r.carry ? 'Recommend until ready · ' + sheetReason(r)
               : r.invalidReason ? 'No clear difference · Stays closed · ' + r.saved + ' vs ' + r.candidate
               : p.changes.includes(r) ? changeText(p, r)
-              : r.pause ? 'Paused · ' + r.reason : r.applied ? 'Winner · ' + r.candidate
+              : r.pause ? (r.automatic && !checkPause(r) ? '' : 'Paused · ') + r.reason : r.applied ? 'Winner · ' + r.candidate
               : (r.closed ? 'Finished · ' : 'Running · ') + r.saved + ' vs ' + r.candidate;
           });
         }

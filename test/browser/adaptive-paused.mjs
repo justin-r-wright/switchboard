@@ -161,6 +161,8 @@ const several = {
   'r-usage-back': [[usagePause(64), null], 'Route 1 paused'],
   'r-two': [['unconfirmed', 'signed-out', null], '2 of 3 routes paused'],
   'r-healthy': [[null, null], '2 routes'],
+  // A paused winner isn't running, so the list doesn't count it as applied.
+  'r-winner': [[state('unsupported', {}, { applied: 'medium', pinned: ['high', 'medium'] }), null], 'Route 1 paused · resumes at the next check'],
   'r-model': [['model', null], 'Route 1 paused · needs a new trial',
     `Paused because the model changed from ${old} to claude-opus-next. To compare again, choose Stop & revert. This turns off Adaptive Thinking for both routes. Then start a new trial.`],
   'r-removed': [['removed', null, null], 'Route 1 paused · needs a new trial',
@@ -180,6 +182,8 @@ function patch(view, value, pausedAt) {
   Object.assign(view, { paused: { code: value.code, at: pausedAt, member: check.member, ...value.paused }, next: 'high', candidate: 'medium',
     provider: value.provider ?? view.provider, resumeAfter: value.resumeAfter, resumeBlocked: value.resumeBlocked });
   if (view.automatic) Object.assign(view.automatic, { state: 'paused', reason: value.code, pair: ['high', 'medium'] });
+  if (view.automatic && value.pinned) view.automatic.pinned = value.pinned;
+  if ('modes' in view && view.trial === undefined && value.applied) view.applied = value.applied;
   if ('modes' in view && view.trial === undefined) view.basis = value.trial?.basis;
   if (!view.trial) return;
   Object.assign(view.trial, value.trial, { pausedMs: 3 * day });
@@ -324,19 +328,37 @@ test('Paused trials say what is in the way and when they resume', async t => {
       await page.locator('#adaptive-panel').getByText(full, { exact: true }).waitFor();
     });
 
-    await t.test('All classes sheet and History', async () => {
-      if (!automatic) {
-        await list();
-        await page.locator('#allExperiment').click();
-        const lines = page.locator('.review-route .cause');
-        await lines.first().waitFor();
-        // Custom classes start unticked, and only ticked classes show their routes.
-        for (const box of await page.locator('.review-class .include input').all()) await box.check();
-        const shown = await lines.allTextContents();
-        for (const [name, [, short]] of alone) assert.ok(shown.some(line => line.endsWith('Paused · ' + short)), name);
-        assert.ok(shown.every(line => line.split('Paused').length <= 2), 'never doubled');
-        await page.keyboard.press('Escape');
+    for (const target of ['Experiment', 'Automatic']) await t.test(`All classes sheet for ${target}`, async () => {
+      await list();
+      await page.locator('#all' + target).click();
+      const sheet = page.locator('dialog[open]');
+      await sheet.locator('.review-route .cause').first().waitFor();
+      // Custom classes start unticked, and only ticked classes show their routes.
+      for (const box of await sheet.locator('.review-class .include input').all()) await box.check();
+      const line = name => sheet.locator(`.review-class:has([aria-label="Include ${name}"]) .review-route .cause`).first().textContent();
+      for (const [name, [state, short]] of alone) {
+        const check = name in single;
+        const expected = target === 'Experiment' ? 'Paused · ' + (check || !automatic ? short : 'Medium vs High')
+          // Automatic replaces a trial whose model or levels changed, so it never asks for a new one.
+          : check && !['model', 'levels'].includes(state.resumeBlocked) ? 'Paused · ' + short
+          : { 'model-low': `Paused · ${long} has 12% left`, usage: 'Paused · Codex has 12% left' }[name] ?? 'Paused';
+        assert.equal(await line(name), expected, name);
       }
+      if (target === 'Automatic') assert.equal(await line('r-winner'),
+        'Paused · Winner · Medium · ' + (automatic ? 'Pinned to Medium vs High · ' : '') + 'Checks pass · resumes at the next check');
+      const shown = await sheet.locator('.review-route .cause').allTextContents();
+      assert.ok(shown.every(text => text.split('Paused').length <= 2), 'never doubled');
+      for (const width of [320, 1280]) {
+        await page.setViewportSize({ width, height: 960 });
+        assert.deepEqual(await breaks(page, 'dialog[open]'), [], `sheet ${width}`);
+      }
+      if (process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) await sheet.screenshot({ animations: 'disabled',
+        path: join(process.env.SWITCHBOARD_BROWSER_SCREENSHOTS, `paused-sheet-${automatic ? 'automatic' : 'experiment'}-to-${target.toLowerCase()}.png`) });
+      await page.keyboard.press('Escape');
+      await sheet.waitFor({ state: 'hidden' });
+    });
+
+    await t.test('History', async () => {
       await page.locator('#tab-analytics').click();
       await page.locator('#adaptive-class').selectOption(names[0]);
       const events = page.locator('#adaptive-results .event');

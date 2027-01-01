@@ -322,7 +322,7 @@ export const evidenceKey = (entry: Pick<Evidence, 'run' | 'source' | 'id'>) => `
 
 // ---------- Eligibility ----------
 
-export function capacityPause(code?: PauseCode) {
+export function capacityPause(code?: PauseCode | Eligibility['reason']) {
   return code === 'low_capacity' || code === 'cap' || code === 'unknown_capacity';
 }
 
@@ -1010,7 +1010,7 @@ function resumeBlocked(file: AdaptiveFile, name: string, state: RouteState, e: E
   if (!trial || !checkPause(state.paused?.code)) return;
   if (trialResult({ ...state, trial }, file, runs(), name, routeIndex)?.decline) return 'decline';
   // Automatic retires a trial that no longer matches and starts another one by itself.
-  if (configured(file, file.classes[name]) === 'automatic' || !(e.ok || capacityPause(e.code))) return;
+  if (configured(file, file.classes[name]) === 'automatic' || !(e.ok || capacityPause(e.reason))) return;
   return trial.model !== e.exactModel ? 'model' : matchesCatalog(trial, e) ? undefined : 'levels';
 }
 

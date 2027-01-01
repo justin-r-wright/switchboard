@@ -960,6 +960,9 @@ test('resumeBlocked is levels when a level was added or removed, but not in Auto
     assert.equal(f.coding().paused.code, 'unsupported');
     f.check.capacity = { remaining: 12, code: 'low_capacity' };
     assert.equal(blockedIn(f), 'levels', 'low usage');
+    f.check.capacity = {};
+    assert.equal(f.view().eligibility.reason, 'unknown_capacity');
+    assert.equal(blockedIn(f), 'levels', 'usage unknown');
     f.check.capacity = { remaining: 95 };
     f.confirmable(false);
     assert.equal(f.view().eligibility.reason, 'unconfirmed');
@@ -967,6 +970,18 @@ test('resumeBlocked is levels when a level was added or removed, but not in Auto
     f.confirmable(true);
     f.seed(paused(f), { classState: { paused: paused(f), ...automatic } });
     assert.equal(blockedIn(f), undefined, 'automatic');
+  }
+});
+
+test('resumeBlocked stays unset when low usage hides that levels cannot be confirmed', t => {
+  const f = clocked(t);
+  f.seed(paused(f));
+  f.confirmable(false);
+  for (const code of usageCodes) {
+    f.check.capacity = { remaining: 12, code };
+    const { reason, code: kept } = f.view().eligibility;
+    assert.deepEqual([reason, kept], ['unconfirmed', code]);
+    assert.equal(blockedIn(f), undefined, code);
   }
 });
 
