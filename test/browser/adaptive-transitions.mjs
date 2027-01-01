@@ -387,7 +387,7 @@ test('Adaptive Thinking decisions across edits, tab changes and account checks',
     await page.locator('#availability-0').getByText(warning).waitFor({ state: 'attached' });
     await analytics(page);
     const card = results(page).locator('section').first();
-    await ready(card, '30 days of active time · 31d paused for usage, not counted · Ends by day 60');
+    await ready(card, '30 days of active time · 31d paused, not counted · Ends by day 60');
     await card.getByText(warning).waitFor();
     assert.ok(await card.evaluate(node => node.scrollWidth <= node.clientWidth));
     if (process.env.SWITCHBOARD_BROWSER_SCREENSHOTS) {

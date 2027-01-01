@@ -44,7 +44,7 @@ async function checkGo(t, major) {
   }
   if (major === 2) writeFileSync(join(absoluteAccount(go).home, 'cli-version'), 'opencode v2.5.1');
   const before = readFileSync(configPath());
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.SWITCHBOARD_BROWSER_EXECUTABLE || undefined });
   t.after(() => browser.close());
   for (const width of [1280, 375]) {
     writeState(process.env.XDG_STATE_HOME, [], { version: 1, classes: { 'sample-12': { mode: 'recommend', revision: 1 } }, evidence: {} });

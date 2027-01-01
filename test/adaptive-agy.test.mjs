@@ -460,7 +460,9 @@ test('a scheduled check leaves an agy check pause for the next job, but still re
   const scheduled = async code => {
     file.classes.coding.paused = { ...paused, code, at: new Date(Date.parse(paused.at) - 16 * 60000).toISOString() };
     writeState(process.env.XDG_STATE_HOME, [], file);
-    const scheduler = capacityScheduler(async () => assert.fail('agy has no scheduled read'), () => ({ ...f.facts, checkedAt: Date.now() }));
+    // A reading is always older than the check that uses it. One stamped during the check can look like it's from the future.
+    const checkedAt = Date.now();
+    const scheduler = capacityScheduler(async () => assert.fail('agy has no scheduled read'), () => ({ ...f.facts, checkedAt }));
     await scheduler.run();
     scheduler.close();
     return readAdaptive().classes.coding.paused?.code;
