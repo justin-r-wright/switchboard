@@ -2791,7 +2791,8 @@ dialog.sheet::backdrop{background:rgb(0 0 0 / 45%)}
 <main><div id="connection"></div><div id="host-build-warnings" class="stack"></div><div id="cli-updates"></div><section id="panel" role="tabpanel" aria-labelledby="tab-classes" tabindex="0"></section></main>
 <div class="save-area"><div id="tool-save-check"></div><footer id="savebar" class="savebar" hidden></footer></div>
 <div id="toast" class="toast" role="status" hidden></div>
-<div id="announcer" class="sr-only" role="status"></div>
+<!-- aria-live, not role="status": Orca drops a status update that arrives while the page redraws -->
+<div id="announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 <div id="alerter" class="sr-only" role="alert"></div>
 <dialog id="dialog" class="card dialog-panel" aria-labelledby="dialog-title"></dialog>
 <script>
@@ -4743,7 +4744,10 @@ function routeCard(cls, route, index, classPath) {
     cls.routes.splice(index, 1);
     if (open) openRoute = undefined;
     changed(cls.routes.length ? `route-${Math.min(index, cls.routes.length - 1)}-summary` : 'add-route');
-    toast(`${quiet ? savedRouteKind(cls, route) : `Route ${index + 1}`} removed`, { cls, index, route });
+    const removed = `${quiet ? savedRouteKind(cls, route) : `Route ${index + 1}`} removed`;
+    toast(removed, { cls, index, route });
+    // A screen reader can miss the toast, because its text is set while it's hidden.
+    announce(removed);
   };
   const removeByKey = event => {
     if (!['Delete', 'Backspace'].includes(event.key) || event.repeat || openMenu || dialog.open ||

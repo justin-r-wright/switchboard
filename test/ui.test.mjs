@@ -5781,6 +5781,13 @@ test('turning Fusion on counts only the saved routes that back up the lead', () 
   assert.equal(turnOn('opus', 1), 'Panel on. Your saved route is now the lead’s backup.');
 });
 
+test('the announcer is a plain live region, so Orca doesn’t drop a message sent while the page redraws', () => {
+  const page = readFileSync(new URL('../src/ui/index.html', import.meta.url), 'utf8');
+  const [announcer] = page.match(/<div id="announcer"[^>]*>/);
+  assert.match(announcer, / aria-live="polite" aria-atomic="true"/);
+  assert.doesNotMatch(announcer, / role=/);
+});
+
 test('removing and restoring the route that matches the lead doesn’t call it a backup', () => {
   const { evaluate, byId } = fusionUi();
   evaluate('matchMedia = () => ({ matches: false })');
@@ -5792,6 +5799,7 @@ test('removing and restoring the route that matches the lead doesn’t call it a
     const words = [cross.getAttribute('title'), nodeText(remove)];
     remove.dispatch('click');
     words.push(nodeText(byId('toast')).split(' · ')[0]);
+    assert.equal(byId('announcer').textContent, words.at(-1), 'the removal is spoken too');
     evaluate('undoRoute()');
     return [...words, byId('announcer').textContent];
   };
