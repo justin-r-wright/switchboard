@@ -2535,9 +2535,106 @@ dialog.sheet::backdrop{background:rgb(0 0 0 / 45%)}
 .route-option.barred:hover{background:transparent}
 .route-option.barred b{color:var(--muted)}
 .pv.group.pvoff{box-shadow:inset 0 0 0 1px var(--control-line),4px -4px 0 -1px var(--surface),4px -4px 0 0 var(--control-line)}
-/* Routes while Fusion is on */
-.rt.dup{background:transparent;border-style:dashed;border-color:var(--control-line)}
+/* Fusion on: the page follows the run. The blue wire starts at whoever leads, passes the backups and ends at Tools. */
+.fus.on{--standby:27px;margin-top:0;padding:0;background:none}
+.fus.on .fus-head{background:var(--surface)}
+.fus.on>.fus-open,.bk{padding-left:28px}
+.fus.on>#seat-editor.fus-open{position:relative;padding-top:var(--s3)}
+.fus.on .seat-edit{position:relative;margin-top:0}
+.fus.on>#seat-editor.fus-open,.bk{background:linear-gradient(var(--accent),var(--accent)) no-repeat var(--rail) 0/3px 100%}
+.fus.on .seat.lead::before,.bk .rt.next .rsum::before{content:"";position:absolute;left:-17px;top:calc(50% - 1.5px);bottom:-1px;width:16px;height:auto;translate:none;border:solid var(--accent);border-width:3px 0 0 3px;background:none}
+/* Standby cord, lead to backups: dashed while the lead can work, solid once a backup leads */
+.fus.on .seat.lead .role::before,.bk-list::before{content:"";position:absolute;z-index:1;left:calc(var(--standby) - 5.5px);width:9px;height:9px;box-sizing:border-box;border-radius:50%;border:2px solid var(--cord);background:var(--surface)}
+.fus.on .seat.lead .role::before{bottom:-5px}
+.bk-list::before{top:-5px;z-index:2}
+.bk-head::before,.fus.on>#seat-editor.fus-open::before{content:"";position:absolute;left:calc(var(--standby) - 1px);top:0;bottom:0;border-left:2px dashed var(--cord)}
+.fus.on>#seat-editor.fus-open::before{left:calc(28px + var(--standby) - 1px)}
+.fus.on:has(.bk.leading) :is(.bk-head,#seat-editor)::before{border-left-style:solid}
+/* Backups: the class's saved routes, waiting under the lead */
+.bk{padding-bottom:var(--s2)}
+.bk-head{position:relative;padding:14px 0 14px calc(var(--standby) + 15px);font-size:var(--fs-2);color:var(--muted);text-wrap:pretty}
+.bk-head h3{display:inline;margin-right:6px;font-size:var(--fs-3);color:var(--fg)}
+.bk-list{background:var(--surface);position:relative;border:1px solid var(--line);border-radius:var(--r2)}
+.bk .routes>li+li,.bk .routes+.bk-foot{border-top:1px solid var(--line)}
+.bk .rt{border:0;border-radius:0;background:transparent;box-shadow:none}
+.bk li:first-child .rt{border-radius:var(--r2) var(--r2) 0 0}
+.bk .rt:is(.open,.next,.dragging){z-index:1;box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 45%,var(--line)),var(--shadow-1);background:var(--surface)}
+.bk .rt.bad{z-index:1;box-shadow:0 0 0 1px var(--risk)}
+.bk .rsum{padding-right:var(--s1)}
+.bk .summary{grid-template-columns:20px 22px minmax(0,1fr) minmax(0,auto);min-height:40px;padding-block:var(--s1);font-size:var(--fs-2)}
+.bk .summary .provider{justify-self:start}
+.bk .route-placeholder{width:18px;height:18px;border-radius:4px}
+.bk .summary .say{white-space:normal;overflow-wrap:anywhere;line-height:20px}
+.bk .say b{font-weight:500}
+.bk .rt.next .say b{font-weight:600}
+.bk .job{font-size:var(--fs-1);color:var(--muted);white-space:nowrap}
+.bk .st{font-variant-numeric:tabular-nums}
+.bk .st .chip:not(.warn,.risk,.todo){padding:0;border:0;background:none;color:var(--muted)}
+.bk .chip.ok::before{background:var(--ok)}
+.bk .rt.drop-before::after{top:-3px}.bk .rt.drop-after::after{bottom:-3px}
+.bk-foot{position:relative;display:flex;flex-wrap:wrap;align-items:center;column-gap:var(--s3);padding-right:var(--s3)}
+.bk-foot .add{all:unset;box-sizing:border-box;cursor:pointer;flex:1;display:flex;align-items:center;min-height:40px;padding:0 var(--s2) 0 42px;border-radius:0 0 0 var(--r2);color:var(--muted);font-size:var(--fs-2);font-weight:500;white-space:nowrap}
+.bk-foot .add:hover{color:var(--accent)}
+.bk-foot .add:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.bk-none{padding:var(--s3) var(--s3) 0 42px}
+.bk-none~.bk-foot .add{color:var(--accent)}
+.bk #capability-fixes:not(:empty){padding-top:var(--s2)}
+.bk .capability-fix:last-child{margin-bottom:0}
+/* A backup leads: the wire leaves the lead and starts at that row */
+.bk.leading{background:none}
+.fus.on:has(.bk.leading) .seat.lead::before{border-color:transparent}
+.fus.on:has(.bk.leading) .seat.lead::after{border-color:var(--cord)}
+.fus.on:has(.bk.leading)>#seat-editor.fus-open{background:none}
+.fus.on:has(.bk.leading) .perks .tools-in{color:var(--muted)}
+.bk .rt.next .rsum{position:relative}
+.bk .rt.next.open::before{content:"";position:absolute;left:-17px;top:40px;bottom:-1px;width:3px;background:var(--accent)}
+.bk .rt.next .rsum::after{content:"";position:absolute;left:-6px;top:50%;width:10px;height:10px;box-sizing:border-box;translate:0 -50%;border-radius:50%;border:2px solid var(--accent);background:var(--surface)}
+.bk.leading li{position:relative}
+.bk.leading li:has(.next)~li::before,.bk.leading .bk-foot::before{content:"";position:absolute;left:-17px;top:-1px;bottom:0;width:3px;background:var(--accent)}
+.bk.leading .bk-foot::before{bottom:calc(-1 * var(--s2) - 1px)}
 .rt.dup .say,.rt.dup .say b{color:var(--muted);font-weight:400}
+/* Narrow column: the cord moves left so it can run past the reviewer, and status drops under the name */
+@container fus (max-width:660px){
+  .fus.on :is(.team,.bk,#seat-editor){--standby:14px}
+  .fus.on .loop .seat:not(.lead){margin-left:var(--s5)}
+  .fus.on .loop-cords::before,.fus.on .loop .seat:not(.lead)::before{content:"";position:absolute;top:0;bottom:0;width:3px;background:var(--accent)}
+  .fus.on .loop-cords::before{left:-16px}
+  .fus.on .loop .seat:not(.lead)::before{left:-41px;top:-1px;bottom:-1px}
+  .fus.on .loop-cords::after,.fus.on .loop .seat:not(.lead)::after{content:"";position:absolute;left:13px;top:0;bottom:0;border-left:2px dashed var(--cord)}
+  .fus.on .loop .seat:not(.lead)::after{left:-12px;top:-1px;bottom:-1px}
+  .fus.on:has(.bk.leading) :is(.loop-cords,.loop .seat:not(.lead))::before{background:none}
+  .fus.on:has(.bk.leading) :is(.loop-cords,.loop .seat:not(.lead))::after{border-left-style:solid}
+  .bk .rsum{grid-template-columns:24px minmax(0,1fr) 32px}
+  .bk .route-remove{display:none}
+  .bk .summary{grid-template-columns:26px 22px minmax(0,1fr) minmax(0,auto);grid-template-areas:"n t s st"}
+  .bk .summary .pos{grid-area:n}
+  .bk .summary .provider{grid-area:t}
+  .bk .summary .say{grid-area:s}
+  .bk .summary .st{grid-area:st}
+}
+@container fus (max-width:560px){
+  .bk .rsum{column-gap:0}
+  .bk .summary{grid-template-columns:26px 22px minmax(0,1fr);grid-template-areas:"n t s" "n t st";row-gap:0;align-items:start;padding-block:var(--s2);padding-right:0}
+  .bk .summary .pos{padding-top:3px}
+  .bk .summary .provider{margin-top:1px}
+  .bk .say>b{display:block}
+  .bk .say .d1{display:none}
+  .bk .job{display:block;line-height:18px}
+  .bk .summary .st{max-width:100%}
+  .bk .summary .chip{align-items:flex-start;height:auto;padding:0;background:none;line-height:18px;white-space:normal;text-wrap:pretty}
+  .bk .summary .chip::before{margin-top:6px}
+  .bk-foot .status-date{margin-left:auto;padding-block:var(--s2)}
+  .bk-foot .add{flex:1 0 auto}
+}
+/* No backups: nothing is on standby, so there is no cord */
+.fus.on.alone :is(.bk-head,.bk-list,.seat.lead .role,#seat-editor.fus-open)::before,.fus.on.alone :is(.loop-cords,.loop .seat:not(.lead))::after{content:none}
+/* 320 to 360px: the return wire moves left so "Problems" stays inside the lead's card */
+@container fus (max-width:300px){
+  .loop .lc.back{padding-left:calc(32% + 10px)}
+  .loop .lc.back i{left:calc(32% - 2px)}
+  .loop .lc.back::before{left:32%}
+  .loop .lc.back::after{left:calc(32% - 3.5px)}
+}
 .chip .gly{width:13px;height:13px}
 .chip.mode{gap:5px;padding:2px 8px 2px 6px;height:auto;min-height:22px;white-space:normal;line-height:1.3}
 .chip.mode>span{overflow:visible}
@@ -2627,7 +2724,11 @@ dialog.sheet::backdrop{background:rgb(0 0 0 / 45%)}
   .seat.lead .st,.loop .seat .st{justify-self:end}
 }
 @media (max-width:640px){
-  .fus{margin-top:calc(-1 * var(--s4));padding:var(--s4) 0 var(--s2) 28px}
+  .fus:not(.on){margin-top:calc(-1 * var(--s4));padding:var(--s4) 0 var(--s2) 28px}
+  .bk .rsum{grid-template-columns:minmax(0,1fr) 44px;padding:0}
+  .bk .summary{min-height:44px;padding-left:var(--s2)}
+  .bk-foot .add{min-height:44px;padding-left:17px}
+  .bk-none{padding-left:17px}
   .fus:not(.nohead)+.tools{margin-top:calc(-1 * var(--s4))}
   .seg.modes{display:grid;width:100%;grid-auto-columns:minmax(0,1fr)}
   .seg.modes label{height:44px;padding:0 var(--s2)}
@@ -2690,7 +2791,8 @@ dialog.sheet::backdrop{background:rgb(0 0 0 / 45%)}
 <main><div id="connection"></div><div id="host-build-warnings" class="stack"></div><div id="cli-updates"></div><section id="panel" role="tabpanel" aria-labelledby="tab-classes" tabindex="0"></section></main>
 <div class="save-area"><div id="tool-save-check"></div><footer id="savebar" class="savebar" hidden></footer></div>
 <div id="toast" class="toast" role="status" hidden></div>
-<div id="announcer" class="sr-only" role="status"></div>
+<!-- aria-live, not role="status": Orca drops a status update that arrives while the page redraws -->
+<div id="announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 <div id="alerter" class="sr-only" role="alert"></div>
 <dialog id="dialog" class="card dialog-panel" aria-labelledby="dialog-title"></dialog>
 <script>
@@ -2946,7 +3048,7 @@ function undoRoute() {
   if (pane !== 'classes') activate(byId('tab-classes'));
   changed(`route-${position}-summary`);
   byId(`route-${position}-row`).classList.add('flash');
-  announce(`Route ${position + 1} restored`);
+  announce(`${cls.fusion ? savedRouteKind(cls, route) : `Route ${position + 1}`} restored`);
 }
 
 async function copy(text, confirmation, fallbackNode) {
@@ -4352,6 +4454,13 @@ function capabilities(value, update, buttonId) {
   return capabilityControls(options, name => update([...new Set([...value, name])]), buttonId);
 }
 
+function skippedLine(cls, routes) {
+  if (!cls.fusion) return `${countLabel(routes.length, 'route')} skipped.`;
+  const backups = routes.filter(route => !isLead(cls, route)).length;
+  if (backups === routes.length) return `${countLabel(backups, 'backup')} skipped.`;
+  return backups ? `The lead and ${countLabel(backups, 'backup')} are skipped.` : 'The lead is skipped.';
+}
+
 function capabilityFixes(cls) {
   const groups = new Map();
   cls.routes.forEach((route, index) => {
@@ -4359,11 +4468,11 @@ function capabilityFixes(cls) {
     if (status?.state !== 'skipped' || !status.missingCapabilities?.length) return;
     const account = accountById(status.account ?? route.account);
     if (!account) return;
-    const group = groups.get(account) ?? { count: 0, index, missing: status.missingCapabilities };
-    group.count++;
+    const group = groups.get(account) ?? { routes: [], index, missing: status.missingCapabilities };
+    group.routes.push(route);
     groups.set(account, group);
   });
-  return [...groups].map(([account, { count, index, missing }]) => {
+  return [...groups].map(([account, { routes, index, missing }]) => {
     const one = missing.length === 1;
     const names = capabilityList(missing);
     const off = missing.filter(name => isDetectedOff(account, name));
@@ -4374,7 +4483,7 @@ function capabilityFixes(cls) {
     const enable = off.length === missing.length ? `Turn ${names} back on for ${account.id}` :
       one && names === 'browser' ? `Mark ${account.id} as browser-capable` : `Mark ${account.id} as having ${names}`;
     const notice = banner([
-      el('strong', {}, `${count} ${count === 1 ? 'route' : 'routes'} skipped.`), ' ', message,
+      el('strong', {}, skippedLine(cls, routes)), ' ', message,
     ], 'warn', [
       button(enable, () => {
         missing.forEach(name => setAccountCapability(account, name, true));
@@ -4416,7 +4525,7 @@ function classEditor(cls) {
     message.replaceChildren(...[error, warning].filter(Boolean));
   }
   renderNameMessage();
-  const add = button(cls.routes.length ? '+ Add fallback' : '+ Add first route', () => {
+  const add = button(cls.fusion ? '+ Add backup' : cls.routes.length ? '+ Add fallback' : '+ Add first route', () => {
     const route = { account: '', model: '', effort: null };
     cls.routes.push(route);
     openRoute = route;
@@ -4424,7 +4533,7 @@ function classEditor(cls) {
     const prefix = `route-${cls.routes.length - 1}`;
     changed(prefix + '-account');
     byId(prefix + '-editor').classList.add('opening');
-  }, { id: 'add-route', class: cls.routes.length ? 'addrt' : 'btn pri' });
+  }, { id: 'add-route', class: cls.fusion ? 'add' : cls.routes.length ? 'addrt' : 'btn pri' });
   return el('article', { id: 'adaptive-panel', class: 'card editor', onkeydown: event => adaptive.editorEscape(event, cls) },
     button('‹ Classes', () => {
       mobileList = true;
@@ -4445,17 +4554,16 @@ function classEditor(cls) {
           })],
       ], 'class-actions', 'ib')),
     adaptive.classPanel(cls),
-    el('div', {},
-      el('div', { class: 'between space-below' }, el('div', { class: 'row' }, el('h2', {}, 'Routes'),
-        el('span', { class: 'muted small', title: cls.fusion && 'If the lead is capped or down, these take over in order.' },
-          !cls.fusion ? 'tried in order' : cls.routes.some(route => !isLead(cls, route)) ? 'backups for the lead, in order' : 'no backups')),
+    // The page follows the run: with Fusion on the team comes first and the saved routes wait below it.
+    !cls.fusion && el('div', {},
+      el('div', { class: 'between space-below' }, el('div', { class: 'row' }, el('h2', {}, 'Routes'), el('span', { class: 'muted small' }, 'tried in order')),
         el('span', { class: 'muted meta status-date', title: 'Every run checks account status again.' }, recentLabel())),
       el('div', { id: 'capability-fixes' }, capabilityFixes(cls)),
       cls.routes.length > 0 && el('ol', { class: 'routes' }, cls.routes.map((route, position) => routeCard(cls, route, position, path))),
       el('div', { class: `route-add${cls.routes.length ? ' tool-route-bridge' : ' route-empty'}` },
         !cls.routes.length && el('p', { class: 'muted small' }, 'No routes yet. A class needs at least one.'),
         add, mark(add, path + '.routes'))),
-    fusionSection(cls, path),
+    fusionSection(cls, path, add),
     classTools.section(cls),
     advancedClass(cls, path));
 }
@@ -4525,16 +4633,16 @@ function updateRouteCard(card, cls, route, index) {
   card.classList.toggle('dup', lead);
   card.querySelector('.summary > .pv')?.classList.toggle('pvoff', lead);
   card.querySelector('.st').replaceChildren(...(display ? [display] : []));
-  card.querySelector('.pos').replaceChildren(index + 1, ...(next ? [
-    el('small', { title: cls.fusion ? 'The lead is out, so this route leads the next run.'
+  card.querySelector('.pos').replaceChildren(cls.fusion ? backupNumber(cls, index) ?? '' : index + 1, ...(next ? [
+    el('small', { title: cls.fusion ? 'The lead is out, so this backup leads the next run.'
       : 'First ready route, so the next run likely starts here.' }, 'Next'),
   ] : []));
   const sentence = card.querySelector('.say').textContent;
   const group = groupByName(route.group);
   const members = group && groupMembers(group, routeStatus);
-  if (members) card.querySelector('.gm').replaceWith(members);
+  if (members) card.querySelector('.gm')?.replaceWith(members);
   card.querySelector('.summary').setAttribute('aria-label',
-    `Route ${index + 1}: ${sentence.replaceAll(' · ', ', ')}${lead ? '. Same as the lead, so it isn’t tried again' : display ? '. ' + display.textContent : ''}` +
+    `${lead ? 'Same as the lead, so it’s skipped' : routeName(cls, index)}: ${sentence.replaceAll(/ · |\u2003/g, ', ')}${!lead && display ? '. ' + display.textContent : ''}${cls.fusion && next ? '. Leads the next run' : ''}` +
     (members ? `. ${members.getAttribute('aria-label')}` : ''));
   updateGroupOption(card, route, routeStatus);
 }
@@ -4579,7 +4687,8 @@ function moveRoute(cls, from, to, control) {
   cls.routes.splice(to, 0, route);
   changed(`route-${to}-${control}`);
   byId(`route-${to}-row`).classList.add('flash');
-  announce(`Route moved to ${to + 1} of ${cls.routes.length}`);
+  const number = cls.fusion && backupNumber(cls, to);
+  announce(number ? `Backup moved to ${number} of ${backupCount(cls)}` : `Route moved to ${to + 1} of ${cls.routes.length}`);
 }
 
 function reorderHandle(index, count, prefix, label, selector, move, title = 'Drag to move, or use Alt + ↑ / ↓') {
@@ -4635,7 +4744,10 @@ function routeCard(cls, route, index, classPath) {
     cls.routes.splice(index, 1);
     if (open) openRoute = undefined;
     changed(cls.routes.length ? `route-${Math.min(index, cls.routes.length - 1)}-summary` : 'add-route');
-    toast(`Route ${index + 1} removed`, { cls, index, route });
+    const removed = `${quiet ? savedRouteKind(cls, route) : `Route ${index + 1}`} removed`;
+    toast(removed, { cls, index, route });
+    // A screen reader can miss the toast, because its text is set while it's hidden.
+    announce(removed);
   };
   const removeByKey = event => {
     if (!['Delete', 'Backspace'].includes(event.key) || event.repeat || openMenu || dialog.open ||
@@ -4645,31 +4757,38 @@ function routeCard(cls, route, index, classPath) {
   };
   const message = key => errors.has(path + '.' + key);
   const groupLabel = group && `Group${group.mode === 'auto' ? ' · Auto' : ''} · ${group.accounts.length} accounts`;
-  const sentence = group ? el('span', { class: 'say break' }, el('b', {}, group.name), ' ', chip(groupLabel, 'tag nodot'),
+  // Backups read like the team's seats: a group is a tile and a name, with its order on hover.
+  const quiet = Boolean(cls.fusion);
+  const removeLabel = `Remove ${quiet ? savedRouteKind(cls, route).toLowerCase() : 'route'}`;
+  const job = teamJob(cls, route);
+  const name = routeName(cls, index);
+  const which = !quiet ? `route ${index + 1}` : backupNumber(cls, index) ? name.toLowerCase() : 'the route that matches the lead';
+  const sentence = group && !quiet ? el('span', { class: 'say break' }, el('b', {}, group.name), ' ', chip(groupLabel, 'tag nodot'),
     el('span', { class: 'route-model' }, el('span', { class: 'muted lead' }, ' · '),
       route.model ? [modelLabel(route), el('span', { class: 'muted' }, ' · ', route.effort ?? 'Default')]
         : el('span', { class: message('model') ? 'miss' : 'muted' }, 'Choose a model'))) :
     el('span', { class: 'say trunc' },
-    account ? el('b', {}, account.id) : el('span', { class: message('account') || message('group') ? 'miss' : 'muted' }, 'Choose an account'),
-    account && [el('span', { class: 'muted' }, ' · '), route.model ? modelLabel(route) :
+    account ? el('b', {}, group?.name ?? account.id) : el('span', { class: message('account') || message('group') ? 'miss' : 'muted' }, 'Choose an account'),
+    account && [el('span', { class: 'muted d1' }, ' · '), route.model ? modelLabel(route) :
       el('span', { class: message('model') ? 'miss' : 'muted' }, 'Choose a model')],
-    account && route.model && el('span', { class: 'muted' }, ' · ', route.effort ?? 'Default'));
-  sentence.title = sentence.textContent;
+    account && route.model && el('span', { class: 'muted' }, ' · ', route.effort ?? 'Default'),
+    job && ['\u2003', el('span', { class: 'job' }, 'also ' + job)]);
+  sentence.title = sentence.textContent + (quiet && group ? ` · ${groupOptionLabel(group, statuses[index])}` : '');
   const editorId = prefix + '-editor';
   const fields = ['account', 'group', 'model', 'effort'];
   const card = el('div', { id: prefix + '-row', class: `card rt${open ? ' open' : ''}${fields.some(message) ? ' bad' : ''}` },
     el('div', { class: 'rsum' },
-      reorderHandle(index, cls.routes.length, prefix, `Move route ${index + 1}`, '.routes > li > .rt',
+      reorderHandle(index, cls.routes.length, prefix, `Move ${which}`, '.routes > li > .rt',
         (to, control) => moveRoute(cls, index, to, control)),
       button([el('span', { class: 'pos' }),
-        (group ? groupTile(group) : tile(account?.provider)) ?? el('span', { class: 'provider route-placeholder', 'aria-hidden': 'true' }),
-        sentence, el('span', { class: 'st' }), group && groupMembers(group, statuses[index])], () => toggleRoute(route, index),
-      { class: group ? 'summary g' : 'summary', id: prefix + '-summary', 'aria-expanded': String(open), 'aria-controls': editorId,
+        (group ? groupTile(group, quiet) : tile(account?.provider, quiet)) ?? el('span', { class: 'provider route-placeholder', 'aria-hidden': 'true' }),
+        sentence, el('span', { class: 'st' }), group && !quiet && groupMembers(group, statuses[index])], () => toggleRoute(route, index),
+      { class: group && !quiet ? 'summary g' : 'summary', id: prefix + '-summary', 'aria-expanded': String(open), 'aria-controls': editorId,
         'aria-keyshortcuts': 'Delete', onkeydown: removeByKey }),
-      icon('✕', `Remove route ${index + 1}`, remove, {
-        class: 'ib route-remove', id: prefix + '-remove', title: 'Remove route (Delete)', onkeydown: removeByKey,
+      icon('✕', `Remove ${which}`, remove, {
+        class: 'ib route-remove', id: prefix + '-remove', title: removeLabel + ' (Delete)', onkeydown: removeByKey,
       }),
-      menuButton('⋯', `Actions for route ${index + 1}`, [
+      menuButton('⋯', `Actions for ${which}`, [
         ['Move up', () => moveRoute(cls, index, index - 1, 'menu'), index === 0],
         ['Move down', () => moveRoute(cls, index, index + 1, 'menu'), index === cls.routes.length - 1],
         ['Remove', remove],
@@ -4680,7 +4799,7 @@ function routeCard(cls, route, index, classPath) {
       toggleRoute(route, index);
     } }, el('div', {}, el('div', { class: 'redit' },
       accountStep(route, account, prefix, path, statuses[index]), modelStep(route, account, prefix, path), thinkingStep(route, prefix, path),
-      el('div', { class: 'route-footer' }, button('Remove route', remove, { class: 'btn ghost danger' }),
+      el('div', { class: 'route-footer' }, button(removeLabel, remove, { class: 'btn ghost danger' }),
         button('Done', () => toggleRoute(route, index), { class: 'btn pri' }))))) :
       el('div', { id: editorId, hidden: true }),
     !open && fields.some(message) && el('div', { class: 'route-errors' },
@@ -4689,6 +4808,7 @@ function routeCard(cls, route, index, classPath) {
   updateRouteCard(card, cls, route, index);
   const report = adaptive.routePanel(cls, index);
   if (report) card.append(report);
+  if (quiet) return el('li', {}, card);
   return el('li', {}, index > 0 && el('div', { class: 'then',
     title: 'Switchboard moves on only when a subscription hits its cap or the provider is unavailable.' }, '↓ if capped or down'), card);
 }
@@ -5104,6 +5224,22 @@ function isLead(cls, route) {
     route.model === lead.model && route.effort === lead.effort);
 }
 
+// With Fusion on, a class's saved routes are the lead's backups, numbered in the order they take over. One that matches the lead is skipped, so it has no number.
+function backupNumber(cls, index) { return isLead(cls, cls.routes[index]) ? undefined : cls.routes.slice(0, index + 1).filter(route => !isLead(cls, route)).length; }
+function routeName(cls, index) {
+  if (!cls.fusion) return `Route ${index + 1}`;
+  const number = backupNumber(cls, index);
+  return number ? `Backup ${number}` : 'Same as lead';
+}
+// Removing the route that matches the lead doesn't take a backup away, so it isn't called one.
+function savedRouteKind(cls, route) { return isLead(cls, route) ? 'Saved route' : 'Backup'; }
+function backupCount(cls) { return cls.routes.filter(route => !isLead(cls, route)).length; }
+// The team job a backup's model already has, so seeing it twice doesn't read as a mistake.
+function teamJob(cls, route) {
+  if (!cls.fusion || !route.model || isLead(cls, route)) return;
+  return teamSeats(cls.fusion).find(({ seat, advises }) => advises && seat.model === route.model && seat.account === route.account && seat.group === route.group)?.label;
+}
+
 /** The route that leads the next run, or -1 when none is ready or the Fusion lead is. */
 function nextRoute(cls) {
   if (cls.fusion && seatStatuses.get(cls.fusion.lead)?.state === 'ready') return -1;
@@ -5119,8 +5255,20 @@ function prefillTeam(cls, mode, lead) {
   return { mode, lead, members: [seat(usable[0]), seat(usable.find(route => provider(route) !== provider(usable[0])))] };
 }
 
+/** Shows where the routes went: the list slides from its old place to under the lead while the team fades in. */
+function slideRoutes(was) {
+  const base = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur'));
+  if (!base) return;
+  const timing = { duration: 2 * base, easing: getComputedStyle(document.documentElement).getPropertyValue('--ease').trim() };
+  const slide = (node, from) => node && from !== undefined && node.animate([{ transform: `translateY(${from - node.getBoundingClientRect().top}px)` }, { transform: 'none' }], timing);
+  slide(document.querySelector('.fus-head'), was.head);
+  slide(document.querySelector('.bk-list'), was.list);
+  for (const node of document.querySelectorAll('#fusion-diagram, .bk-head')) node.animate([{ opacity: 0 }, { opacity: 0, offset: .3 }, { opacity: 1 }], timing);
+}
+
 /** `mode` is `off`, `panel` or `review`. */
 function setFusion(cls, mode) {
+  const on = Boolean(cls.fusion);
   const wasSaved = saved.classes.find(item => item.name === classOrigins.get(cls))?.fusion;
   const kept = keptTeams.get(cls) ?? {};
   if (cls.fusion) {
@@ -5132,11 +5280,18 @@ function setFusion(cls, mode) {
   cls.fusion = mode === 'off' ? undefined : kept[mode] ?? prefillTeam(cls, mode, kept.lead);
   if (cls.fusion && kept.lead) cls.fusion.lead = kept.lead;
   openRoute = undefined;
+  const turnedOn = cls.fusion && !on;
+  const top = selector => document.querySelector(selector)?.getBoundingClientRect().top;
+  const was = turnedOn && { head: top('.fus-head'), list: top('#panel .routes') };
   changed('fusion-' + mode);
+  if (turnedOn) slideRoutes(was);
   if (mode === 'off') return announce(wasSaved ? 'Fusion off. Save to remove the team.' : 'Fusion off.');
-  byId('fusion-diagram').classList.add('opening');
   const missing = teamSeats(cls.fusion).find(({ seat }) => !seatFilled(seat));
-  announce(`${fusionModes[mode]} on.` + (missing ? ` Choose ${routeAccount(missing.seat) ? 'a model' : 'an account'} for ${missing.label}.`
+  const waiting = turnedOn ? backupCount(cls) : 0;
+  const backupNote = !waiting ? '' : waiting < cls.routes.length
+    ? waiting === 1 ? ' 1 saved route backs up the lead.' : ` ${waiting} saved routes back up the lead.`
+    : waiting === 1 ? ' Your saved route is now the lead’s backup.' : ' Your saved routes are now the lead’s backups.';
+  announce(`${fusionModes[mode]} on.` + backupNote + (missing ? ` Choose ${routeAccount(missing.seat) ? 'a model' : 'an account'} for ${missing.label}.`
     : isDirty() ? ' Save to keep it.' : ''));
 }
 
@@ -5160,7 +5315,7 @@ function seatNote(cls, { key, seat, advises }) {
   const when = seatStatuses.get(seat).resetAt ? 'until then' : 'for now';
   if (advises) return (key === 'reviewer' ? 'No review ' : 'Skipped ') + when;
   const route = nextRoute(cls);
-  return route < 0 ? 'No backup is ready' : `Route ${route + 1} leads ${when}`;
+  return route < 0 ? 'No backup is ready' : `${routeName(cls, route)} leads ${when}`;
 }
 
 function seatCard(cls, entry, classPath) {
@@ -5254,6 +5409,7 @@ function refreshTeam(cls) {
   const focused = old.contains(document.activeElement) && document.activeElement.id;
   old.replaceWith(teamDiagram(cls, `classes[${draft.classes.indexOf(cls)}]`));
   byId('fusion-line').replaceChildren(...fusionLine(cls));
+  byId('backups').classList.toggle('leading', nextRoute(cls) >= 0);
   const open = teamSeats(cls.fusion).find(({ seat }) => seat === openRoute);
   if (open) updateGroupOption(byId('seat-editor'), open.seat, seatStatuses.get(open.seat));
   if (focused) byId(focused)?.focus({ preventScroll: true });
@@ -5306,14 +5462,28 @@ document.addEventListener('keydown', event => {
   hideHint();
 }, true);
 
-function fusionSection(cls, classPath) {
+// The class's saved routes while a team runs first.
+function backupsBlock(cls, classPath, add) {
+  const count = backupCount(cls);
+  return el('div', { class: 'bk' + (nextRoute(cls) >= 0 ? ' leading' : ''), id: 'backups', role: 'group', 'aria-labelledby': 'backups-heading', 'aria-describedby': 'backups-note' },
+    el('div', { class: 'bk-head' },
+      el('h3', { id: 'backups-heading' }, 'Backups'), ' ', el('span', { id: 'backups-note' }, count ? 'stay on standby unless the lead is capped or down' : 'none')),
+    el('div', { class: 'bk-list' },
+      cls.routes.length > 0 && el('ol', { class: 'routes', 'aria-labelledby': 'backups-heading' }, cls.routes.map((route, position) => routeCard(cls, route, position, classPath))),
+      !cls.routes.length && el('p', { class: 'muted small bk-none' }, 'A class needs at least one saved route, even with Fusion on. It can be the same as the lead.'),
+      el('div', { class: 'bk-foot' }, add, el('span', { class: 'muted meta status-date', title: 'Every run checks account status again.' }, recentLabel()))),
+    mark(add, classPath + '.routes'),
+    el('div', { id: 'capability-fixes' }, capabilityFixes(cls)));
+}
+
+function fusionSection(cls, classPath, add) {
   const { fusion } = cls;
   const review = fusion?.mode === 'review';
   const blocked = !fusion && (!cls.routes.length || draft.accounts.every(account => barredReasons[account.provider]));
   const choice = (value, text, checked) => el('label', {}, el('input', { type: 'radio', id: 'fusion-' + value, name: 'fusion-mode', checked,
     disabled: value !== 'off' && blocked, onchange: () => setFusion(cls, value) }), glyph(value), text);
   const open = teamSeats(fusion).find(({ seat }) => seat === openRoute);
-  return el('section', { class: 'fus' + (cls.routes.length ? '' : ' nohead'), id: 'fusion', 'aria-labelledby': 'fusion-heading' },
+  return el('section', { class: 'fus' + (fusion ? backupCount(cls) ? ' on' : ' on alone' : cls.routes.length ? '' : ' nohead'), id: 'fusion', 'aria-labelledby': 'fusion-heading' },
     el('div', { class: 'fus-head' }, el('h2', { id: 'fusion-heading' }, 'Fusion'),
       el('div', { class: 'seg modes', role: 'radiogroup', 'aria-labelledby': 'fusion-heading', 'aria-describedby': 'fusion-line' },
         choice('off', 'Off', !fusion), choice('panel', 'Panel', fusion?.mode === 'panel'), choice('review', 'Review', review)),
@@ -5328,7 +5498,8 @@ function fusionSection(cls, classPath) {
           (review ? 'The reviewer' : 'Members') + ' can read files and search the web. Only the lead can change files or use this class’s tools.'))),
     el('p', { class: 'fus-line', id: 'fusion-line' }, fusionLine(cls)),
     fusion && el('div', { class: 'fus-open', id: 'fusion-diagram' }, el('div', {}, teamDiagram(cls, classPath))),
-    fusion && (open ? seatEditor(open, classPath) : el('div', { id: 'seat-editor', hidden: true })));
+    fusion && (open ? seatEditor(open, classPath) : el('div', { id: 'seat-editor', hidden: true })),
+    fusion && backupsBlock(cls, classPath, add));
 }
 
 function teamStrip(cls, index) {
@@ -10881,7 +11052,7 @@ const classTools = (() => {
     const rows = classToolRows(cls, allTools, routes, run, issue);
     const canMake = sets().length < setLimit && cls.tools?.filter(ref => ref?.server).length >= 2;
     const unmatched = issue && !issue.load && !bad && !tools.some(tool => issue.server === tool.baseName);
-    return el('section', { id: 'class-tools', class: 'tools' + (cls.routes.length ? '' : ' nohead'),
+    return el('section', { id: 'class-tools', class: 'tools' + (cls.routes.length || cls.fusion ? '' : ' nohead'),
       'aria-labelledby': 'class-tools-heading', 'aria-busy': loading ? 'true' : undefined },
     el('div', { class: 'tools-head' },
       el('div', { class: 'row' }, el('h2', { id: 'class-tools-heading', tabindex: -1 }, 'Tools'),
@@ -13830,6 +14001,9 @@ const adaptive = (() => {
       : !r.eligibility.ok ? 'unavailable' : r.closed ? 'closed' : 'waiting');
   }
 
+  // Automatic replaces a trial whose model or levels changed, so that one never says it needs a new trial.
+  const resumes = r => previewState(r) === 'paused' && checkPause(r) && !['model', 'levels'].includes(r.resumeBlocked);
+
   function summaryLines(p, t, rows, after = false) {
     const name = 'All classes set to ' + t + '.';
     if (p.trial) {
@@ -14163,11 +14337,11 @@ const adaptive = (() => {
             reason.textContent = !box.checked ? row.custom ? 'Unchanged' : changeText(p, r)
               : target === 'Automatic' ? [automaticLabels[previewState(r)] ?? (r.invalidReason ? 'No clear difference' : 'Finished'),
                 r.applied && 'Winner · ' + name(r.applied), r.automatic?.pinned && 'Pinned to ' + pairText(r.automatic.pinned, r.eligibility),
-                !r.eligibility.ok && sheetReason(r)].filter(Boolean).join(' · ')
+                resumes(r) ? r.reason : !r.eligibility.ok && sheetReason(r)].filter(Boolean).join(' · ')
               : starter ? 'Start' : !r.carry ? 'Recommend until ready · ' + sheetReason(r)
               : r.invalidReason ? 'No clear difference · Stays closed · ' + r.saved + ' vs ' + r.candidate
               : p.changes.includes(r) ? changeText(p, r)
-              : r.pause ? 'Paused · ' + r.reason : r.applied ? 'Winner · ' + r.candidate
+              : r.pause ? (r.automatic && !checkPause(r) ? '' : 'Paused · ') + r.reason : r.applied ? 'Winner · ' + r.candidate
               : (r.closed ? 'Finished · ' : 'Running · ') + r.saved + ' vs ' + r.candidate;
           });
         }
@@ -14466,13 +14640,17 @@ const adaptive = (() => {
   }
 
   const retryTime = pacificFormat({ hour: 'numeric', minute: '2-digit', hour12: true });
-  function retryLine(check) {
-    const date = new Date(check?.retryAt);
-    if (!Number.isFinite(date.valueOf())) return '';
+  // "2:30 PM", or "Fri 2:30 PM" on another day. Nothing when it's under a minute away.
+  function retryClock(value, at = '') {
+    const date = new Date(value);
     const now = new Date();
+    if (!(date - now >= 60000)) return '';
     const day = pacificDay.format(date) === pacificDay.format(now) ? '' : pacificWeekday.format(date) + ' ';
-    const when = date - now < 60000 ? 'in a moment' : day + 'at ' + retryTime.format(date);
-    return ' Switchboard tries again ' + when + '.';
+    return day + at + retryTime.format(date).replace(/\s/, '\u00a0');
+  }
+  const retryWhen = value => retryClock(value, 'at ') || 'in a moment';
+  function retryLine(check) {
+    return Number.isFinite(Date.parse(check?.retryAt)) ? ' Switchboard tries again ' + retryWhen(check.retryAt) + '.' : '';
   }
 
   function sheetReason(view) {
@@ -14481,7 +14659,8 @@ const adaptive = (() => {
   }
 
   const accountList = new Intl.ListFormat('en');
-  function catalogFailure(view) {
+  // A paused trial names the sign-in to fix, and leaves the retry time to `checkStatus`.
+  function catalogFailure(view, paused = false) {
     const provider = providerName(view);
     const failures = new Map();
     for (const check of view.eligibility.checks ?? []) {
@@ -14507,9 +14686,14 @@ const adaptive = (() => {
         ['unavailable', [provider + ' unavailable', provider + ' is unavailable right now.']],
       ]);
       const [cause, reason] = messages.get(code) ?? [provider + ' error', provider + ' returned an error for ' + account + '.'];
+      if (paused && code === 'signed_out') {
+        causes.push('Sign in');
+        lines.push('Sign in to ' + account + ' from Terminal.');
+        continue;
+      }
       causes.push(cause);
       const next = checks.reduce((a, b) => a.retryAt && (!b.retryAt || a.retryAt < b.retryAt) ? a : b);
-      lines.push(title + ' because ' + reason + retryLine(next));
+      lines.push(title + ' because ' + reason + (paused ? '' : retryLine(next)));
     }
     return [title, lines.join(' '), causes.join(' · ')];
   }
@@ -14579,19 +14763,25 @@ const adaptive = (() => {
     const original = classOrigins.get(cls);
     const item = list?.find(entry => entry.class === original);
     const label = el('span', { id: 'availability-' + index, class: 'adp-availability' });
-    if (cls.fusion) { label.textContent = countLabel(cls.routes.length, 'route'); return label; }
+    if (cls.fusion) { label.textContent = backupCount(cls) ? countLabel(backupCount(cls), 'backup') : 'No backups'; return label; }
     if (!original) { label.textContent = 'Save the route first'; return label; }
     if (!item) return label;
     if (item.routes.length > 1) {
       const invalid = item.routes.filter(r => !r.automatic && r.invalidReason).length;
-      const applied = item.routes.filter(r => r.applied).length;
-      label.append(chip(mode(item), item.configuredMode === 'off' ? '' : 'acc'), item.routes.length + ' routes' +
+      const paused = item.routes.filter(r => r.paused);
+      const applied = item.routes.filter(r => r.applied && !r.paused).length;
+      const [only] = paused;
+      const wait = paused.length === 1 && (checkPause(only) ? checkStatus(only).list
+        : capacityPause(only) && usageReason(only.eligibility.reason) && usageLeft(only));
+      const routes = paused.length > 1 ? paused.length + ' of ' + item.routes.length + ' routes paused'
+        : only ? 'Route ' + (only.routeIndex + 1) + ' paused' + (wait ? ' · ' + wait : '') : item.routes.length + ' routes';
+      label.append(chip(mode(item), paused.length ? 'warn' : item.configuredMode === 'off' ? '' : 'acc'), routes +
         (invalid ? ' · ' + invalid + ' with no clear difference' : '') + (applied ? ' · ' + applied + ' applied' : ''));
       return label;
     }
     const invalid = !item.automatic && item.invalidReason;
     label.append(chip(mode(item), item.paused ? 'warn' : invalid || item.mode === 'off' ? '' : 'acc'));
-    const reason = el('span', { class: item.modes.experiment ? 'positive' : '' }, rowReason(item));
+    const reason = el('span', { class: item.modes.experiment ? 'positive' : '' }, (checkPause(item) ? 'Paused · ' : '') + rowReason(item));
     if (!item.candidate) label.append(reason);
     if (requested(item)) label.append(levelTag(item),
       el('span', { hidden: true, id: 'level-note-' + index }, levelNote(item)));
@@ -14599,24 +14789,135 @@ const adaptive = (() => {
     return label;
   }
 
+  const usageCodes = ['low_capacity', 'unknown_capacity', 'cap'];
+  const usageReason = reason => usageCodes.includes(reason);
+  const capacityPause = view => usageReason(view.paused?.code);
+  // Switchboard couldn’t confirm the trial’s levels. These resume by themselves once checks pass.
+  const checkPause = view => ['unsupported', 'version_unknown', 'version_changed', 'override'].includes(view.paused?.code);
+  const usageLeft = view => capacityStatus(view).split(' · ')[0];
+
+  // A check pause: `short` is what’s in the way and when it resumes, `full` is the card text, and `list` is
+  // the one part a class with several routes has room for: what to fix, or when it resumes.
+  function checkStatus(view) {
+    const { eligibility, paused, resumeAfter, resumeBlocked } = view;
+    const { reason, resetAt } = eligibility;
+    const next = ' ' + name(view.saved) + ' runs next.';
+    if (resumeBlocked === 'decline') {
+      const text = pauseReason(view, 'decline');
+      return { short: text, full: `Paused because ${text}.` + next };
+    }
+    if (reason === 'unchecked') {
+      const text = 'Checking models…';
+      return { short: text, full: 'Paused · ' + text + next, list: text };
+    }
+    if (resumeBlocked) return newTrialStatus(view);
+
+    // Give one time: the later of the daily limit and whatever is in the way. An unknown usage reset counts as later.
+    const retryAt = Math.max(0, ...(eligibility.checks ?? []).map(check => Date.parse(check.retryAt)).filter(Number.isFinite));
+    const clears = usageReason(reason) ? Date.parse(resetAt) || Infinity : reason ? retryAt : 0;
+    const limited = clears <= Date.parse(resumeAfter);
+    // Only a job rechecks an Antigravity check pause.
+    const jobOnly = (eligibility.provider ?? view.provider) === 'agy';
+    const clock = retryClock(resumeAfter);
+    const again = 'tries again ' + (!jobOnly ? retryWhen(resumeAfter) : clock ? 'at the first job after ' + clock : 'at the next job');
+    const limit = `The trial resumed 3 times in 24 hours. Switchboard ${again}.`;
+
+    if (usageReason(reason)) {
+      const list = usageLeft(view);
+      const short = limited ? list + ' · ' + again : capacityStatus(view);
+      return { short, full: 'Paused · ' + short + '.' + next, list };
+    }
+
+    const provider = providerName(view);
+    if (reason) {
+      const { what, why, act, signIn } = checkProblem(view);
+      const removable = reason === 'override';
+      const when = limited ? again
+        : (jobOnly ? 'resumes at the first job after ' : 'resumes once ') + (removable ? 'it’s removed' : 'checks pass');
+      const retry = reason === 'failed' && retryAt ? `Switchboard ${signIn ? 'checks' : 'tries'} again ${retryWhen(retryAt)}. ` : '';
+      const ending = limited ? (removable ? 'Remove it. ' : '') + limit
+        : removable ? 'Remove it and the trial resumes ' + (jobOnly ? 'at the next job.' : 'by itself.')
+        : retry + 'The trial resumes ' + (jobOnly ? 'at the first job after checks pass.' : `by itself ${signIn ? 'when' : 'once'} checks pass.`);
+      return { short: what + ' · ' + when, full: `Paused${why} ${ending}`, list: act ? what : when };
+    }
+
+    const member = memberName(view, paused.member);
+    const cause = {
+      version_changed: `${provider}${member ? ' on ' + member : ''} updated to ${paused.reportedVersion} during the trial`,
+      version_unknown: unreadableVersion(provider, member),
+      override: `a local setting${member ? ' on ' + member : ''} could change ${provider}’s level`,
+    }[paused.code] ?? 'Switchboard couldn’t confirm both levels';
+    if (limited) return { short: 'Resumed 3 times in 24 hours · ' + again, full: `Paused because ${cause}. ${limit}`, list: again };
+    const when = 'resumes at the next ' + (jobOnly ? 'job' : 'check');
+    return { short: 'Checks pass · ' + when, full: `Paused because ${cause}. Checks pass now, so the trial ${when}.`, list: when };
+  }
+
+  // Checks pass, but not for this trial’s model and levels, so it can never resume.
+  function newTrialStatus(view) {
+    const { model, eligibility } = view;
+    const trial = view.trial ?? view;
+    const level = name(trial.candidate);
+    const lacking = (eligibility.orders ?? []).flatMap((order, index) => order.includes(trial.candidate) ? [] : [index + 1]);
+    const accounts = accountList.format(lacking.map(ordinal => memberName(view, ordinal)).filter(Boolean));
+    const [what, cause] = view.resumeBlocked === 'model' ? ['Model changed', `the model changed from ${trial.model} to ${eligibility.exactModel}`]
+      : lacking.length ? [level + ' no longer listed', `${model} no longer lists ${level}` + (accounts && ' on ' + accounts)]
+      : ['Level list changed', `${model}’s level list changed`];
+    const routes = savedClasses().find(item => item.name === view.class)?.routes.length ?? 1;
+    const scope = routes > 1 ? `This turns off Adaptive Thinking for ${routes === 2 ? 'both' : 'all ' + routes} routes. ` : '';
+    const when = 'needs a new trial';
+    return { short: what + ' · ' + when, list: when,
+      full: `Paused because ${cause}. To compare again, choose Stop & revert. ${scope}Then start a new trial.` };
+  }
+
+  // What a failing check found. `why` follows "Paused", and `act` means someone has to fix it.
+  function checkProblem(view) {
+    const { reason, checks, provider: checked, member, setting } = view.eligibility;
+    const provider = providerName(view);
+    const account = memberName(view, member ?? view.paused.member);
+    const { model } = view;
+    const level = name(view.saved);
+    // Without a provider, the account’s own settings are missing a confirmation.
+    if (['agy', 'opencode-go'].includes(reason) && !checked) {
+      const what = 'Review ' + provider + ' settings';
+      return { what, why: '. ' + what + ' so checks can pass.', act: true };
+    }
+    if (reason === 'failed') {
+      const [title, sentence, causes] = catalogFailure(view, true);
+      const found = code => !!checks?.some(check => check.code === code);
+      return { what: causes ?? title, why: '. ' + sentence, signIn: found('signed_out'),
+        act: ['signed_out', 'identity_mismatch', 'blocked', 'cli_missing'].some(found) };
+    }
+    const [title, sentence] = explanation(view);
+    const cause = {
+      unconfirmed: provider + ' isn’t confirming which model and level ran',
+      'opencode-go': provider + ' isn’t confirming which level ran',
+      version_unknown: unreadableVersion(provider, account),
+      override: 'a ' + settingEffect(provider, account, setting),
+      unsupported: `${provider}’s model list doesn’t include ${level} for ${model}`,
+      singleton: `${model} offers no level next to ${level}`,
+      group_models: `this group’s accounts don’t all run ${model}`,
+      group_levels: `this group’s accounts don’t share a level next to ${level}`,
+    }[reason];
+    return { what: reason === 'opencode-go' ? provider + ' can’t confirm levels' : title,
+      why: cause ? ` because ${cause}.` : '. ' + sentence, act: reason === 'override' };
+  }
+
   function requestedPause(view) {
     const pause = view.paused;
+    if (checkPause(view)) {
+      const { short, full } = checkStatus(view);
+      return [short, full];
+    }
     const trial = view.trial ?? view;
     if (!pause || !requested(trial)) return;
     const account = memberName(view, pause.member);
     const cli = levelProvider(trial);
     const provider = cli + (account ? ' on ' + account : '');
     const rejected = provider + ' rejected ' + name(pause.level);
-    const previous = pause.previousVersion ?? trial.versions?.[(pause.member ?? 1) - 1];
     const detail = {
-      version_changed: [provider + ' updated to ' + pause.reportedVersion,
-        `${provider} changed from ${previous} to ${pause.reportedVersion} during the trial`,
-        `Check the model and levels again, then Resume.`],
-      version_unknown: [cli + ' version unknown', unreadableVersion(cli, account), 'Resume once Switchboard can read it.'],
       model: ['Ran a different model', `${provider} ran ${pause.reportedModel ?? 'a different model'} instead of ${trial.model}`],
       signal: ['No token count reported', `${provider} didn’t report ${tokenLabel(trial)} for a job`],
       signal_changed: ['Token count changed', provider + ' changed which token count it reports', 'Start a new trial to compare again.'],
-      override: ['Local setting can change level', 'a ' + settingEffect(cli, account, pause.setting), 'Remove it, then Resume.'],
       rejected: [rejected, rejected],
       contradiction: ['Conflicting run report', provider + ' reported conflicting ' +
         ({ models: 'models', levels: 'levels' }[pause.conflict] ?? 'token counts') + ' for a job'],
@@ -14630,6 +14931,7 @@ const adaptive = (() => {
   }
 
   function rowReason(item) {
+    if (checkPause(item)) return checkStatus(item).short;
     if (item.automatic) return automaticLabels[item.automatic.state] + ' · ' +
       (item.applied ? name(item.next) + ' runs next' : pairText(item.automatic.pair, item.eligibility) || name(item.next) + ' runs next');
     if (item.invalidReason) return 'No clear difference · ' + name(item.saved) + ' runs';
@@ -14984,7 +15286,7 @@ const adaptive = (() => {
         title = view.paused ? requestedPause(view)?.[0] ?? (capacityPause(view) ? capacityStatus(view) : pauseReason(view, reason))
           : explanation(view)[0];
         if (comparison) field = 'Paused test';
-        detail = saved + ' runs until checks pass.';
+        if (!checkPause(view)) detail = saved + ' runs until checks pass.';
         break;
       case 'unavailable':
         title = pinned ? 'Pinned pair unavailable' : 'No shared level next to ' + saved;
@@ -15193,7 +15495,6 @@ const adaptive = (() => {
       low_capacity: provider + ' had 20% or less left',
       unknown_capacity: provider + ' didn’t report how much is left',
       mismatch: provider + ' didn’t confirm the assigned ' + (view.paused.field ?? 'model and level'),
-      unsupported: 'the model no longer supports both levels',
       decline: `${candidate} fell 10 points behind after 10 evaluations each`,
       conflict: 'the checks disagree',
       worst_case: 'the worst-case quality check failed',
@@ -15380,7 +15681,7 @@ const adaptive = (() => {
       const blocked = !view.resume?.allowed;
       buttons.unshift(button('Resume', () => act(cls, { routeIndex: view.routeIndex, action: 'resume' }, 'Each eligible job runs once. Only thinking changes.', heading), {
         id: prefix + '-resume', disabled: busy || blocked,
-        'aria-describedby': prefix + '-reason' + (blocked && view.resume && !capacityPause(view) && (!requestedPause(view) || view.eligibility.reason || view.result?.decline) ? ` ${prefix}-resume-help` : '') }));
+        'aria-describedby': prefix + '-reason' + (blocked && view.resume && !capacityPause(view) && !checkPause(view) && (!requestedPause(view) || view.eligibility.reason || view.result?.decline) ? ` ${prefix}-resume-help` : '') }));
     }
     return el('div', { class: 'adp-actions' },
       analyticsView ? link('Class settings →', () => openClass(cls), { id: prefix + '-settings' })
@@ -15388,13 +15689,11 @@ const adaptive = (() => {
       buttons.length > 0 && el('div', { class: 'row wrap' }, buttons));
   }
 
-  const capacityPause = view => ['low_capacity', 'unknown_capacity', 'cap'].includes(view.paused?.code);
-
   function capacityStatus(view) {
     const { reason, remaining, resetAt, modelOnly } = view.eligibility;
     const meter = memberName(view, view.paused.member) ?? (modelOnly ? view.model : providerName(view));
     if (view.result?.decline) return pauseReason(view, 'decline');
-    if (reason && !['low_capacity', 'unknown_capacity', 'cap'].includes(reason)) return explanation(view)[0];
+    if (reason && !usageReason(reason)) return explanation(view)[0];
     if (remaining > 20) return meter + ' ' + Math.round(remaining) + '% left · resumes at the next check';
     const reset = resetAt ?? view.paused.resetAt;
     const usage = meter + (remaining == null ? ' usage unknown' : ' ' + Math.round(remaining) + '% left');
@@ -15409,7 +15708,7 @@ const adaptive = (() => {
     const duration = !minutes ? 'less than a minute' :
       [Math.floor(minutes / 1440) + 'd', Math.floor(minutes / 60) % 24 + 'h', minutes % 60 + 'm']
         .filter(part => !part.startsWith('0')).join(' ');
-    const pause = trial.pausedMs ? duration + ' paused for usage, not counted · ' : '';
+    const pause = trial.pausedMs ? duration + ' paused, not counted · ' : '';
     return '30 days of active time · ' + pause + 'Ends by day 60';
   }
 
@@ -15426,7 +15725,7 @@ const adaptive = (() => {
 
   // Why Resume is unavailable, unless the pause reason already says so.
   function resumeHelp(view, prefix) {
-    if (!view.resume || view.resume.allowed || capacityPause(view)) return null;
+    if (!view.resume || view.resume.allowed || capacityPause(view) || checkPause(view)) return null;
     if (requestedPause(view) && !view.eligibility.reason && !view.result?.decline) return null;
     return el('p', { class: 'adp-fine', id: prefix + '-resume-help' }, resumeReason(view));
   }
@@ -16143,7 +16442,7 @@ const adaptive = (() => {
           : modeList.some(([mode]) => mode === event.reason) ? 'All classes set to ' + modeName(event.reason)
           : ({ invalid: 'Levels stopped differing', quality: level + ' fell below the quality limit',
             undo: 'You chose Undo', stop: 'Stopped on this class' })[event.reason] ?? automaticReason(event.reason, event.level);
-        const line = event.reason === 'resumed' ? `Resumed automatically: ${providers[event.provider]} back to ${Math.round(event.remaining)}%`
+        const line = event.reason === 'resumed' ? event.cause === 'check' ? 'Resumed automatically: checks passed again' : `Resumed automatically: ${providers[event.provider]} back to ${Math.round(event.remaining)}%`
           : event.reason === 'winner' ? saved + ' → ' + level + ' · Trial winner' : 'back to ' + saved + ' · ' + why;
         const help = 'undo-explain-' + index;
         return el('div', { class: 'event' }, el('div', { class: 'row wrap' },

@@ -16,7 +16,7 @@ In both modes, only the lead can change files or use the class's tools.
 3. Select the lead, a member or the reviewer to change its account, model or thinking level. Switching between Panel and Review keeps the lead.
 4. Save. To turn it off, choose **Off** and save.
 
-The class keeps its saved routes, which become the lead's backups. A route that matches the lead is marked **Same as lead** and isn't tried twice.
+The class keeps its saved routes. With Fusion on, they move below the team as **Backups** and only run, in order, if the lead is capped or down. You don't need to remove them. A route that matches the lead is marked **Same as lead** and isn't tried twice.
 
 You can also add `fusion` to a class in `config.json`:
 

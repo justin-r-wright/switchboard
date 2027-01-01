@@ -43,7 +43,7 @@ test('All classes confirms a single plan, retries only pending IDs and inherits 
   t.after(() => { server.close(); server.closeAllConnections(); });
   const url = 'http://127.0.0.1:' + server.address().port;
   const headers = await uiHeaders(url, uiAccess(secret).connectKey);
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.SWITCHBOARD_BROWSER_EXECUTABLE || undefined });
   t.after(() => browser.close());
   // Interrupt only the two specified stop writes, after the journal is durable.
   const rename = fs.renameSync;

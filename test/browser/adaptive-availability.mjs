@@ -34,7 +34,7 @@ test('Classes availability, keyboard navigation and neighbour selection', async 
   t.after(() => { server.close(); server.closeAllConnections(); });
   const url = 'http://127.0.0.1:' + server.address().port;
   const headers = await uiHeaders(url, uiAccess(secret).connectKey);
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.SWITCHBOARD_BROWSER_EXECUTABLE || undefined });
   t.after(() => browser.close());
   for (const width of [1280, 375]) {
     const page = await browser.newPage({ viewport: { width, height: width === 375 ? 812 : 900 } });
@@ -177,7 +177,7 @@ test('healthy 15-class profile exposes five requested comparisons and keeps Pers
   const url = 'http://127.0.0.1:' + server.address().port;
   const headers = await uiHeaders(url, uiAccess(secret).connectKey);
   assert.ok((await fetch(url + '/api/doctor', { headers })).ok);
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.SWITCHBOARD_BROWSER_EXECUTABLE || undefined });
   t.after(() => browser.close());
   for (const width of [1280, 375]) {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
