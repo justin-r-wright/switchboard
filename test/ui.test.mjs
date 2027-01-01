@@ -5654,7 +5654,7 @@ function fusionUi() {
       { name: 'research', routes: [{ account: 'go-a', model: 'opencode-go/glm', effort: 'high' }] },
       { name: 'empty', routes: [] },
     ] };
-  ui.evaluate(`acceptConfig({ revision: 'r1', config: ${JSON.stringify(config)} }); checkRoutes = () => {}; updateRouteCard = () => {}; render = () => {};
+  ui.evaluate(`acceptConfig({ revision: 'r1', config: ${JSON.stringify(config)} }); checkRoutes = () => {}; updateRouteCard = () => {}; render = () => {}; slideRoutes = () => {};
     selected = draft.classes[0]; var one = draft.classes[0], go = draft.classes[1];`);
   return { ...ui, json: code => JSON.parse(ui.evaluate(`JSON.stringify(${code})`) ?? 'null') };
 }
@@ -5697,7 +5697,7 @@ test('turning on Review picks a reviewer from another provider, and switching mo
   assert.deepEqual(json('[go.fusion.lead.account, go.fusion.reviewer.account]'), ['go-a', '']);
   evaluate('validateDraft()');
   assert.deepEqual(json('[...errors.keys()].filter(key => key.includes("fusion"))'), ['classes[1].fusion.reviewer.account']);
-  const section = nodeText(evaluate('fusionSection(one, "classes[0]")'));
+  const section = nodeText(evaluate('fusionSection(one, "classes[0]", el("button"))'));
   assert.match(section, /2–3 turns.*In Multica it’s always 3.*The reviewer can read files.*a reviewer checks it.*Work.*Problems/s);
   evaluate(`seatStatuses.set(one.fusion.reviewer, { state: 'capped' })`);
   assert.match(nodeText(evaluate('teamDiagram(one, "classes[0]")')), /No review for now/);
@@ -5720,6 +5720,65 @@ test('one route or the lead is Next, and the lead is not tried twice', () => {
   assert.equal(next('capped', 'ready', 'ready', 'ready'), 0);
   evaluate('one.fusion = undefined');
   assert.equal(next('ready', 'ready', 'ready', 'ready'), 0);
+});
+
+test('with Fusion on, the class page shows the team first and the saved routes under it as backups', () => {
+  const { evaluate, json, byId } = fusionUi();
+  const page = () => nodeText(evaluate('classEditor(one)'));
+  const off = page();
+  assert.match(off, /Routes tried in order.*if capped or down.*\+ Add fallback.*Fusion/s);
+  assert.doesNotMatch(off, /Backups|Add backup/);
+
+  evaluate('setFusion(one, "panel")');
+  assert.equal(byId('announcer').textContent, 'Panel on. Your saved routes are now the lead’s backups. Save to keep it.');
+  const on = page();
+  assert.match(on, /Fusion.*Member A.*Member B.*Lead.*Backups stay on standby unless the lead is capped or down.*\+ Add backup.*Tools/s);
+  assert.doesNotMatch(on, /Routes tried|Add fallback|if capped or down/);
+  // The route that matches the lead has no number, and a backup that's also on the team says so.
+  assert.deepEqual(json('one.routes.map((_, index) => backupNumber(one, index) ?? null)'), [null, 1, 2]);
+  assert.deepEqual(json('one.routes.map(route => teamJob(one, route) ?? null)'), [null, null, 'Member B']);
+  assert.match(on, /codex-a.*also Member B/s);
+  evaluate(`statuses = ['capped', 'capped', 'ready'].map(state => ({ state })); seatStatuses.set(one.fusion.lead, { state: 'capped' })`);
+  assert.match(nodeText(evaluate('teamDiagram(one, "classes[0]")')), /Backup 2 leads for now/);
+
+  evaluate('moveRoute(one, 1, 2, "handle")');
+  assert.equal(byId('announcer').textContent, 'Backup moved to 2 of 2');
+  evaluate('setFusion(one, "review")');
+  assert.doesNotMatch(byId('announcer').textContent, /backup/, 'switching mode moves nothing');
+  evaluate('setFusion(one, "off")');
+  assert.match(page(), /Routes tried in order/);
+});
+
+test('Backups says none, without a cord, until there is a backup besides the lead’s own route', () => {
+  const { evaluate, byId } = fusionUi();
+  const section = () => evaluate('fusionSection(one, "classes[0]", el("button"))');
+  const cord = () => !hasClass(section(), 'alone');
+  evaluate('one.routes.splice(1); setFusion(one, "panel")');
+  assert.doesNotMatch(byId('announcer').textContent, /backup/);
+  assert.match(nodeText(section()), /Backups none/);
+  assert.equal(cord(), false);
+  evaluate('one.routes.push({ account: "", model: "", effort: null })');
+  assert.match(nodeText(section()), /Backups stay on standby/);
+  assert.equal(cord(), true);
+  evaluate('one.routes = []; validateDraft()');
+  assert.equal(cord(), false);
+  assert.match(nodeText(section()), /Backups none A class needs at least one saved route, even with Fusion on\. It can be the same as the lead\..*Add at least one route\./s);
+  // Fusion off never carries it.
+  evaluate('one.fusion = undefined');
+  assert.equal(cord(), true);
+});
+
+test('a skipped-route notice counts backups apart from the lead', () => {
+  const { evaluate } = fusionUi();
+  const line = (...indexes) => evaluate(`skippedLine(one, ${JSON.stringify(indexes)}.map(index => one.routes[index]))`);
+  assert.equal(line(0), '1 route skipped.');
+  assert.equal(line(0, 1), '2 routes skipped.');
+  evaluate('setFusion(one, "panel")');
+  assert.equal(line(1), '1 backup skipped.');
+  assert.equal(line(1, 2), '2 backups skipped.');
+  assert.equal(line(0), 'The lead is skipped.');
+  assert.equal(line(0, 0), 'The lead is skipped.');
+  assert.equal(line(0, 1), 'The lead and 1 backup are skipped.');
 });
 
 test('an empty Fusion seat blocks saving, and deleting a group leaves its seat on the group’s first account', () => {
@@ -5751,7 +5810,7 @@ test('Panel and Review say when the whole team is out, even if a saved route can
   evaluate(`statuses = ['capped', 'ready', 'capped'].map(state => ({ state }))`);
   assert.equal(json('nextRoute(one)'), 1);
   assert.equal(nodeText(evaluate('fusionLine(one)')[0]), 'The whole team is out for now.');
-  assert.match(nodeText(evaluate('teamDiagram(one, "classes[0]")')), /Route 2 leads for now/);
+  assert.match(nodeText(evaluate('teamDiagram(one, "classes[0]")')), /Backup 1 leads for now/);
 
   evaluate('setFusion(one, "review")');
   assert.match(line(['ready', 'capped']), /^The lead does the work, a reviewer checks it/);
