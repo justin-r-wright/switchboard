@@ -5525,6 +5525,12 @@ function teamTokens(attempts) {
     sum + input + output + (provider === 'codex' ? 0 : cacheRead + cacheWrite), 0) : undefined;
 }
 
+/** The lead finished its turn, then a cancel stopped the reviewer. A backup that did the work isn't the lead. */
+function stoppedInReview(run) {
+  return Boolean(run.cancelled) && run.fusion?.mode === 'review' && run.fusion.members[0]?.outcome === 'cancelled' &&
+    run.attempts.some((attempt, index) => attempt.outcome === 'ok' && !(attempt.routeIndex ?? index));
+}
+
 /** Everyone who worked on a Fusion run. The lead's attempts come after its members, and a route that took over is a Backup. */
 function teammates(run) {
   const members = run.fusion.members.map((member, index) => {
@@ -5541,8 +5547,9 @@ function teammates(run) {
     // The turn after a review belongs to whoever did the work, so both share a row.
     const again = attempt.fusionPass && before?.outcome === 'ok' && !before.last.fusionPass && ['account', 'model', 'effort'].every(key => before.last[key] === attempt[key]);
     const outcome = run.cancelled && attempt.outcome === 'other' ? 'cancelled' : attempt.outcome;
-    const [text, tone] = outcome === 'ok' ? ['Completed', 'ok'] : teamOutcomes[outcome] ?? teamOutcomes.other;
     const lead = again ? before.lead : !(attempt.routeIndex ?? index);
+    const [text, tone] = outcome === 'ok' ? [lead && stoppedInReview(run) ? 'Turn complete' : 'Completed', 'ok']
+      : teamOutcomes[outcome] ?? teamOutcomes.other;
     const attempts = again ? [before.last, attempt] : [attempt];
     // A turn that capped before it started doesn't report a model. The first pass did.
     const last = again && !attempt.modelRan ? { ...attempt, modelRan: before.last.modelRan, effortRan: before.last.effortRan } : attempt;
@@ -6815,7 +6822,8 @@ function runRow(run) {
   }
   const ranOn = success ? el('span', { class: 'row' }, tile(success.provider, true),
     el('span', { class: 'mono break' }, `${success.account} · ${success.modelRan ?? success.model} · `, attemptLevel(success, success.effortRan ?? success.effort ?? 'Default'))) :
-    el('span', { class: 'muted' }, run.outcome === 'review' ? 'Stopped for review' : 'No route completed');
+    el('span', { class: 'muted' }, run.outcome === 'review' ? 'Stopped for review'
+      : stoppedInReview(run) ? 'The lead finished its turn. The review stopped early.' : 'No route completed');
   setOpen(expandedRuns.has(run.run));
   return el('article', { class: 'rr', role: 'listitem' }, toggle,
     el('span', { class: 'num', title: nowLabel(run.started, true) }, nowLabel(run.started)),
