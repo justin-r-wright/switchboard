@@ -5730,7 +5730,7 @@ test('with Fusion on, the class page shows the team first and the saved routes u
   assert.doesNotMatch(off, /Backups|Add backup/);
 
   evaluate('setFusion(one, "panel")');
-  assert.equal(byId('announcer').textContent, 'Panel on. Your saved routes are now the lead’s backups. Save to keep it.');
+  assert.equal(byId('announcer').textContent, 'Panel on. 2 saved routes back up the lead. Save to keep it.');
   const on = page();
   assert.match(on, /Fusion.*Member A.*Member B.*Lead.*Backups stay on standby unless the lead is capped or down.*\+ Add backup.*Tools/s);
   assert.doesNotMatch(on, /Routes tried|Add fallback|if capped or down/);
@@ -5766,6 +5766,39 @@ test('Backups says none, without a cord, until there is a backup besides the lea
   // Fusion off never carries it.
   evaluate('one.fusion = undefined');
   assert.equal(cord(), true);
+});
+
+test('turning Fusion on counts only the saved routes that back up the lead', () => {
+  const turnOn = (lead, routes) => {
+    const { evaluate, byId } = fusionUi();
+    evaluate(`one.routes.splice(${routes}); keptTeams.set(one, { lead: { account: 'claude-a', model: '${lead}', effort: 'high' } }); setFusion(one, 'panel')`);
+    return byId('announcer').textContent.replace(/ (Save to keep it|Choose .*)\.$/, '');
+  };
+  assert.equal(turnOn('haiku', 3), 'Panel on. 2 saved routes back up the lead.');
+  assert.equal(turnOn('haiku', 2), 'Panel on. 1 saved route backs up the lead.');
+  assert.equal(turnOn('haiku', 1), 'Panel on.');
+  assert.equal(turnOn('opus', 3), 'Panel on. Your saved routes are now the lead’s backups.');
+  assert.equal(turnOn('opus', 1), 'Panel on. Your saved route is now the lead’s backup.');
+});
+
+test('removing and restoring the route that matches the lead doesn’t call it a backup', () => {
+  const { evaluate, byId } = fusionUi();
+  evaluate('matchMedia = () => ({ matches: false })');
+  const removal = index => {
+    evaluate(`openRoute = one.routes[${index}]; var card = routeCard(one, one.routes[${index}], ${index}, 'classes[0]')`);
+    const card = evaluate('card');
+    const [cross] = findNodes(card, node => node.id === `route-${index}-remove`);
+    const [remove] = findNodes(card, node => node.tag === 'button' && /^Remove (backup|saved route|route)$/.test(nodeText(node)));
+    const words = [cross.getAttribute('title'), nodeText(remove)];
+    remove.dispatch('click');
+    words.push(nodeText(byId('toast')).split(' · ')[0]);
+    evaluate('undoRoute()');
+    return [...words, byId('announcer').textContent];
+  };
+  assert.deepEqual(removal(0), ['Remove route (Delete)', 'Remove route', 'Route 1 removed', 'Route 1 restored']);
+  evaluate('setFusion(one, "panel")');
+  assert.deepEqual(removal(0), ['Remove saved route (Delete)', 'Remove saved route', 'Saved route removed', 'Saved route restored']);
+  assert.deepEqual(removal(1), ['Remove backup (Delete)', 'Remove backup', 'Backup removed', 'Backup restored']);
 });
 
 test('a skipped-route notice counts backups apart from the lead', () => {

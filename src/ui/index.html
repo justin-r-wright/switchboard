@@ -3047,7 +3047,7 @@ function undoRoute() {
   if (pane !== 'classes') activate(byId('tab-classes'));
   changed(`route-${position}-summary`);
   byId(`route-${position}-row`).classList.add('flash');
-  announce(cls.fusion ? 'Backup restored' : `Route ${position + 1} restored`);
+  announce(`${cls.fusion ? savedRouteKind(cls, route) : `Route ${position + 1}`} restored`);
 }
 
 async function copy(text, confirmation, fallbackNode) {
@@ -4743,7 +4743,7 @@ function routeCard(cls, route, index, classPath) {
     cls.routes.splice(index, 1);
     if (open) openRoute = undefined;
     changed(cls.routes.length ? `route-${Math.min(index, cls.routes.length - 1)}-summary` : 'add-route');
-    toast(`${quiet ? 'Backup' : `Route ${index + 1}`} removed`, { cls, index, route });
+    toast(`${quiet ? savedRouteKind(cls, route) : `Route ${index + 1}`} removed`, { cls, index, route });
   };
   const removeByKey = event => {
     if (!['Delete', 'Backspace'].includes(event.key) || event.repeat || openMenu || dialog.open ||
@@ -4755,6 +4755,7 @@ function routeCard(cls, route, index, classPath) {
   const groupLabel = group && `Group${group.mode === 'auto' ? ' · Auto' : ''} · ${group.accounts.length} accounts`;
   // Backups read like the team's seats: a group is a tile and a name, with its order on hover.
   const quiet = Boolean(cls.fusion);
+  const removeLabel = `Remove ${quiet ? savedRouteKind(cls, route).toLowerCase() : 'route'}`;
   const job = teamJob(cls, route);
   const name = routeName(cls, index);
   const which = !quiet ? `route ${index + 1}` : backupNumber(cls, index) ? name.toLowerCase() : 'the route that matches the lead';
@@ -4781,7 +4782,7 @@ function routeCard(cls, route, index, classPath) {
       { class: group && !quiet ? 'summary g' : 'summary', id: prefix + '-summary', 'aria-expanded': String(open), 'aria-controls': editorId,
         'aria-keyshortcuts': 'Delete', onkeydown: removeByKey }),
       icon('✕', `Remove ${which}`, remove, {
-        class: 'ib route-remove', id: prefix + '-remove', title: quiet ? 'Remove backup (Delete)' : 'Remove route (Delete)', onkeydown: removeByKey,
+        class: 'ib route-remove', id: prefix + '-remove', title: removeLabel + ' (Delete)', onkeydown: removeByKey,
       }),
       menuButton('⋯', `Actions for ${which}`, [
         ['Move up', () => moveRoute(cls, index, index - 1, 'menu'), index === 0],
@@ -4794,7 +4795,7 @@ function routeCard(cls, route, index, classPath) {
       toggleRoute(route, index);
     } }, el('div', {}, el('div', { class: 'redit' },
       accountStep(route, account, prefix, path, statuses[index]), modelStep(route, account, prefix, path), thinkingStep(route, prefix, path),
-      el('div', { class: 'route-footer' }, button(quiet ? 'Remove backup' : 'Remove route', remove, { class: 'btn ghost danger' }),
+      el('div', { class: 'route-footer' }, button(removeLabel, remove, { class: 'btn ghost danger' }),
         button('Done', () => toggleRoute(route, index), { class: 'btn pri' }))))) :
       el('div', { id: editorId, hidden: true }),
     !open && fields.some(message) && el('div', { class: 'route-errors' },
@@ -5226,6 +5227,8 @@ function routeName(cls, index) {
   const number = backupNumber(cls, index);
   return number ? `Backup ${number}` : 'Same as lead';
 }
+// Removing the route that matches the lead doesn't take a backup away, so it isn't called one.
+function savedRouteKind(cls, route) { return isLead(cls, route) ? 'Saved route' : 'Backup'; }
 function backupCount(cls) { return cls.routes.filter(route => !isLead(cls, route)).length; }
 // The team job a backup's model already has, so seeing it twice doesn't read as a mistake.
 function teamJob(cls, route) {
@@ -5280,8 +5283,11 @@ function setFusion(cls, mode) {
   if (turnedOn) slideRoutes(was);
   if (mode === 'off') return announce(wasSaved ? 'Fusion off. Save to remove the team.' : 'Fusion off.');
   const missing = teamSeats(cls.fusion).find(({ seat }) => !seatFilled(seat));
-  const waiting = turnedOn && backupCount(cls);
-  announce(`${fusionModes[mode]} on.` + (waiting ? waiting === 1 ? ' Your saved route is now the lead’s backup.' : ' Your saved routes are now the lead’s backups.' : '') + (missing ? ` Choose ${routeAccount(missing.seat) ? 'a model' : 'an account'} for ${missing.label}.`
+  const waiting = turnedOn ? backupCount(cls) : 0;
+  const backupNote = !waiting ? '' : waiting < cls.routes.length
+    ? waiting === 1 ? ' 1 saved route backs up the lead.' : ` ${waiting} saved routes back up the lead.`
+    : waiting === 1 ? ' Your saved route is now the lead’s backup.' : ' Your saved routes are now the lead’s backups.';
+  announce(`${fusionModes[mode]} on.` + backupNote + (missing ? ` Choose ${routeAccount(missing.seat) ? 'a model' : 'an account'} for ${missing.label}.`
     : isDirty() ? ' Save to keep it.' : ''));
 }
 
